@@ -1,0 +1,19 @@
+# Activate ownership when the repository has real GitHub user or team handles.
+# Replace OWNER_A and OWNER_B with verified accounts or teams with write access.
+# /packages/anae-core/ OWNER_A
+# /packages/soundgraph/ OWNER_A
+# /packages/sdk/ OWNER_A
+# /packages/plugin-sdk/ OWNER_A
+# /packages/renderer-webaudio/ OWNER_A
+# /services/ OWNER_A
+# /apps/ OWNER_B
+# /packages/mock-runtime/ OWNER_B
+# /plugins/ OWNER_B
+# /adapters/ OWNER_B
+# /presets/ OWNER_B
+# /domain-packs/ OWNER_B
+# /packages/contracts/ OWNER_A OWNER_B
+# /docs/contracts/ OWNER_A OWNER_B
+# /tests/contracts/ OWNER_A OWNER_B
+# /docs/adr/ OWNER_A OWNER_B
+# /.github/ OWNER_A OWNER_B
