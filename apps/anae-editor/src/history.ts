@@ -1,4 +1,4 @@
-import type { Connection, GraphOperation, NodeInstance, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import type { Connection, GraphOperation, NodeDefinition, NodeInstance, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import type { Point } from "./canvas-interaction.ts";
 
 export interface LayoutSnapshot {
@@ -28,7 +28,7 @@ function changedNodeId(source: SoundGraph, target: SoundGraph): Set<string> {
   return changed;
 }
 
-function operationsFor(source: SoundGraph, target: SoundGraph): GraphOperation[] {
+function operationsFor(source: SoundGraph, target: SoundGraph, definitions: readonly NodeDefinition[]): GraphOperation[] {
   const operations: GraphOperation[] = [];
   const sourceNodes = new Map(source.nodes.map(node => [node.id, node]));
   const targetNodes = new Map(target.nodes.map(node => [node.id, node]));
@@ -64,9 +64,11 @@ function operationsFor(source: SoundGraph, target: SoundGraph): GraphOperation[]
     if (!previous || replaced.has(next.id)) continue;
     const parameterIds = new Set([...Object.keys(previous.parameters), ...Object.keys(next.parameters)]);
     for (const parameterId of parameterIds) {
-      if (!same(previous.parameters[parameterId], next.parameters[parameterId])) {
-        operations.push({ type: "parameter.set", nodeId: next.id, parameterId, value: next.parameters[parameterId] ?? 0 });
-      }
+      const beforeValue = previous.parameters[parameterId];
+      const definition = definitions.find(item => item.id === next.moduleId && item.version === next.moduleVersion);
+      const resolvedValue = next.parameters[parameterId] ?? definition?.parameters.find(item => item.id === parameterId)?.default;
+      if (resolvedValue === undefined || same(beforeValue, resolvedValue)) continue;
+      operations.push({ type: "parameter.set", nodeId: next.id, parameterId, value: resolvedValue });
     }
     const envelopeIds = new Set([...Object.keys(previous.envelopes ?? {}), ...Object.keys(next.envelopes ?? {})]);
     for (const parameterId of envelopeIds) {
@@ -83,6 +85,8 @@ function operationsFor(source: SoundGraph, target: SoundGraph): GraphOperation[]
   return operations;
 }
 
-export function diffGraphs(source: SoundGraph, target: SoundGraph): { undo: GraphOperation[]; redo: GraphOperation[] } {
-  return { undo: operationsFor(target, source), redo: operationsFor(source, target) };
+export function diffGraphs(
+  source: SoundGraph, target: SoundGraph, definitions: readonly NodeDefinition[] = [],
+): { undo: GraphOperation[]; redo: GraphOperation[] } {
+  return { undo: operationsFor(target, source, definitions), redo: operationsFor(source, target, definitions) };
 }

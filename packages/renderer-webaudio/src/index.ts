@@ -130,6 +130,42 @@ function settings({ graph, durationSeconds, channels }: RenderRequest, resolve?:
   return { ok: true, value: { duration: durationSeconds, signal: signal.value } };
 }
 
+export type GraphDuration =
+  | { kind: "finite"; seconds: number }
+  | { kind: "continuous" };
+
+function signalEnd(signal: Signal): number | null {
+  if (signal.kind === "voice") return null;
+  if (signal.kind === "gain") {
+    const inputEnd = signalEnd(signal.input);
+    if (signal.level === 0 && signal.envelope === undefined) return 0;
+    const last = signal.envelope?.at(-1);
+    const gainEnd = last?.value === 0 ? last.timeSeconds : null;
+    if (inputEnd === null) return gainEnd;
+    if (gainEnd === null) return null;
+    return Math.min(inputEnd, gainEnd);
+  }
+  let latest = 0;
+  for (const input of signal.inputs) {
+    const end = signalEnd(input.signal);
+    if (end === null) return null;
+    latest = Math.max(latest, end);
+  }
+  return latest;
+}
+
+export function analyzeGraphDuration(
+  graph: RenderRequest["graph"], resolve?: ResolveOscillator,
+): Result<GraphDuration> {
+  if (graph.output === null) return failure("INVALID_GRAPH", "The graph has no output.");
+  if (graph.output.portId !== "audioOut") return failure("UNSUPPORTED_CAPABILITY", "A mono audio output is required.");
+  if (graph.timeline.length !== 0) return failure("UNSUPPORTED_CAPABILITY", "Timeline events are not supported yet.");
+  const signal = compileNode(graph, graph.output.nodeId, resolve, new Set(), new Map());
+  if (!signal.ok) return signal;
+  const seconds = signalEnd(signal.value);
+  return { ok: true, value: seconds === null ? { kind: "continuous" } : { kind: "finite", seconds } };
+}
+
 function scheduleParameter(parameter: AudioParam, base: number, envelope: Envelope | undefined, start: number) {
   parameter.setValueAtTime(base, start);
   if (envelope === undefined) return;

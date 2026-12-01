@@ -54,6 +54,22 @@ test('rejects damaged JSON, unsupported versions, invalid layout and unknown mod
   assert.equal(!missingModule.ok && /UNKNOWN_MODULE/.test(missingModule.error), true);
 });
 
+test('rejects malformed graph shapes before semantic validation', () => {
+  const cases: Array<[string, unknown, RegExp]> = [
+    ['missing layers', { ...graph, layers: undefined }, /layers/],
+    ['wrong layers type', { ...graph, layers: "main" }, /layers/],
+    ['wrong nodes type', { ...graph, nodes: {} }, /nodes/],
+    ['wrong node parameters type', { ...graph, nodes: [{ ...graph.nodes[0]!, parameters: [] }] }, /parameters/],
+    ['wrong connections type', { ...graph, connections: "none" }, /connections/],
+    ['null node', { ...graph, nodes: [null] }, /节点结构/],
+  ];
+  for (const [name, badGraph, pattern] of cases) {
+    const parsed = parseProject(JSON.stringify({ fileVersion: 1, graph: badGraph, layout }), definitions);
+    assert.equal(parsed.ok, false, name);
+    assert.match(!parsed.ok ? parsed.error : '', pattern, name);
+  }
+});
+
 test('layout only keeps graph nodes and the output card', () => {
   const filled = layoutForGraph(graph, { ghost: { x: 5, y: 6 }, osc: { x: 7, y: 8 } });
   assert.deepEqual(filled, { osc: { x: 7, y: 8 }, $output: { x: 1010, y: 110 } });

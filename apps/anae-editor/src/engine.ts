@@ -1,6 +1,6 @@
 import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
 import { createPluginRegistry } from "../../../packages/plugin-sdk/src/index.ts";
-import { createWebAudioRenderer } from "../../../packages/renderer-webaudio/src/index.ts";
+import { analyzeGraphDuration, createWebAudioRenderer, type GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import type { NodeDefinition, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { mixerDefaultInputs, mixerMaxInputs } from "./mixer-inputs.ts";
@@ -40,3 +40,6 @@ export function openEngine(graph: SoundGraph): Result<EditorEngine> {
   return next;
 }
 export function takeWav(id: string) { const blob = files.get(id); files.delete(id); return blob; }
+export function analyzeDuration(graph: SoundGraph): Result<GraphDuration> {
+  return analyzeGraphDuration(graph, registry.resolveRenderer);
+}

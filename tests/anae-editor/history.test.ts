@@ -7,6 +7,7 @@ import { diffGraphs } from '../../apps/anae-editor/src/history.ts';
 const definitions: readonly NodeDefinition[] = [
   { id: 'anae.sine', version: '0.1.0', description: 'Sine', inputs: [], outputs: [{ id: 'audioOut', kind: 'audio' }], parameters: [{ id: 'frequency', description: 'Pitch', unit: 'Hz', minimum: 20, maximum: 8000, default: 440, automatable: true }] },
   { id: 'anae.gain', version: '0.1.0', description: 'Gain', inputs: [{ id: 'audioIn', kind: 'audio' }], outputs: [{ id: 'audioOut', kind: 'audio' }], parameters: [{ id: 'gain', description: 'Gain', unit: 'linear', minimum: 0, maximum: 1, default: 0.6, automatable: true }] },
+  { id: 'anae.mixer', version: '0.1.0', description: 'Mixer', inputs: Array.from({ length: 8 }, (_, index) => ({ id: `in${index + 1}`, kind: 'audio' as const })), outputs: [{ id: 'audioOut', kind: 'audio' }], parameters: [{ id: 'inputs', description: 'Inputs', unit: 'unitless', minimum: 1, maximum: 8, default: 2, automatable: false }] },
 ];
 
 function graph(nodes: SoundGraph['nodes'], connections: SoundGraph['connections'], output: SoundGraph['output'], revision = 0): SoundGraph {
@@ -76,6 +77,19 @@ test('diff captures parameter and output changes without recording locks', () =>
   const undone = apply(redone, diff.undo, 'undo-edit');
   assert.equal(undone.nodes[0]?.parameters.frequency, 440);
   assert.deepEqual(undone.output, { nodeId: 'osc', portId: 'audioOut' });
+});
+
+test('diff restores an omitted parameter default instead of zero', () => {
+  const mixer = { id: 'mix', moduleId: 'anae.mixer', moduleVersion: '0.1.0', layerId: 'main', parameters: {} };
+  const before = graph([oscillator, mixer], [{ id: 'osc-mix', from: { nodeId: 'osc', portId: 'audioOut' }, to: { nodeId: 'mix', portId: 'in1' } }], { nodeId: 'mix', portId: 'audioOut' });
+  const after = graph([oscillator, { ...mixer, parameters: { inputs: 3 } }], before.connections, before.output, 1);
+  const diff = diffGraphs(before, after, definitions);
+
+  assert.deepEqual(diff.undo, [{ type: 'parameter.set', nodeId: 'mix', parameterId: 'inputs', value: 2 }]);
+  const undone = apply(after, diff.undo, 'undo-default-inputs');
+  assert.equal(undone.nodes.find(node => node.id === 'mix')?.parameters.inputs, 2);
+  const redone = apply(undone, diff.redo, 'redo-default-inputs');
+  assert.equal(redone.nodes.find(node => node.id === 'mix')?.parameters.inputs, 3);
 });
 
 test('diff is empty for identical graphs', () => {

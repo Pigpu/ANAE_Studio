@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import type { Endpoint, GraphOperation, NodeDefinition, NodeInstance, PreviewSession, SoundGraph } from "../../../packages/contracts/src/index.ts";
-import { engine, openEngine, takeWav } from "./engine.ts";
+import { analyzeDuration, engine, openEngine, takeWav } from "./engine.ts";
 import { layoutForGraph, parseProject, serializeProject } from "./project-file.ts";
 import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
 import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
@@ -27,6 +27,10 @@ const audioSampleRate = ref<WavSampleRate>(48000);
 const audioBitrate = ref<Mp3Bitrate>(128);
 const exporting = ref(false);
 const exportStatus = ref('');
+const durationMode = ref<'auto' | 'manual' | 'error'>('manual');
+const autoDuration = ref<number>();
+const exportDuration = ref(0.5);
+const durationError = ref('');
 const pan = ref<Point>({ x: 0, y: 0 });
 const zoom = ref(1);
 const gridSize = 20;
@@ -137,7 +141,7 @@ async function commit(operations: [GraphOperation, ...GraphOperation[]], label: 
   afterApply?.();
   const afterGraph = graph.value;
   if (!afterGraph) return ok;
-  const diff = diffGraphs(before, afterGraph);
+  const diff = diffGraphs(before, afterGraph, modules.value);
   if (diff.undo.length === 0 && diff.redo.length === 0) return ok;
   undoStack.value.push({ ...diff, positionsBefore, positionsAfter: snapshotPositions(), label });
   redoStack.value = [];
@@ -312,8 +316,44 @@ async function play() {
   session = result.value; message.value = '正在试听当前工程。';
   void result.value.finished.then(() => { if (run === playGeneration) { playing.value = false; session = undefined; controller = undefined; message.value = '试听已结束。'; } });
 }
+function openAudioExport() {
+  if (!graph.value) return;
+  const analysis = analyzeDuration(graph.value);
+  audioExportOpen.value = true;
+  exportOpen.value = false;
+  exportStatus.value = '';
+  autoDuration.value = undefined;
+  durationError.value = '';
+  if (!analysis.ok) {
+    durationMode.value = 'error';
+    durationError.value = analysis.error.message;
+    return;
+  }
+  if (analysis.value.kind === 'continuous') {
+    durationMode.value = 'manual';
+    exportDuration.value = 0.5;
+    return;
+  }
+  const seconds = analysis.value.seconds;
+  autoDuration.value = seconds;
+  exportDuration.value = seconds;
+  if (seconds < 0.08 || seconds > 2) {
+    durationMode.value = 'error';
+    durationError.value = `自动时长 ${seconds.toFixed(3)} 秒，超出 0.08–2 秒的导出范围。`;
+    return;
+  }
+  durationMode.value = 'auto';
+}
 async function exportAudio() {
   if (exporting.value) return;
+  const duration = durationMode.value === 'auto' ? autoDuration.value
+    : durationMode.value === 'manual' ? Number(exportDuration.value) : undefined;
+  if (duration === undefined || !Number.isFinite(duration) || duration < 0.08 || duration > 2) {
+    exportStatus.value = durationMode.value === 'error'
+      ? `无法导出：${durationError.value}`
+      : '请填写 0.08–2 秒的导出时长。';
+    return;
+  }
   exporting.value = true;
   exportStatus.value = '正在渲染当前修订…';
   try {
@@ -322,7 +362,7 @@ async function exportAudio() {
     const snapshot = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
     const format = audioFormat.value;
     const rate = audioSampleRate.value;
-    const result = await engine.render({ graph: snapshot, durationSeconds: 0.5, sampleRateHz: rate, channels: 1 });
+    const result = await engine.render({ graph: snapshot, durationSeconds: duration, sampleRateHz: rate, channels: 1 });
     if (!result.ok) {
       exportStatus.value = `无法导出：${renderError(result.error.message)}`;
       message.value = exportStatus.value;
@@ -418,7 +458,7 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。</p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="open-button" @click="chooseFile">打开</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="audioExportOpen = true; exportOpen = false">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。</p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="open-button" @click="chooseFile">打开</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"></div></header>
   <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。拖动标题移动节点，拖动圆点连接端口。点击连线或下方按钮可以拆线。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
   <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="beginPan" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/></svg>
@@ -450,10 +490,13 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
     <section class="modal" role="dialog" aria-modal="true" aria-label="导出音频">
       <h2>导出音频</h2>
       <p class="modal-hint">使用当前已保存的工程修订。WAV 为 16 位单声道 PCM，MP3 为固定码率。</p>
+      <div v-if="durationMode === 'auto'" class="duration-field"><span>时长（秒）</span><strong>自动 · {{ autoDuration !== undefined ? autoDuration.toFixed(2) : '—' }} 秒</strong></div>
+      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" max="2" step="0.01" :disabled="exporting"></label>
+      <p v-else class="duration-error">{{ durationError }}</p>
       <label class="modal-field">格式<select v-model="audioFormat" :disabled="exporting"><option value="wav">WAV</option><option value="mp3">MP3</option></select></label>
       <label class="modal-field">采样率<select v-model.number="audioSampleRate" :disabled="exporting"><option :value="44100">44.1 kHz</option><option :value="48000">48 kHz</option></select></label>
       <label v-if="audioFormat === 'mp3'" class="modal-field">码率<select v-model.number="audioBitrate" :disabled="exporting"><option :value="128">128 kbps</option><option :value="192">192 kbps</option></select></label>
-      <div class="modal-actions"><button type="button" class="confirm" :disabled="exporting" @click="exportAudio">{{ exporting ? '导出中…' : '导出' }}</button><button type="button" :disabled="exporting" @click="audioExportOpen = false">关闭</button></div>
+      <div class="modal-actions"><button type="button" class="confirm" :disabled="exporting || durationMode === 'error'" @click="exportAudio">{{ exporting ? '导出中…' : '导出' }}</button><button type="button" :disabled="exporting" @click="audioExportOpen = false">关闭</button></div>
       <p class="export-status" role="status">{{ exportStatus }}</p>
     </section>
   </div>

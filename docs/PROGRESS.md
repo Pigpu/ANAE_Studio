@@ -1,9 +1,36 @@
 # 进度
 
+## 2026-11-30 · M2-32 自动与手动音频导出时长
+
+- 导出前分析输出路径：增益包络末值为 0 时取结束时间，串联增益取最早结束，Mixer 全有限取最迟结束，任一路持续则要求手动时长。自动值显示在对话框，超出 0.08–2 秒时说明原因并禁用导出。
+- 99 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器验证 0.25/0.50/0.40 秒自动值、持续 Mixer 手动输入、3 秒超界提示；WAV 0.25/1.5 秒为 12,000/72,000 帧，MP3 解码约 0.25/1.5 秒。样例在 [work/m2-32](../work/m2-32/)。[任务卡](development/tasks/m2-32-audio-export-duration.md#2026-11-30--实施与验证记录)
+- 同一自动结束工程：增益 0.6→0.3 修订 1，撤销 2、重做 3；保存重开修订 3、试听正常；自动 0.25 秒的 WAV 12,000 帧、MP3 解码 0.25 秒。样例在 [final-downloads](../work/m2-32/final-downloads/)。
+
+## 2026-11-30 · M2-09b 识别结构损坏的工程文件
+
+- 打开 `.soundgraph` 先检查图的外层字段、集合和节点参数/包络结构，再做 SoundGraph 语义校验。缺少 layers、nodes 为字符串、节点 parameters 为数组时都返回具体原因，当前工程、布局和历史不变。
+- 93 项 TypeScript 测试、10 项契约测试和两套构建通过。浏览器验证三种损坏文件、合法锁定工程重开和试听。[任务卡](development/tasks/m2-09b-reject-malformed-projects.md#2026-11-30--实施与验证记录)
+
+## 2026-11-30 · M2-08b 撤销使用默认参数的编辑
+
+- 历史差分读取当前模块定义；Mixer 的 `inputs` 缺省时撤销生成默认 2，而不是 0。默认两路工程加到三路后可撤销、重做；显式三路工程缩路时恢复被移除的 in3 连线。
+- 92 项 TypeScript 测试、10 项契约测试和两套构建通过。浏览器验证修订 1→2→3、锁定拒绝、解锁后历史和试听。[任务卡](development/tasks/m2-08b-undo-default-parameters.md#2026-11-30--实施与验证记录)
+
+## 2026-11-30 · 导出时长方案确认
+
+- M2-32 按 GameSynth 的规则交付。有限工程自动按结束时间导出，持续工程填写时长。现有增益包络可用于复验自动导出。画布编辑包络、延迟和混响的尾音在对应节点任务验收。[M2-32 执行交接](development/tasks/m2-32-audio-export-duration.md#执行交接)
+- 本批建议依次完成 M2-08b、M2-09b 和 M2-32，每轮提交技术验证记录供集中验收。[任务索引](development/tasks/README.md#当前顺序)
+
+## 2026-11-30 · M2-08 至 M2-10 集中验收
+
+- 独立复跑 101 项测试、契约类型检查和两套构建。浏览器从 440 Hz 改到 441 Hz、撤销并重做，保存后刷新和重开，恢复修订 3 与 441 Hz，试听正常结束，WAV 和 MP3 导出均报告成功。
+- 独立核对样例 WAV 的时长和 MP3 首帧的码率。44.1/48 kHz 的 0.5 秒 WAV 分别为 22,050/24,000 帧。导出对话框当前缺少时长输入，已登记 [M2-32](development/tasks/m2-32-audio-export-duration.md)。
+- 另复现默认两路的 Mixer 增加一路后无法撤销，以及缺少 `layers` 字段的工程打开时无错误提示。分别登记 [M2-08b](development/tasks/m2-08b-undo-default-parameters.md) 和 [M2-09b](development/tasks/m2-09b-reject-malformed-projects.md)。
+
 ## 2026-11-30 · M2-10 音频导出格式与音质
 
 - 导出菜单增加音频对话框。WAV 提供 44.1/48 kHz、16 位单声道；MP3 使用固定 `@audio/encode-mp3@2.0.1`（MIT，WASM libmp3lame），提供 128/192 kbps。WAV 和 MP3 共用同一 SDK 离线渲染快照，导出期间编辑不影响文件。
-- 91 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器实际分析：WAV 44.1/48 kHz 帧数 44,100/48,000；MP3 首帧 128/192 kbps、48 kHz；WAV/MP3 均解码为 0.5 秒。导出时改增益，文件仍是发起修订 4，当前修订到 5。[任务卡](development/tasks/m2-10-audio-export-quality.md#2026-11-30--实施与验证记录) · [第三方记录](third-party/audio-encode-mp3.md)
+- 91 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器实际分析：WAV 44.1/48 kHz 帧数 22,050/24,000；MP3 首帧 128/192 kbps、48 kHz；WAV/MP3 均解码为 0.5 秒。导出时改增益，文件仍是发起修订 4，当前修订到 5。[任务卡](development/tasks/m2-10-audio-export-quality.md#2026-11-30--实施与验证记录) · [第三方记录](third-party/audio-encode-mp3.md)
 - 同一工程最终流程：添加三角波振荡器和增益、接线、调参，修订 5；撤销到 6、重做到 7；保存 `project.soundgraph`；刷新后重开修订 7、两条连线和增益 0.3；试听正常；导出 WAV 44.1 kHz（22,050 帧）和 MP3 128 kbps（48 kHz，8,832 字节），两者解码为 0.5 秒。样例在 [final-downloads](../work/m2-10/final-downloads/)。
 
 ## 2026-11-30 · M2-09 导出菜单与 SoundGraph 工程文件

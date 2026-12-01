@@ -1,13 +1,13 @@
 # 项目状态
 
-最近更新于 2026-11-30。图、命令和事件公共契约已评审并升级到 0.2.0，插件清单和 Plugin API 保持 0.1.0。M2-06 与 [M2-06b 视口空白区域放置](development/tasks/m2-06b-place-nodes-across-viewport.md)已通过用户验收。[M2-07 节点锁定与解锁](development/tasks/m2-07-node-locking.md)已通过技术复验。[M2-08 撤销与重做](development/tasks/m2-08-undo-and-redo.md)、[M2-09 导出菜单与 SoundGraph 工程文件](development/tasks/m2-09-export-menu-and-soundgraph-file.md)和 [M2-10 音频导出格式与音质](development/tasks/m2-10-audio-export-quality.md)已完成并技术验证，等待集中验收。开发顺序见 [Developer A 开发路线](development/developer-a-roadmap.md)。
+最近更新于 2026-11-30。图、命令和事件公共契约已评审并升级到 0.2.0，插件清单和 Plugin API 保持 0.1.0。M2-06 与 [M2-06b 视口空白区域放置](development/tasks/m2-06b-place-nodes-across-viewport.md)已通过用户验收，[M2-07 节点锁定与解锁](development/tasks/m2-07-node-locking.md)已通过技术复验。M2-08 至 M2-10 已集中复验，常用编辑和两种音频格式导出通过。[M2-08b](development/tasks/m2-08b-undo-default-parameters.md)、[M2-09b](development/tasks/m2-09b-reject-malformed-projects.md)和 [M2-32 自动/手动导出时长](development/tasks/m2-32-audio-export-duration.md)已完成并技术验证，等待集中验收。
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
 | 产品与架构 | 正式定位已统一。模块职责、依赖、Domain Pack、插件和 DAW 接入有文字方案。 | [PROJECT](PROJECT.md) · [ARCHITECTURE](ARCHITECTURE.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
 | 公共契约 | 0.2.0 图、命令和事件契约已评审并实施；0.1.0 Schema、示例和迁移保留，插件清单和 Plugin API 仍为 0.1.0。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
-| 本地检查 | 101 项测试（91 项 TypeScript、10 项契约）、契约类型检查、TypeScript 和 Vite 两套构建通过。Chrome 已验证撤销重做、工程保存/重开、锁定保护、WAV 44.1/48 kHz、MP3 128/192 kbps、文件解码与导出期间修订隔离；同一工程完成添加、接线、调参、撤销重做、保存、重开、试听和双格式导出。 | [进度与结果](PROGRESS.md) |
+| 本地检查 | 109 项测试（99 项 TypeScript、10 项契约）、契约类型检查、TypeScript 和 Vite 两套构建通过。Chrome 已验证默认参数撤销、损坏工程拒绝、自动/手动导出时长、WAV 帧数、MP3 解码、撤销重做、工程重开和双格式导出。 | [进度与结果](PROGRESS.md) |
 | 引擎与实验页 | 可以查看节点、连线和节点详情。支持本地短指令、低音量试听、参数化激光音和 WAV 下载。 | [启动方法](../README.md#try-the-engine-lab) |
 | Studio、Mock 与 Agent | 正式 Studio、Mock、Agent 和完整运行时事件流待实现。 | [并行任务](development/tasks/README.md) |
 | 运行模式与导入 | Manual、Agent、Advanced 三档和素材播放器、混响链路已记录为设计。Agent 和 Advanced 规划全流程执行及自动提交开关。模式切换、云端听评及 MP3 导入待实现。 | [产品设计](PROJECT.md#运行模式与评价) |
@@ -47,3 +47,9 @@
 2026-11-30：M2-09 完成导出菜单和 `.soundgraph` 工程文件。封装记录 `fileVersion: 1`、SoundGraph 和独立布局，保留模块版本、参数、连线、输出、锁定状态和位置。打开先校验文件、图和布局，成功后停旧试听并重置历史，失败保留当前工程和历史。88 项 TypeScript 测试、10 项契约测试和两套构建通过；浏览器验证保存、刷新、重开、继续编辑和损坏文件。[实施记录](development/tasks/m2-09-export-menu-and-soundgraph-file.md#2026-11-30--实施与验证记录)
 
 2026-11-30：M2-10 完成 WAV/MP3 音频导出。WAV 提供 44.1/48 kHz、16 位单声道；MP3 固定 `@audio/encode-mp3@2.0.1`（MIT，WASM libmp3lame），提供 128/192 kbps。WAV 和 MP3 共用同一渲染快照。91 项 TypeScript 测试、10 项契约测试和两套构建通过；浏览器分析确认采样率、码率、0.5 秒时长、解码播放和导出期间修订隔离。同一工程完成添加、接线、调参、撤销重做、保存、重开、试听和双格式导出。[实施记录](development/tasks/m2-10-audio-export-quality.md#2026-11-30--实施与验证记录) · [第三方记录](third-party/audio-encode-mp3.md)
+
+2026-11-30：M2-08b 修复缺省 Mixer 参数的撤销。历史差分读取模块定义，缺少 `inputs` 时用默认 2 还原。默认两路工程加到三路后可撤销/重做，显式三路工程缩路时恢复 in3 连线；锁定拒绝后历史和试听仍可用。92 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-08b-undo-default-parameters.md#2026-11-30--实施与验证记录)
+
+2026-11-30：M2-09b 增加工程文件结构校验。缺 layers、集合类型错误、节点参数结构错误都在语义校验前返回具体原因，当前工程、布局和历史保持。合法锁定工程可重开、迁移和试听。93 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-09b-reject-malformed-projects.md#2026-11-30--实施与验证记录)
+
+2026-11-30：M2-32 完成自动/手动导出时长。新增输出路径结束分析：增益包络末值为 0 取结束，串联取最早，Mixer 全有限取最迟，持续分路要求手动输入。自动超界说明原因并禁用导出。99 项 TypeScript 测试、10 项契约测试和两套构建通过；浏览器验证 0.25/0.50/0.40 秒自动值、手动 0.25/1.5 秒 WAV 帧数及 MP3 解码时长。同一自动结束工程完成撤销重做、保存重开和双格式导出。[实施记录](development/tasks/m2-32-audio-export-duration.md#2026-11-30--实施与验证记录)
