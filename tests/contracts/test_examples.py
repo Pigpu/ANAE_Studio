@@ -8,8 +8,10 @@ from jsonschema import Draft202012Validator
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_PATH = ROOT / "docs" / "contracts" / "anae-0.1.0.schema.json"
-EXAMPLE_PATH = ROOT / "docs" / "contracts" / "examples" / "tone-session.json"
+SCHEMA_010_PATH = ROOT / "docs" / "contracts" / "anae-0.1.0.schema.json"
+SCHEMA_PATH = ROOT / "docs" / "contracts" / "anae-0.2.0.schema.json"
+EXAMPLE_010_PATH = ROOT / "docs" / "contracts" / "examples" / "tone-session.json"
+EXAMPLE_PATH = ROOT / "docs" / "contracts" / "examples" / "tone-session-0.2.0.json"
 
 
 def read_json(path):
@@ -19,29 +21,59 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_non_json)
 
 
+SCHEMA_010 = read_json(SCHEMA_010_PATH)
 SCHEMA = read_json(SCHEMA_PATH)
+EXAMPLE_010 = read_json(EXAMPLE_010_PATH)
 EXAMPLE = read_json(EXAMPLE_PATH)
 
 
 @lru_cache
-def validator_for(name):
+def validator_for(name, schema_version="0.2.0"):
+    schema = SCHEMA_010 if schema_version == "0.1.0" else SCHEMA
     return Draft202012Validator({
-        "$schema": SCHEMA["$schema"],
+        "$schema": schema["$schema"],
         "$ref": f"#/$defs/{name}",
-        "$defs": SCHEMA["$defs"],
+        "$defs": schema["$defs"],
     })
 
 
 class DraftContractTests(unittest.TestCase):
     def test_schema_uses_the_declared_metaschema(self):
+        Draft202012Validator.check_schema(SCHEMA_010)
         Draft202012Validator.check_schema(SCHEMA)
+
+    def test_0_1_0_example_remains_valid_only_under_its_own_schema(self):
+        validator_for("SoundGraph", "0.1.0").validate(EXAMPLE_010["initialGraph"])
+        self.assertFalse(validator_for("SoundGraph").is_valid(EXAMPLE_010["initialGraph"]))
+
+    def test_node_lock_state_and_operation_are_typed(self):
+        validator_for("SoundGraph").validate(EXAMPLE["lockedGraph"])
+        validator_for("EngineCommand").validate(EXAMPLE["lockCommand"])
+
+        invalid_state = copy.deepcopy(EXAMPLE["initialGraph"])
+        invalid_state["nodes"][0]["locked"] = "yes"
+        self.assertFalse(validator_for("SoundGraph").is_valid(invalid_state))
+
+        invalid_command = copy.deepcopy(EXAMPLE["lockCommand"])
+        invalid_command["operations"][0].pop("locked")
+        self.assertFalse(validator_for("EngineCommand").is_valid(invalid_command))
+
+        extra_field = copy.deepcopy(EXAMPLE["lockCommand"])
+        extra_field["operations"][0]["reason"] = "unexpected"
+        self.assertFalse(validator_for("EngineCommand").is_valid(extra_field))
+
+        legacy_with_lock = copy.deepcopy(EXAMPLE_010["initialGraph"])
+        legacy_with_lock["nodes"][0]["locked"] = False
+        self.assertFalse(validator_for("SoundGraph", "0.1.0").is_valid(legacy_with_lock))
 
     def test_serialized_examples_match_their_contracts(self):
         entries = {
             "initialGraph": "SoundGraph",
             "finalGraph": "SoundGraph",
+            "lockedGraph": "SoundGraph",
             "exampleManifest": "PluginManifest",
             "command": "EngineCommand",
+            "lockCommand": "EngineCommand",
             "renderRequest": "RenderRequest",
             "dawCapabilities": "DawCapabilities",
             "dawExportRequest": "DawExportRequest",

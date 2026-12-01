@@ -1,0 +1,789 @@
+{
+  "initialGraph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "draft-tone",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "tone",
+        "name": "Tone",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "example.tone",
+        "moduleVersion": "0.1.0",
+        "layerId": "tone",
+        "parameters": {
+          "frequency": 440
+        }
+      }
+    ],
+    "connections": [],
+    "timeline": [
+      {
+        "id": "trigger-1",
+        "type": "trigger",
+        "timeSeconds": 0,
+        "target": {
+          "nodeId": "osc",
+          "portId": "gate"
+        }
+      }
+    ],
+    "output": {
+      "nodeId": "osc",
+      "portId": "audioOut"
+    }
+  },
+  "finalGraph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "draft-tone",
+    "revision": 1,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "tone",
+        "name": "Tone",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "example.tone",
+        "moduleVersion": "0.1.0",
+        "layerId": "tone",
+        "parameters": {
+          "frequency": 1200
+        },
+        "envelopes": {
+          "frequency": [
+            {
+              "timeSeconds": 0,
+              "value": 1200
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 150
+            }
+          ]
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "example.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "tone",
+        "parameters": {
+          "gain": 0.05
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-amp",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [
+      {
+        "id": "trigger-1",
+        "type": "trigger",
+        "timeSeconds": 0,
+        "target": {
+          "nodeId": "osc",
+          "portId": "gate"
+        }
+      }
+    ],
+    "output": {
+      "nodeId": "amp",
+      "portId": "audioOut"
+    }
+  },
+  "nodeDefinitions": [
+    {
+      "id": "example.tone",
+      "version": "0.1.0",
+      "description": "Oscillator with a timed gate and a tunable pitch.",
+      "inputs": [
+        {
+          "id": "gate",
+          "kind": "event"
+        },
+        {
+          "id": "pitchMod",
+          "kind": "control"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audioOut",
+          "kind": "audio"
+        }
+      ],
+      "parameters": [
+        {
+          "id": "frequency",
+          "description": "Oscillator frequency",
+          "unit": "Hz",
+          "minimum": 20,
+          "maximum": 8000,
+          "default": 440,
+          "automatable": true
+        }
+      ]
+    },
+    {
+      "id": "example.gain",
+      "version": "0.1.0",
+      "description": "Scales the level of a mono signal.",
+      "inputs": [
+        {
+          "id": "audioIn",
+          "kind": "audio"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audioOut",
+          "kind": "audio"
+        }
+      ],
+      "parameters": [
+        {
+          "id": "gain",
+          "description": "Linear amplitude multiplier",
+          "unit": "linear",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.05,
+          "automatable": true
+        }
+      ]
+    }
+  ],
+  "exampleManifest": {
+    "schemaVersion": "0.1.0",
+    "id": "example.basic",
+    "version": "0.1.0",
+    "pluginApiVersion": "0.1.0",
+    "category": "generator",
+    "description": "Fixture manifest for a simple synthesis module.",
+    "backendIds": [
+      "webaudio"
+    ],
+    "realtime": true,
+    "offline": true,
+    "modules": [
+      {
+        "id": "example.tone",
+        "version": "0.1.0",
+        "description": "Oscillator with a timed gate and a tunable pitch.",
+        "inputs": [
+          {
+            "id": "gate",
+            "kind": "event"
+          },
+          {
+            "id": "pitchMod",
+            "kind": "control"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "audioOut",
+            "kind": "audio"
+          }
+        ],
+        "parameters": [
+          {
+            "id": "frequency",
+            "description": "Oscillator frequency",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          }
+        ]
+      }
+    ]
+  },
+  "command": {
+    "schemaVersion": "0.2.0",
+    "type": "graph.apply",
+    "commandId": "edit-1",
+    "graphId": "draft-tone",
+    "expectedRevision": 0,
+    "operations": [
+      {
+        "type": "node.add",
+        "node": {
+          "id": "amp",
+          "moduleId": "example.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {
+            "gain": 0.05
+          }
+        }
+      },
+      {
+        "type": "connection.add",
+        "connection": {
+          "id": "osc-amp",
+          "from": {
+            "nodeId": "osc",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        }
+      },
+      {
+        "type": "parameter.set",
+        "nodeId": "osc",
+        "parameterId": "frequency",
+        "value": 1200
+      },
+      {
+        "type": "envelope.set",
+        "nodeId": "osc",
+        "parameterId": "frequency",
+        "points": [
+          {
+            "timeSeconds": 0,
+            "value": 1200
+          },
+          {
+            "timeSeconds": 0.12,
+            "value": 150
+          }
+        ]
+      },
+      {
+        "type": "output.set",
+        "output": {
+          "nodeId": "amp",
+          "portId": "audioOut"
+        }
+      }
+    ]
+  },
+  "renderRequest": {
+    "graph": {
+      "schemaVersion": "0.2.0",
+      "graphId": "draft-tone",
+      "revision": 1,
+      "seed": 42,
+      "layers": [
+        {
+          "id": "tone",
+          "name": "Tone",
+          "locked": false
+        }
+      ],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "example.tone",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {
+            "frequency": 1200
+          },
+          "envelopes": {
+            "frequency": [
+              {
+                "timeSeconds": 0,
+                "value": 1200
+              },
+              {
+                "timeSeconds": 0.12,
+                "value": 150
+              }
+            ]
+          }
+        },
+        {
+          "id": "amp",
+          "moduleId": "example.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {
+            "gain": 0.05
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "osc-amp",
+          "from": {
+            "nodeId": "osc",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        }
+      ],
+      "timeline": [
+        {
+          "id": "trigger-1",
+          "type": "trigger",
+          "timeSeconds": 0,
+          "target": {
+            "nodeId": "osc",
+            "portId": "gate"
+          }
+        }
+      ],
+      "output": {
+        "nodeId": "amp",
+        "portId": "audioOut"
+      }
+    },
+    "durationSeconds": 0.2,
+    "sampleRateHz": 48000,
+    "channels": 1
+  },
+  "dawCapabilities": {
+    "schemaVersion": "0.2.0",
+    "adapterId": "example.export",
+    "targetVersions": [],
+    "formats": [
+      "parameter-json"
+    ]
+  },
+  "dawExportRequest": {
+    "graph": {
+      "schemaVersion": "0.2.0",
+      "graphId": "draft-tone",
+      "revision": 1,
+      "seed": 42,
+      "layers": [
+        {
+          "id": "tone",
+          "name": "Tone",
+          "locked": false
+        }
+      ],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "example.tone",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {
+            "frequency": 1200
+          },
+          "envelopes": {
+            "frequency": [
+              {
+                "timeSeconds": 0,
+                "value": 1200
+              },
+              {
+                "timeSeconds": 0.12,
+                "value": 150
+              }
+            ]
+          }
+        },
+        {
+          "id": "amp",
+          "moduleId": "example.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {
+            "gain": 0.05
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "osc-amp",
+          "from": {
+            "nodeId": "osc",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        }
+      ],
+      "timeline": [
+        {
+          "id": "trigger-1",
+          "type": "trigger",
+          "timeSeconds": 0,
+          "target": {
+            "nodeId": "osc",
+            "portId": "gate"
+          }
+        }
+      ],
+      "output": {
+        "nodeId": "amp",
+        "portId": "audioOut"
+      }
+    },
+    "formats": [
+      "parameter-json"
+    ],
+    "artifacts": []
+  },
+  "dawExportResult": {
+    "artifacts": [
+      {
+        "kind": "parameter-json",
+        "id": "draft-export-1"
+      }
+    ],
+    "warnings": []
+  },
+  "eventStreams": {
+    "success": [
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 1,
+        "type": "agent.started",
+        "payload": {
+          "mode": "mock",
+          "graphId": "draft-tone",
+          "revision": 0
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 2,
+        "type": "agent.plan",
+        "payload": {
+          "summary": "Add an amplitude stage and a descending pitch envelope."
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 3,
+        "type": "agent.tool.started",
+        "payload": {
+          "callId": "call-1",
+          "tool": "apply_patch",
+          "summary": "Add and connect the gain module."
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 4,
+        "type": "graph.committed",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1,
+          "commandId": "edit-1",
+          "operations": [
+            {
+              "type": "node.add",
+              "node": {
+                "id": "amp",
+                "moduleId": "example.gain",
+                "moduleVersion": "0.1.0",
+                "layerId": "tone",
+                "parameters": {
+                  "gain": 0.05
+                }
+              }
+            },
+            {
+              "type": "connection.add",
+              "connection": {
+                "id": "osc-amp",
+                "from": {
+                  "nodeId": "osc",
+                  "portId": "audioOut"
+                },
+                "to": {
+                  "nodeId": "amp",
+                  "portId": "audioIn"
+                }
+              }
+            },
+            {
+              "type": "parameter.set",
+              "nodeId": "osc",
+              "parameterId": "frequency",
+              "value": 1200
+            },
+            {
+              "type": "envelope.set",
+              "nodeId": "osc",
+              "parameterId": "frequency",
+              "points": [
+                {
+                  "timeSeconds": 0,
+                  "value": 1200
+                },
+                {
+                  "timeSeconds": 0.12,
+                  "value": 150
+                }
+              ]
+            },
+            {
+              "type": "output.set",
+              "output": {
+                "nodeId": "amp",
+                "portId": "audioOut"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 5,
+        "type": "agent.tool.finished",
+        "payload": {
+          "callId": "call-1",
+          "outcome": {
+            "status": "succeeded",
+            "summary": "Saved revision 1."
+          }
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 6,
+        "type": "render.progress",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1,
+          "fraction": 0.5
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 7,
+        "type": "render.completed",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1,
+          "artifact": {
+            "kind": "fixture",
+            "id": "mock-audio-1"
+          }
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 8,
+        "type": "agent.evaluation",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1,
+          "evaluation": {
+            "source": "fixture",
+            "label": "Example evaluation display. No model ran."
+          }
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 9,
+        "type": "agent.optimization.iteration",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1,
+          "iteration": 0,
+          "evaluation": {
+            "source": "fixture",
+            "label": "Example evaluation display. No model ran."
+          }
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "success",
+        "sequence": 10,
+        "type": "agent.succeeded",
+        "payload": {
+          "graphId": "draft-tone",
+          "revision": 1
+        }
+      }
+    ],
+    "conflict": [
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "conflict",
+        "sequence": 1,
+        "type": "agent.started",
+        "payload": {
+          "mode": "mock",
+          "graphId": "draft-tone",
+          "revision": 1
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "conflict",
+        "sequence": 2,
+        "type": "engine.command.failed",
+        "payload": {
+          "commandId": "stale-edit",
+          "error": {
+            "code": "REVISION_CONFLICT",
+            "message": "The current revision is 1.",
+            "path": "/expectedRevision"
+          }
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "conflict",
+        "sequence": 3,
+        "type": "agent.failed",
+        "payload": {
+          "error": {
+            "code": "REVISION_CONFLICT",
+            "message": "Refresh the project before retrying."
+          }
+        }
+      }
+    ],
+    "cancelled": [
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "cancelled",
+        "sequence": 1,
+        "type": "agent.started",
+        "payload": {
+          "mode": "mock",
+          "graphId": "draft-tone",
+          "revision": 1
+        }
+      },
+      {
+        "schemaVersion": "0.2.0",
+        "taskId": "cancelled",
+        "sequence": 2,
+        "type": "agent.cancelled",
+        "payload": {
+          "reason": "Cancelled by the user."
+        }
+      }
+    ]
+  },
+  "lockedGraph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "draft-tone",
+    "revision": 2,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "tone",
+        "name": "Tone",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "example.tone",
+        "moduleVersion": "0.1.0",
+        "layerId": "tone",
+        "parameters": {
+          "frequency": 1200
+        },
+        "envelopes": {
+          "frequency": [
+            {
+              "timeSeconds": 0,
+              "value": 1200
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 150
+            }
+          ]
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "example.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "tone",
+        "parameters": {
+          "gain": 0.05
+        },
+        "locked": true
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-amp",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [
+      {
+        "id": "trigger-1",
+        "type": "trigger",
+        "timeSeconds": 0,
+        "target": {
+          "nodeId": "osc",
+          "portId": "gate"
+        }
+      }
+    ],
+    "output": {
+      "nodeId": "amp",
+      "portId": "audioOut"
+    }
+  },
+  "lockCommand": {
+    "schemaVersion": "0.2.0",
+    "type": "graph.apply",
+    "commandId": "lock-amp",
+    "graphId": "draft-tone",
+    "expectedRevision": 1,
+    "operations": [
+      {
+        "type": "node.lock.set",
+        "nodeId": "amp",
+        "locked": true
+      }
+    ]
+  }
+}

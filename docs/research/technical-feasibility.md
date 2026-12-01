@@ -1,6 +1,6 @@
 # Sonic Kiln 技术可行性与最小验证计划
 
-当前完成的是文献和许可核查。本文提出实验设计、验收门槛和实现边界。实际效果须由本地渲染、CLAP 推理和人工试听确认。[论文分析与许可核查](paper-analysis.md)
+已完成文献与许可核查。M1-02 的真实 CLAP 推理已通过短音对照，本报告保留后续搜索和试听的实验设计。[论文分析与许可核查](paper-analysis.md) · [CLAP 实测](../../benchmarks/clap/README.md)
 
 ## 可借鉴的技术与需要自建的部分
 
@@ -16,7 +16,7 @@
 
 ## 验证顺序与通过条件
 
-技术验证在大型 Studio 工作台之前完成。每次只推进下列一项。本地 CLAP 评分器可以是隔离的 Python 命令行工具，输入为 WAV 和文字，输出为 JSON。激光合成继续使用 TypeScript 和 Web Audio。首轮用文件对接，模型由本地评分工具调用，实时播放链可以独立运行。当前 PowerShell 中 `python` 为 `3.12.7`，`pip` 为 `24.2`。基础环境可找到 NumPy，未发现 PyTorch、Transformers 或 SoundFile。Windows 没有 `py` 命令，示例以 `python` 为准。[PyTorch 本地环境说明](https://pytorch.org/get-started/locally/) · [Web Audio 离线渲染规范](https://www.w3.org/TR/webaudio/#OfflineAudioContext)
+技术验证在大型 Studio 工作台之前完成。每次只推进下列一项。本地 CLAP 评分器是隔离的 Python 命令行工具，输入为 WAV 和文字，输出为 JSON。激光合成继续使用 TypeScript 和 Web Audio。首轮用文件对接，模型由本地评分工具调用，实时播放链可以独立运行。[本机复现环境](../../benchmarks/clap/README.md#复现) · [Web Audio 离线渲染规范](https://www.w3.org/TR/webaudio/#OfflineAudioContext)
 
 ### 1. 先跑通 CLAP 并检验短音信号
 
@@ -61,4 +61,4 @@ C 的最优 CLAP 分数至少保留 B 的分数，这由搜索规则决定。三
 
 ## 当前决策
 
-下一小步是 CLAP 评分与短音对照。若短音语义排序不稳定，激光合成器仍可以按 M0 验收并供人试听，是否采用 CLAP 搜索由后续证据决定。SoundGraph、Agent 多轮编辑和 Studio 采用上述方向，等这条小闭环有实际音频、成本记录和人工听评后，再把验证过的机制接入产品。
+M1-02 已在受控样本上验证 CLAP 对短扫频、固定音高与白噪声的排序，M1-04 已复跑有限预算搜索。M1-05 的三种方法已取得九组量化结果，匿名试听等待人工反馈。搜索对这组模型指标的提升和人工偏好分别报告。[M1-02 结果](../../benchmarks/clap/results.json) · [M1-05 结果与试听](../../benchmarks/clap/README.md#m1-05--初始化对照与盲听)

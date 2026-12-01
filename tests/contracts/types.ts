@@ -13,19 +13,23 @@ const tone: NodeDefinition = {
   ],
 };
 const graph: SoundGraph = {
-  schemaVersion: "0.1.0", graphId: "draft-tone", revision: 0, seed: 42,
+  schemaVersion: "0.2.0", graphId: "draft-tone", revision: 0, seed: 42,
   layers: [],
-  nodes: [{ id: "osc", moduleId: tone.id, moduleVersion: tone.version, parameters: { frequency: 440 } }],
+  nodes: [{ id: "osc", moduleId: tone.id, moduleVersion: tone.version, parameters: { frequency: 440 }, locked: false }],
   connections: [],
   timeline: [{ id: "hit", type: "trigger", timeSeconds: 0, target: { nodeId: "osc", portId: "gate" } }],
   output: { nodeId: "osc", portId: "audioOut" },
 };
 const change: EngineCommand = {
-  schemaVersion: "0.1.0", type: "graph.apply", commandId: "edit-1", graphId: graph.graphId,
+  schemaVersion: "0.2.0", type: "graph.apply", commandId: "edit-1", graphId: graph.graphId,
   expectedRevision: graph.revision, operations: [{ type: "parameter.set", nodeId: "osc", parameterId: "frequency", value: 880 }],
 };
+const lock: EngineCommand = {
+  schemaVersion: "0.2.0", type: "graph.apply", commandId: "lock-1", graphId: graph.graphId,
+  expectedRevision: graph.revision, operations: [{ type: "node.lock.set", nodeId: "osc", locked: true }],
+};
 const event: ExecutionEvent = {
-  schemaVersion: "0.1.0", taskId: "task-1", sequence: 2, type: "graph.committed",
+  schemaVersion: "0.2.0", taskId: "task-1", sequence: 2, type: "graph.committed",
   payload: { graphId: graph.graphId, revision: 1, commandId: change.commandId, operations: change.operations },
 };
 
@@ -44,4 +48,4 @@ const getEngine = (useMock: boolean): AudioEngine => (useMock ? mock : real).eng
 
 declare const renderer: Renderer;
 const preview = renderer.startPreview({ render: { graph, durationSeconds: 0.2, sampleRateHz: 48000, channels: 1 }, gain: 0.05 });
-void [getEngine, invalidCommand, invalidEvent, preview];
+void [getEngine, invalidCommand, invalidEvent, preview, lock];

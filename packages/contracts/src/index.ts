@@ -1,4 +1,6 @@
-export type SchemaVersion = "0.1.0";
+export type SchemaVersion = "0.1.0" | "0.2.0";
+export type CurrentSchemaVersion = "0.2.0";
+export type PluginSchemaVersion = "0.1.0";
 export type Id = string;
 export type Version = string;
 
@@ -50,6 +52,7 @@ export interface NodeInstance {
   layerId?: Id;
   parameters: Readonly<Record<Id, number>>;
   envelopes?: Readonly<Record<Id, Envelope>>;
+  locked?: boolean;
 }
 
 export interface Layer {
@@ -79,10 +82,10 @@ export interface SoundGraph extends GraphRevision {
 }
 
 export interface PluginManifest {
-  schemaVersion: SchemaVersion;
+  schemaVersion: PluginSchemaVersion;
   id: Id;
   version: Version;
-  pluginApiVersion: SchemaVersion;
+  pluginApiVersion: PluginSchemaVersion;
   category: "generator" | "effect" | "modulator" | "analyzer" | "recipe" | "adapter";
   description: string;
   backendIds: readonly Id[];
@@ -94,6 +97,7 @@ export interface PluginManifest {
 export type GraphOperation =
   | { type: "node.add"; node: NodeInstance }
   | { type: "node.remove"; nodeId: Id }
+  | { type: "node.lock.set"; nodeId: Id; locked: boolean }
   | { type: "connection.add"; connection: Connection }
   | { type: "connection.remove"; connectionId: Id }
   | { type: "parameter.set"; nodeId: Id; parameterId: Id; value: number }

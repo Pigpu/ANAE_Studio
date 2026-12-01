@@ -6,7 +6,7 @@
 
 ## 当前基线
 
-2026-11-29 检查时，目录只有规划和研究文档，没有可运行的源码、依赖清单、现存测试或业务功能。Git 2.56.0 已安装，但 `git rev-parse --show-toplevel` 和 `git status --short --branch` 均返回非 Git 仓库。此次新增的是公共契约草案、示例数据、契约检查和协作文件。运行时、Studio 和插件状态见 [STATUS](STATUS.md)。
+最初的架构基线包含研究文档、公共契约草案和示例。当前本地学习切片已能读取并修改一份声音工程，再交给浏览器播放。完整运行时、Studio 和插件的实现状态见 [STATUS](STATUS.md)。
 
 ## 系统边界
 
@@ -48,6 +48,7 @@ flowchart LR
 | `packages/renderer-webaudio` | A | 将图编译为 Web Audio，管理试听、离线渲染和节点释放。依赖 contracts 与公开的渲染插件入口。 |
 | `packages/mock-runtime` | B，A 评审 | 实现同一 Runtime 契约，加载示例和可重放事件。只依赖 contracts、公开 SDK 或共享测试数据。 |
 | `apps/studio` | B | 专业音频工作台，包括节点和参数面板、主题与本地化、信号和任务事件可视化。依赖公共 SDK 和 Runtime 契约。 |
+| `apps/engine-lab` | A | 本地实验页，将 Core、SDK 和 Web Audio 渲染器组装起来。用于学习和验证首条改参及播放链路。 |
 | `apps/plugin-workbench` | B | 插件开发与诊断界面。依赖公开 SDK、plugin-sdk 和测试用 Runtime。 |
 | `services/api` | A | 后端入口、会话和连接浏览器渲染。组合 agent-runtime 和 audio-intelligence 的公开服务，复用线协议 Schema。 |
 | `services/agent-runtime` | A | 模型供应商适配、Function Calling、任务状态、审计摘要和事件重放。使用公共 SDK 或传输绑定、领域包数据和评价接口。 |
