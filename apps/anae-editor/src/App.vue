@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import type { Endpoint, GraphOperation, NodeDefinition, NodeInstance, PreviewSession, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { analyzeDuration, engine, openEngine, takeWav } from "./engine.ts";
 import { layoutForGraph, parseProject, serializeProject } from "./project-file.ts";
@@ -31,6 +31,8 @@ const durationMode = ref<'auto' | 'manual' | 'error'>('manual');
 const autoDuration = ref<number>();
 const exportDuration = ref(0.5);
 const durationError = ref('');
+const exportSnapshot = ref<SoundGraph>();
+const exportRevision = ref<number>();
 const pan = ref<Point>({ x: 0, y: 0 });
 const zoom = ref(1);
 const gridSize = 20;
@@ -101,6 +103,17 @@ function nodeInputs(node: NodeInstance) {
 function nodeParameters(node: NodeInstance) {
   const def = defFor(node.moduleId, node.moduleVersion);
   return def ? def.parameters.filter(parameter => node.moduleId !== 'anae.mixer' || parameter.id !== 'inputs') : [];
+}
+function parameterLabel(node: NodeInstance, parameterId: string) {
+  if (parameterId === 'frequency') {
+    if (node.moduleId === 'anae.bandpass' || node.moduleId === 'anae.notch') return '中心频率';
+    if (node.moduleId === 'anae.lowpass' || node.moduleId === 'anae.highpass') return '截止频率';
+    return '频率';
+  }
+  if (parameterId === 'resonance') return '共振量';
+  if (parameterId === 'q') return 'Q';
+  if (parameterId === 'gain') return '增益';
+  return parameterId;
 }
 const moduleGroups = computed(() => groupModules(modules.value));
 function label(id: string) {
@@ -316,12 +329,12 @@ async function play() {
   session = result.value; message.value = '正在试听当前工程。';
   void result.value.finished.then(() => { if (run === playGeneration) { playing.value = false; session = undefined; controller = undefined; message.value = '试听已结束。'; } });
 }
-function openAudioExport() {
+function refreshAudioAnalysis(resetManual: boolean) {
   if (!graph.value) return;
-  const analysis = analyzeDuration(graph.value);
-  audioExportOpen.value = true;
-  exportOpen.value = false;
-  exportStatus.value = '';
+  const wasManual = durationMode.value === 'manual';
+  exportSnapshot.value = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
+  exportRevision.value = graph.value.revision;
+  const analysis = analyzeDuration(exportSnapshot.value);
   autoDuration.value = undefined;
   durationError.value = '';
   if (!analysis.ok) {
@@ -331,7 +344,7 @@ function openAudioExport() {
   }
   if (analysis.value.kind === 'continuous') {
     durationMode.value = 'manual';
-    exportDuration.value = 0.5;
+    if (resetManual || !wasManual) exportDuration.value = 0.5;
     return;
   }
   const seconds = analysis.value.seconds;
@@ -344,6 +357,13 @@ function openAudioExport() {
   }
   durationMode.value = 'auto';
 }
+function openAudioExport() {
+  if (!graph.value) return;
+  audioExportOpen.value = true;
+  exportOpen.value = false;
+  exportStatus.value = '';
+  refreshAudioAnalysis(true);
+}
 async function exportAudio() {
   if (exporting.value) return;
   const duration = durationMode.value === 'auto' ? autoDuration.value
@@ -354,12 +374,15 @@ async function exportAudio() {
       : '请填写 0.08–2 秒的导出时长。';
     return;
   }
+  const snapshot = exportSnapshot.value;
+  if (!snapshot) {
+    exportStatus.value = '无法导出：没有已提交的工程快照。';
+    return;
+  }
   exporting.value = true;
   exportStatus.value = '正在渲染当前修订…';
   try {
     await queue;
-    if (!graph.value) return;
-    const snapshot = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
     const format = audioFormat.value;
     const rate = audioSampleRate.value;
     const result = await engine.render({ graph: snapshot, durationSeconds: duration, sampleRateHz: rate, channels: 1 });
@@ -453,6 +476,9 @@ function closeExport(event: PointerEvent) {
   if (exportOpen.value && !target?.closest('.export-menu')) exportOpen.value = false;
 }
 function cancel() { stopPan(); nodeDrag.value = undefined; if (wireDrag.value) { wireDrag.value = undefined; message.value = '已取消接线，工程没有改变。'; } }
+watch(() => graph.value?.revision, () => {
+  if (audioExportOpen.value && !exporting.value) refreshAudioAnalysis(false);
+});
 onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', closeExport); });
 onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', closeExport); });
 </script>
@@ -480,7 +506,7 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
           </template>
           <span v-for="port in defFor(node.moduleId, node.moduleVersion)!.outputs" :key="port.id" class="out-label">输出<button class="port out" :aria-label="`${label(node.id)} 输出 ${port.id}`" @pointerdown="beginWire($event, node.id, port.id)"></button></span>
         </div>
-        <label v-for="p in nodeParameters(node)" :key="p.id" class="parameter"><span>{{ p.id === 'frequency' ? '频率' : '增益' }} <small>{{ p.unit }}</small></span><div class="param-controls"><input type="range" :aria-label="`${label(node.id)} ${p.id === 'frequency' ? '频率' : '增益'}滑杆`" :min="p.minimum" :max="p.maximum" :step="p.id === 'frequency' ? 1 : 0.01" :value="displayed(node.id, p.id, node.parameters[p.id])" @input="sliderInput($event, node.id, p.id)" @change="parameter($event, node.id, p.id, p)"><input type="number" :aria-label="`${label(node.id)} ${p.id === 'frequency' ? '频率' : '增益'}数值`" :min="p.minimum" :max="p.maximum" :step="p.id === 'frequency' ? 1 : 0.01" :value="displayed(node.id, p.id, node.parameters[p.id])" @change="parameter($event, node.id, p.id, p)"></div><small v-if="errors[`${node.id}:${p.id}`]" class="error">{{ errors[`${node.id}:${p.id}`] }}</small></label>
+        <label v-for="p in nodeParameters(node)" :key="p.id" class="parameter"><span>{{ parameterLabel(node, p.id) }} <small>{{ p.unit }}</small></span><div class="param-controls"><input type="range" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}滑杆`" :min="p.minimum" :max="p.maximum" :step="p.id === 'frequency' ? 1 : 0.01" :value="displayed(node.id, p.id, node.parameters[p.id])" @input="sliderInput($event, node.id, p.id)" @change="parameter($event, node.id, p.id, p)"><input type="number" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}数值`" :min="p.minimum" :max="p.maximum" :step="p.id === 'frequency' ? 1 : 0.01" :value="displayed(node.id, p.id, node.parameters[p.id])" @change="parameter($event, node.id, p.id, p)"></div><small v-if="errors[`${node.id}:${p.id}`]" class="error">{{ errors[`${node.id}:${p.id}`] }}</small></label>
       </template>
     </article>
     <article class="node output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
@@ -489,7 +515,7 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
   <div v-if="audioExportOpen" class="modal-backdrop" @pointerdown.self="!exporting && (audioExportOpen = false)">
     <section class="modal" role="dialog" aria-modal="true" aria-label="导出音频">
       <h2>导出音频</h2>
-      <p class="modal-hint">使用当前已保存的工程修订。WAV 为 16 位单声道 PCM，MP3 为固定码率。</p>
+      <p class="modal-hint">使用当前已保存的工程修订 {{ exportRevision ?? '—' }}。WAV 为 16 位单声道 PCM，MP3 为固定码率。</p>
       <div v-if="durationMode === 'auto'" class="duration-field"><span>时长（秒）</span><strong>自动 · {{ autoDuration !== undefined ? autoDuration.toFixed(2) : '—' }} 秒</strong></div>
       <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" max="2" step="0.01" :disabled="exporting"></label>
       <p v-else class="duration-error">{{ durationError }}</p>

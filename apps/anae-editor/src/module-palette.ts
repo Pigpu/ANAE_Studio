@@ -16,6 +16,12 @@ const display: Record<string, ModuleDisplay> = {
   "anae.triangle": { name: "三角波振荡器", hint: "柔和，谐波较少", category: "声源", idPrefix: "tri" },
   "anae.square": { name: "方波振荡器", hint: "明亮，奇次谐波丰富", category: "声源", idPrefix: "sq" },
   "anae.sawtooth": { name: "锯齿波振荡器", hint: "明亮，谐波连续", category: "声源", idPrefix: "saw" },
+  "anae.white-noise": { name: "白噪声", hint: "均匀覆盖全频段", category: "声源", idPrefix: "white" },
+  "anae.pink-noise": { name: "粉红噪声", hint: "低频更多，频谱平缓", category: "声源", idPrefix: "pink" },
+  "anae.lowpass": { name: "低通滤波", hint: "削弱截止频率以上", category: "信号处理", idPrefix: "lp" },
+  "anae.highpass": { name: "高通滤波", hint: "削弱截止频率以下", category: "信号处理", idPrefix: "hp" },
+  "anae.bandpass": { name: "带通滤波", hint: "保留中心频率附近", category: "信号处理", idPrefix: "bp" },
+  "anae.notch": { name: "陷波滤波", hint: "削弱中心频率附近", category: "信号处理", idPrefix: "notch" },
   "anae.gain": { name: "增益", hint: "调整声音大小", category: "信号处理", idPrefix: "gain" },
   "anae.mixer": { name: "混音器", hint: "合并多路声音", category: "路由与混音", idPrefix: "mix" },
 };

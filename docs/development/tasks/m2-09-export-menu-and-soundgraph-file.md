@@ -2,7 +2,7 @@
 
 - **负责人** A。**依赖** [M2-08 撤销与重做](m2-08-undo-and-redo.md) 验收。
 - **交付** 工具栏的「导出」可以展开为「导出 SoundGraph」「导出音频文件」「导出 DAW」。
-- **状态** 正常保存重开通过技术复验，损坏工程输入进入 [M2-09b](m2-09b-reject-malformed-projects.md)。
+- **状态** 正常保存重开通过技术复验，损坏工程输入已由 [M2-09b](m2-09b-reject-malformed-projects.md) 修复并通过技术验收。
 
 ## 目标与验收
 

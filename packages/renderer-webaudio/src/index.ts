@@ -35,7 +35,21 @@ interface MixSignal {
   inputs: MixInput[];
 }
 
-type Signal = VoiceSignal | GainSignal | MixSignal;
+interface NoiseSignal {
+  kind: "noise";
+  color: "white" | "pink";
+  seed: number;
+}
+
+interface FilterSignal {
+  kind: "filter";
+  filterType: "lowpass" | "highpass" | "bandpass" | "notch";
+  frequency: number;
+  q: number;
+  input: Signal;
+}
+
+type Signal = VoiceSignal | GainSignal | MixSignal | NoiseSignal | FilterSignal;
 
 interface CompiledSignal {
   duration: number;
@@ -43,7 +57,7 @@ interface CompiledSignal {
 }
 
 interface ScheduledSignal {
-  oscillators: OscillatorNode[];
+  sources: AudioScheduledSourceNode[];
   output: GainNode;
   end: number;
   disconnect(): void;
@@ -57,6 +71,26 @@ const mixerMaxInputs = 8;
 const mixerDefaultInputs = 2;
 const mixerInputPorts: readonly string[] = Array.from({ length: mixerMaxInputs }, (_, index) => `in${index + 1}`);
 
+function noiseSeed(text: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function randomSequence(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function compileNode(
   graph: RenderRequest["graph"], id: Id, resolve: ResolveOscillator | undefined, path: Set<Id>, cache: Map<Id, Signal>,
 ): Result<Signal> {
@@ -67,6 +101,30 @@ function compileNode(
   try {
     const node = graph.nodes.find(n => n.id === id);
     if (!node) return failure("UNSUPPORTED_CAPABILITY", "The output path references a missing node.");
+    if ((node.moduleId === "anae.white-noise" || node.moduleId === "anae.pink-noise") && node.moduleVersion === "0.1.0") {
+      const color = node.moduleId === "anae.white-noise" ? "white" : "pink";
+      const signal: NoiseSignal = { kind: "noise", color, seed: noiseSeed(`${graph.seed}:${node.id}:${color}`) };
+      cache.set(id, signal);
+      return { ok: true, value: signal };
+    }
+    const filterTypes: Record<string, FilterSignal["filterType"]> = {
+      "anae.lowpass": "lowpass", "anae.highpass": "highpass", "anae.bandpass": "bandpass", "anae.notch": "notch",
+    };
+    const filterType = filterTypes[node.moduleId];
+    if (filterType !== undefined && node.moduleVersion === "0.1.0") {
+      const frequency = node.parameters.frequency;
+      const q = filterType === "lowpass" || filterType === "highpass" ? node.parameters.resonance : node.parameters.q;
+      if (frequency === undefined || !Number.isFinite(frequency) || q === undefined || !Number.isFinite(q)) {
+        return failure("INVALID_GRAPH", "The filter frequency or Q is missing.");
+      }
+      const incoming = graph.connections.filter(connection => connection.to.nodeId === id && connection.to.portId === "audioIn");
+      if (incoming.length !== 1) return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
+      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, path, cache);
+      if (!input.ok) return input;
+      const signal: FilterSignal = { kind: "filter", filterType, frequency, q, input: input.value };
+      cache.set(id, signal);
+      return { ok: true, value: signal };
+    }
     if (node.moduleId === "anae.gain" && node.moduleVersion === "0.1.0") {
       const level = node.parameters.gain;
       if (level === undefined || !Number.isFinite(level)) return failure("INVALID_GRAPH", "The gain value is missing.");
@@ -134,13 +192,20 @@ export type GraphDuration =
   | { kind: "finite"; seconds: number }
   | { kind: "continuous" };
 
+function envelopeSilenceStart(envelope: Envelope | undefined): number | null {
+  if (envelope === undefined) return null;
+  let index = envelope.length - 1;
+  if (envelope[index]!.value !== 0) return null;
+  while (index > 0 && envelope[index - 1]!.value === 0) index -= 1;
+  return envelope[index]!.timeSeconds;
+}
+
 function signalEnd(signal: Signal): number | null {
-  if (signal.kind === "voice") return null;
+  if (signal.kind === "voice" || signal.kind === "noise" || signal.kind === "filter") return null;
   if (signal.kind === "gain") {
     const inputEnd = signalEnd(signal.input);
     if (signal.level === 0 && signal.envelope === undefined) return 0;
-    const last = signal.envelope?.at(-1);
-    const gainEnd = last?.value === 0 ? last.timeSeconds : null;
+    const gainEnd = envelopeSilenceStart(signal.envelope);
     if (inputEnd === null) return gainEnd;
     if (gainEnd === null) return null;
     return Math.min(inputEnd, gainEnd);
@@ -175,7 +240,7 @@ function scheduleParameter(parameter: AudioParam, base: number, envelope: Envelo
 }
 
 function buildSignal(
-  audio: BaseAudioContext, signal: Signal, start: number, nodes: AudioNode[], oscillators: OscillatorNode[], built: Map<Signal, AudioNode>,
+  audio: BaseAudioContext, signal: Signal, start: number, duration: number, nodes: AudioNode[], sources: AudioScheduledSourceNode[], built: Map<Signal, AudioNode>,
 ): Result<AudioNode> {
   const existing = built.get(signal);
   if (existing !== undefined) return { ok: true, value: existing };
@@ -184,7 +249,7 @@ function buildSignal(
     nodes.push(sum);
     built.set(signal, sum);
     for (const input of signal.inputs) {
-      const source = buildSignal(audio, input.signal, start, nodes, oscillators, built);
+      const source = buildSignal(audio, input.signal, start, duration, nodes, sources, built);
       if (!source.ok) return source;
       const lane = audio.createGain();
       nodes.push(lane);
@@ -197,17 +262,57 @@ function buildSignal(
     const gain = audio.createGain();
     nodes.push(gain);
     built.set(signal, gain);
-    const input = buildSignal(audio, signal.input, start, nodes, oscillators, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
     if (!input.ok) return input;
     input.value.connect(gain);
     scheduleParameter(gain.gain, signal.level, signal.envelope, start);
     return { ok: true, value: gain };
   }
+  if (signal.kind === "filter") {
+    const filter = audio.createBiquadFilter();
+    filter.type = signal.filterType;
+    filter.frequency.setValueAtTime(signal.frequency, start);
+    filter.Q.setValueAtTime(signal.q, start);
+    nodes.push(filter);
+    built.set(signal, filter);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    if (!input.ok) return input;
+    input.value.connect(filter);
+    return { ok: true, value: filter };
+  }
+  if (signal.kind === "noise") {
+    const length = Math.max(1, Math.ceil(duration * audio.sampleRate));
+    const buffer = audio.createBuffer(1, length, audio.sampleRate);
+    const data = buffer.getChannelData(0);
+    const random = randomSequence(signal.seed);
+    if (signal.color === "white") {
+      for (let index = 0; index < length; index += 1) data[index] = (random() * 2 - 1) * 0.25;
+    } else {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let index = 0; index < length; index += 1) {
+        const white = random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[index] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.05;
+        b6 = white * 0.115926;
+      }
+    }
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    nodes.push(source);
+    sources.push(source);
+    built.set(signal, source);
+    return { ok: true, value: source };
+  }
   const source = signal.createSource(signal.source, audio);
   if (!source.ok) return source;
   const oscillator = source.value;
   nodes.push(oscillator);
-  oscillators.push(oscillator);
+  sources.push(oscillator);
   scheduleParameter(oscillator.frequency, signal.frequency, signal.frequencyEnvelope, start);
   built.set(signal, oscillator);
   return { ok: true, value: oscillator };
@@ -217,23 +322,23 @@ function scheduleSignal(audio: BaseAudioContext, compiled: CompiledSignal, start
   const end = start + compiled.duration;
   const output = audio.createGain();
   const nodes: AudioNode[] = [output];
-  const oscillators: OscillatorNode[] = [];
+  const sources: AudioScheduledSourceNode[] = [];
   const disconnect = () => { nodes.forEach(node => node.disconnect()); };
 
   try {
     output.connect(audio.destination);
-    const root = buildSignal(audio, compiled.signal, start, nodes, oscillators, new Map());
+    const root = buildSignal(audio, compiled.signal, start, compiled.duration, nodes, sources, new Map());
     if (!root.ok) { disconnect(); return root; }
     root.value.connect(output);
     output.gain.setValueAtTime(0, start);
     output.gain.linearRampToValueAtTime(peak, start + fadeSeconds);
     output.gain.setValueAtTime(peak, end - fadeSeconds);
     output.gain.linearRampToValueAtTime(0, end);
-    for (const oscillator of oscillators) {
-      oscillator.start(start);
-      oscillator.stop(end);
+    for (const source of sources) {
+      source.start(start);
+      source.stop(end);
     }
-    return { ok: true, value: { oscillators, output, end, disconnect } };
+    return { ok: true, value: { sources, output, end, disconnect } };
   } catch (error) {
     disconnect();
     throw error;
@@ -265,10 +370,10 @@ export function createWebAudioPreview(resolve?: ResolveOscillator): Pick<Rendere
         const start = audio.currentTime + fadeSeconds;
         const scheduled = scheduleSignal(audio, valid.value, start, peak);
         if (!scheduled.ok) return scheduled;
-        const { oscillators, output, end, disconnect } = scheduled.value;
+        const { sources, output, end, disconnect } = scheduled.value;
 
         let stopping = false;
-        let remaining = oscillators.length;
+        let remaining = sources.length;
         let finish!: (result: Result<void>) => void;
         const finished = new Promise<Result<void>>((resolve) => { finish = resolve; });
         const session: PreviewSession = {
@@ -283,11 +388,11 @@ export function createWebAudioPreview(resolve?: ResolveOscillator): Pick<Rendere
             output.gain.cancelScheduledValues(now);
             output.gain.setValueAtTime(level, now);
             output.gain.linearRampToValueAtTime(0, stopTime);
-            for (const oscillator of oscillators) oscillator.stop(stopTime);
+            for (const source of sources) source.stop(stopTime);
           },
         };
-        for (const oscillator of oscillators) {
-          oscillator.onended = () => {
+        for (const source of sources) {
+          source.onended = () => {
             remaining -= 1;
             if (remaining > 0) return;
             stopping = true;

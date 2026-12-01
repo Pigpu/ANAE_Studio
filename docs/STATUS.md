@@ -1,13 +1,13 @@
 # 项目状态
 
-最近更新于 2026-11-30。图、命令和事件公共契约已评审并升级到 0.2.0，插件清单和 Plugin API 保持 0.1.0。M2-06 与 [M2-06b 视口空白区域放置](development/tasks/m2-06b-place-nodes-across-viewport.md)已通过用户验收，[M2-07 节点锁定与解锁](development/tasks/m2-07-node-locking.md)已通过技术复验。M2-08 至 M2-10 已集中复验，常用编辑和两种音频格式导出通过。[M2-08b](development/tasks/m2-08b-undo-default-parameters.md)、[M2-09b](development/tasks/m2-09b-reject-malformed-projects.md)和 [M2-32 自动/手动导出时长](development/tasks/m2-32-audio-export-duration.md)已完成并技术验证，等待集中验收。
+最近更新于 2026-11-30。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。[M2-08b 默认参数撤销](development/tasks/m2-08b-undo-default-parameters.md)和 [M2-09b 损坏工程提示](development/tasks/m2-09b-reject-malformed-projects.md)已通过 Tech Leader 技术验收。[M2-32b 自动时长与导出修订](development/tasks/m2-32b-natural-end-and-export-revision.md)、[M2-11 白噪声与粉红噪声](development/tasks/m2-11-noise-sources.md)和 [M2-12 基础滤波](development/tasks/m2-12-basic-filters.md)已完成并技术验证，等待集中验收。
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
 | 产品与架构 | 正式定位已统一。模块职责、依赖、Domain Pack、插件和 DAW 接入有文字方案。 | [PROJECT](PROJECT.md) · [ARCHITECTURE](ARCHITECTURE.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
 | 公共契约 | 0.2.0 图、命令和事件契约已评审并实施；0.1.0 Schema、示例和迁移保留，插件清单和 Plugin API 仍为 0.1.0。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
-| 本地检查 | 109 项测试（99 项 TypeScript、10 项契约）、契约类型检查、TypeScript 和 Vite 两套构建通过。Chrome 已验证默认参数撤销、损坏工程拒绝、自动/手动导出时长、WAV 帧数、MP3 解码、撤销重做、工程重开和双格式导出。 | [进度与结果](PROGRESS.md) |
+| 本地检查 | 112 项测试（102 项 TypeScript、10 项契约）、契约类型检查、TypeScript 和 Vite 两套构建通过。Chrome 已验证静音尾部与导出修订同步、白/粉红噪声的种子复现与分路、四种滤波器的频段变化、44.1/48 kHz 导出、撤销重做和工程重开。 | [进度与结果](PROGRESS.md) |
 | 引擎与实验页 | 可以查看节点、连线和节点详情。支持本地短指令、低音量试听、参数化激光音和 WAV 下载。 | [启动方法](../README.md#try-the-engine-lab) |
 | Studio、Mock 与 Agent | 正式 Studio、Mock、Agent 和完整运行时事件流待实现。 | [并行任务](development/tasks/README.md) |
 | 运行模式与导入 | Manual、Agent、Advanced 三档和素材播放器、混响链路已记录为设计。Agent 和 Advanced 规划全流程执行及自动提交开关。模式切换、云端听评及 MP3 导入待实现。 | [产品设计](PROJECT.md#运行模式与评价) |
@@ -52,4 +52,10 @@
 
 2026-11-30：M2-09b 增加工程文件结构校验。缺 layers、集合类型错误、节点参数结构错误都在语义校验前返回具体原因，当前工程、布局和历史保持。合法锁定工程可重开、迁移和试听。93 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-09b-reject-malformed-projects.md#2026-11-30--实施与验证记录)
 
-2026-11-30：M2-32 完成自动/手动导出时长。新增输出路径结束分析：增益包络末值为 0 取结束，串联取最早，Mixer 全有限取最迟，持续分路要求手动输入。自动超界说明原因并禁用导出。99 项 TypeScript 测试、10 项契约测试和两套构建通过；浏览器验证 0.25/0.50/0.40 秒自动值、手动 0.25/1.5 秒 WAV 帧数及 MP3 解码时长。同一自动结束工程完成撤销重做、保存重开和双格式导出。[实施记录](development/tasks/m2-32-audio-export-duration.md#2026-11-30--实施与验证记录)
+2026-11-30：M2-32 完成自动/手动导出时长。新增输出路径结束分析：增益包络末值为 0 取结束，串联取最早，Mixer 全有限取最迟，持续分路要求手动输入。自动超界说明原因并禁用导出。100 项 TypeScript 测试、10 项契约测试和两套构建通过；浏览器验证 0.25/0.50/0.40 秒自动值、手动 0.25/1.5 秒 WAV 帧数及 MP3 解码时长。同一自动结束工程完成撤销重做、保存重开和双格式导出。[实施记录](development/tasks/m2-32-audio-export-duration.md#2026-11-30--实施与验证记录)
+
+2026-11-30：M2-32b 修复静音尾部和导出修订同步。包络末尾连续零点取第一个静音点；0.25 秒归零后追加 1.5 秒零点仍为 0.25 秒，中途静音后重新发声取最后一次静音起点。导出窗口监听修订并锁定快照；拆掉输出后按 Ctrl+Z 恢复，窗口立即显示修订 2 的自动 0.25 秒并允许导出。102 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-32b-natural-end-and-export-revision.md#2026-11-30--实施与验证记录)
+
+2026-11-30：M2-11 完成白噪声与粉红噪声。模块按工程种子、节点 ID 和类型生成固定随机序列；同节点分叉共用信号，两个节点独立。重复 WAV 字节一致，换 seed 不同；同节点两路输出为单路 2.000 倍，独立节点相关系数约 -0.03；粉红/白噪声低频高频比 16.02/0.74。102 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-11-noise-sources.md#2026-11-30--实施与验证记录)
+
+2026-11-30：M2-12 完成四种基础滤波。低通/高通使用截止频率和 dB 共振量，带通/陷波使用中心频率和 Q；白噪声经滤波再经 0.4 秒归零增益自动导出。频谱测量确认低通高频、高通低频、带通中频保留、陷波中心减弱；48 kHz 19,200 帧，44.1 kHz 17,640 帧。同一工程完成调参、撤销重做、保存重开和导出。102 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-12-basic-filters.md#2026-11-30--实施与验证记录)

@@ -9,6 +9,8 @@ const gain = (id: string, points?: Array<{ timeSeconds: number; value: number }>
   ...(points === undefined ? {} : { envelopes: { gain: points as never } }),
 });
 const mixer = (id: string, inputs = 2): NodeInstance => ({ id, moduleId: 'anae.mixer', moduleVersion: '0.1.0', layerId: 'main', parameters: { inputs } });
+const noise = (id: string, pink = false): NodeInstance => ({ id, moduleId: pink ? 'anae.pink-noise' : 'anae.white-noise', moduleVersion: '0.1.0', layerId: 'main', parameters: {} });
+const filter = (id: string, moduleId: string): NodeInstance => ({ id, moduleId, moduleVersion: '0.1.0', layerId: 'main', parameters: { frequency: 1000, ...(moduleId === 'anae.lowpass' || moduleId === 'anae.highpass' ? { resonance: 0 } : { q: 1 }) } });
 const link = (id: string, from: string, to: string, port: string): Connection => ({ id, from: { nodeId: from, portId: 'audioOut' }, to: { nodeId: to, portId: port } });
 function graph(nodes: readonly NodeInstance[], connections: readonly Connection[], output: SoundGraph['output']): SoundGraph {
   return { schemaVersion: '0.2.0', graphId: 'duration-test', revision: 0, seed: 42, layers: [{ id: 'main', name: 'Main', locked: false }], nodes, connections, timeline: [], output };
@@ -51,6 +53,44 @@ test('all finite mixer branches take the latest end, any continuous branch makes
   assert.deepEqual(duration(graph(nodes, connections, { nodeId: 'mix', portId: 'audioOut' })), { kind: 'finite', seconds: 0.4 });
   const continuous = graph([sine('a'), sine('b'), gain('ga', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }]), mixer('mix')], [link('a', 'a', 'ga', 'audioIn'), link('b', 'b', 'mix', 'in2'), link('ga', 'ga', 'mix', 'in1')], { nodeId: 'mix', portId: 'audioOut' });
   assert.deepEqual(duration(continuous), { kind: 'continuous' });
+});
+
+test('unconnected nodes do not extend the output end', () => {
+  const value = graph([
+    sine('osc'), gain('amp', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }]),
+    gain('unused', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 3, value: 0 }]),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(value), { kind: 'finite', seconds: 0.25 });
+});
+
+test('trailing zero points keep the first silence time and resounding uses the last silence', () => {
+  const extraZero = graph([
+    sine('osc'),
+    gain('amp', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }, { timeSeconds: 1.5, value: 0 }]),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(extraZero), { kind: 'finite', seconds: 0.25 });
+
+  const resound = graph([
+    sine('osc'),
+    gain('amp', [
+      { timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 },
+      { timeSeconds: 0.5, value: 0.6 }, { timeSeconds: 1.5, value: 0 },
+    ]),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(resound), { kind: 'finite', seconds: 1.5 });
+
+  const allZero = graph([sine('osc'), gain('amp', [{ timeSeconds: 0.1, value: 0 }, { timeSeconds: 0.4, value: 0 }])], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(allZero), { kind: 'finite', seconds: 0.1 });
+});
+
+test('noise is continuous until a gain envelope ends it, and filter tails are not guessed', () => {
+  assert.deepEqual(duration(graph([noise('n')], [], { nodeId: 'n', portId: 'audioOut' })), { kind: 'continuous' });
+  const gated = graph([noise('n'), gain('amp', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }])], [link('c', 'n', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(gated), { kind: 'finite', seconds: 0.25 });
+  const filtered = graph([noise('n'), filter('f', 'anae.lowpass')], [link('c', 'n', 'f', 'audioIn')], { nodeId: 'f', portId: 'audioOut' });
+  assert.deepEqual(duration(filtered), { kind: 'continuous' });
+  const filterThenGain = graph([noise('n'), filter('f', 'anae.bandpass'), gain('amp', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }])], [link('a', 'n', 'f', 'audioIn'), link('b', 'f', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(filterThenGain), { kind: 'finite', seconds: 0.25 });
 });
 
 test('a missing output is reported instead of guessed', () => {

@@ -10,6 +10,24 @@ const mixerInputs = Array.from({ length: mixerMaxInputs }, (_, index) => ({ id: 
 
 const baseDefinitions: NodeDefinition[] = [
   { id: "anae.sine", version: "0.1.0", description: "Sine oscillator", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "frequency", description: "Frequency", unit: "Hz", minimum: 20, maximum: 8000, default: 440, automatable: true }] },
+  { id: "anae.white-noise", version: "0.1.0", description: "Seeded white noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.pink-noise", version: "0.1.0", description: "Seeded pink noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.lowpass", version: "0.1.0", description: "Low-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Cutoff frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "resonance", description: "Resonance", unit: "dB", minimum: -40, maximum: 40, default: 0, automatable: true },
+  ] },
+  { id: "anae.highpass", version: "0.1.0", description: "High-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Cutoff frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "resonance", description: "Resonance", unit: "dB", minimum: -40, maximum: 40, default: 0, automatable: true },
+  ] },
+  { id: "anae.bandpass", version: "0.1.0", description: "Band-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "q", description: "Q", unit: "ratio", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+  ] },
+  { id: "anae.notch", version: "0.1.0", description: "Notch filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "q", description: "Q", unit: "ratio", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+  ] },
   { id: "anae.gain", version: "0.1.0", description: "Gain", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "gain", description: "Gain", unit: "linear", minimum: 0, maximum: 1, default: 0.6, automatable: true }] },
   { id: "anae.mixer", version: "0.1.0", description: "Mix up to eight audio inputs", inputs: mixerInputs, outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "inputs", description: "Active input count", unit: "unitless", minimum: 1, maximum: mixerMaxInputs, default: mixerDefaultInputs, automatable: false }] },
 ];
