@@ -1,5 +1,63 @@
 # 进度
 
+## 2026-12-02 · M2-24b、M2-34b 与 M2-25 集中复验
+
+- 独立复跑 235 项 TypeScript、10 项契约与 11 项 CLAP 测试，契约类型检查、编辑器及 CLAP 两套构建通过。在 Chrome 验证两次故障注入、两种 Vite 启动顺序和实际 WAV。M2-24b、M2-34b 通过复验，CLAP 复算为 0.430240。
+- M2-25 在 Chrome 复验添加和移动声层、锁定与撤销、独奏和重开。真实导出的三份 48 kHz、双声道、24,000 帧整体 WAV 逐字节一致。[WAV 测量](../work/tech-leader-m2-25/layer-wav.json)
+- 复验还发现两处问题。默认 SDK 可解除声层锁，同一批操作可改动原先锁定的节点。反复独奏四次后有四个音频上下文留在运行状态。本轮整合未验收，远端功能分支保持 `f9d2db3`。[锁定返修](development/tasks/m2-25b-layer-lock-authorization.md) · [独奏返修](development/tasks/m2-25c-solo-preview-context-lifecycle.md)
+
+## 2026-12-02 · M2-25 声层分组与单独试听
+
+- Core 补齐 `layer.add` 和 `layer.lock.set`：重复层、未知层、0.1 命令、锁定层内新增和编辑都被校验。编辑器新增声层面板，可创建层、选择新节点目标层、锁层、独奏，并通过节点详情把已有节点换层。
+- 换层使用现有原子命令组合，没有新增公共操作。层锁进入编辑历史；因为没有 `layer.remove`，新增声层不进入撤销。
+- 独奏只改变试听：保留所选层及下游共享混音、效果和输出，移除其他层上游分支，保留立体声和声像。空层或未连接输出会报错；工程拓扑、修订和整体导出不变。
+- 浏览器制作起音、尾音两层和空层。独奏起音左 445 Hz、右静音；独奏尾音左右 656 Hz；整体导出 48 kHz、2 声道、24,000 帧，440 和 660 Hz 都在。锁层后另一层可改，空层独奏报错，保存重开保留层归属且清空独奏，整体 WAV 逐字节一致。
+- 235 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。公共 SDK、SoundGraph Schema 和 `.soundgraph` 文件版本未改。[任务卡](development/tasks/m2-25-layers-and-solo.md#2026-12-02--实施与验证记录) · [测量](../work/m2-25/measurements.json)
+
+## 2026-12-02 · M2-24 与 M2-34 Tech Leader 统一复验
+
+- 221 项 TypeScript、10 项 Python 契约和 11 项 CLAP 测试通过。契约类型检查、编辑器和 CLAP 构建通过。在 Chrome 158 实际操作了默认编辑器，重跑十组监测场景，并导出了 WAV。正弦波的峰值比为 0.5，低通前后两段频带的相对能量下降了 34.62 dB，样例纯音与基线导出逐字节一致。[浏览器记录](../work/tech-leader-m2-24-34/ui-result.json) · [WAV 测量](../work/tech-leader-m2-24-34/wav-review.json)
+- 独立从 CLAP 浏览器入口渲染的 WAV 为 48 kHz、单声道、9,600 帧，重复两次与交付文件逐字节一致。用本地模型重新打分为 0.430240。[扫频 WAV](../work/tech-leader-m2-24-34/clap.wav)
+- 统一验收待返修。强制创建分析器失败时，分析支路在试听结束前仍连接。编辑器与 CLAP 的 Vite 服务并行时共用依赖缓存，复验观察到编辑器请求 Vue 模块返回 504。[M2-24b](development/tasks/m2-24b-monitor-setup-cleanup.md) · [M2-34b](development/tasks/m2-34b-isolate-vite-dev-cache.md)
+
+## 2026-12-02 · M2-34b 隔离编辑器与 CLAP 的开发缓存
+
+- 编辑器 Vite 使用 `node_modules/.vite-editor`，CLAP 使用 `node_modules/.vite-clap`；新增配置回归测试，检查两个 `cacheDir` 和根目录不同。
+- 删除旧共享缓存后按两种顺序启动两端，分别保持 5173/5174 并行。每个顺序新开编辑器页面并刷新两次，Vue 模块都从 `.vite-editor/deps/vue.js` 返回 200，页面挂载，无 4xx/5xx 或加载失败。
+- 并行时编辑器导出 WAV 为 48 kHz、单声道、24,000 帧、峰值 0.5，两种顺序字节一致；CLAP 扫频 WAV 为 48 kHz、16 位、单声道、9,600 帧，两种顺序字节一致，评分 0.430240。
+- 225 项 TypeScript 测试、10 项契约测试、编辑器与 CLAP 构建和 11 项 CLAP 测试通过。Vite 项目锁仍需第二个进程加 `--bypass-lock`。[任务卡](development/tasks/m2-34b-isolate-vite-dev-cache.md#2026-12-02--实施与验证记录) · [测量](../work/m2-34b/measurements.json)
+
+## 2026-12-02 · M2-24b 监测初始化失败释放支路
+
+- 监测支路建立改为逐步回滚：分支、分离器和分析器创建失败时，立即断开已经建立的输出连接、分支和分离器。编辑器保存整个支路句柄，失败后显示「监测不可用」，试听和停止继续工作。
+- 浏览器分别让第 1、2 次 `createAnalyser()` 抛错：第一次有 2 条支路连接、3 次断开，第二次有 3 条连接、3 次断开；修复前是 1 条连接、0 次断开。恢复原生方法后左右峰值回到 −28.0 dBFS，工程切换后 −34.0 dBFS，导出 WAV 24,000 帧、峰值 0.25。
+- 224 项 TypeScript 测试通过，新增 3 项回滚测试；`npm run build` 通过。公共接口未改。[任务卡](development/tasks/m2-24b-monitor-setup-cleanup.md#2026-12-02--实施与验证记录) · [故障注入结果](../work/m2-24b/fault-injection.json)
+
+## 2026-12-02 · M2-34 退役 Engine Lab
+
+- 测试样例迁到 `tests/fixtures/tone-graph.ts`，Core、接线、模块发现和激光音测试改用公共包组装。删除 `apps/engine-lab/`、根 `vite.config.ts` 和页面专用的本地规则指令测试，共移除 3 项旧页面测试。
+- 激光音配方和最小浏览器入口迁到 `benchmarks/clap/`。CLAP 从原来的 9 项通过、2 项缺样例，恢复为 11 项全部通过；浏览器渲染预算 1 的初始分数 0.430240，独立重渲染字节一致、分差 0。
+- 默认 `npm run dev` 打开 ANAE 编辑器，`npm run build` 构建编辑器，`npm test` 运行全量 221 项 TypeScript 回归。默认编辑器添加增益、试听、停止和导出 0.5 秒 WAV 通过，WAV 与迁移前同工程字节一致；M2-24 的监测、停止重播和带素材工程重开在默认端口复跑通过。
+- 10 项契约测试、契约类型检查、编辑器与 CLAP 构建通过。公共 SDK、SoundGraph Schema 和工程文件版本未改。[任务卡](development/tasks/m2-34-retire-engine-lab.md#2026-12-02--实施与验证记录) · [CLAP 结果](../work/m2-34/clap-run/) · [测量](../work/m2-34/measurements.json)
+
+## 2026-12-02 · M2-24 峰值表、波形与频谱
+
+- 试听观察支路从最终输出节点读取左右声道：显式两声道上混、声道分离和两个分析节点，动画帧读取时域峰值、波形和未平滑频谱。单声道复制到左右，立体声保留原始左右，支路不接扬声器。
+- 440 Hz 经增益 0.5 和 0.25：面板 −28.0 与 −34.0 dBFS，主频 445 Hz；对应 WAV 24,000 帧、峰值 0.5 与 0.25、主频 440 Hz。噪声经 500 Hz 低通后，2–8 kHz 相对 100–400 Hz 能量降低 34.617 dB，频谱截图右侧亮度从 44.59 降到 27.13。
+- 硬左和硬右面板分别只显示一侧，WAV 峰值 1.0/0 和 0/1.0；立体声素材左 445 Hz、右 656 Hz，重开后 WAV 逐字节一致。静音、停止、自然结束、连续试听、同图切换、缺素材、清空撤销和画布缩放平移均通过。M2-22c 锁定拒绝前后 WAV 相同。
+- 224 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。渲染器工厂只增加可选观察回调，公共契约与 SDK 未改。[任务卡](development/tasks/m2-24-audio-monitoring.md#2026-12-02--实施与验证记录) · [样例](../work/m2-24/) · [测量](../work/m2-24/measurements.json)
+
+## 2026-12-02 · Engine Lab 退役与前端交接计划
+
+- M2-24 后安排 M2-34，迁走引擎回归和 CLAP 浏览器渲染，再删除 Engine Lab。接线测试仍引用旧示例图，原项目目录的 CLAP 渲染脚本仍依赖实验页。基线的 `npm test` 19 项通过。[M2-34 任务卡](development/tasks/m2-34-retire-engine-lab.md)
+- CLAP 的 11 项 Python 测试在原目录全部通过。发布克隆有 2 项因缺少 `m1-05-input.json` 报错。任务卡已列入测试样例迁移和新克隆复验。
+- 手动编辑验收后在同一个 ANAE 编辑器接入 Agent。Developer A 交付经过复验的基线、公共接口文档和可运行示例，Developer B 从双方确认的基线制作正式 Studio。[开发路线](ROADMAP.md) · [Developer B 交接单](development/developer-b-handoff.md)
+
+## 2026-12-02 · M2-24 执行交接
+
+- 计划从浏览器的试听输出读取峰值、波形和频谱。任务卡列出了 440 Hz 纯音、固定种子噪声、左右声道和含素材工程的浏览器及 WAV 验收步骤。[M2-24 执行交接](development/tasks/m2-24-audio-monitoring.md#执行交接)
+- 本机使用发布克隆开工。GitHub 功能分支与本地 `HEAD` 都是 `f9d2db3`，其文件树与已复验的 `62d59b8` 相同。基线的 219 项 TypeScript 测试、10 项 Python 契约测试、契约类型检查、ANAE 编辑器和 Engine Lab 构建均通过。本轮交付计划，浏览器监测和 WAV 对照留在实现后的验收。
+
 ## 2026-12-02 · M2-22c 锁定修复与整合检查点
 
 - 撤销和重做按素材身份检查节点锁与声层锁。浏览器实测同句柄、锁定后立即撤销、解锁后撤销和重做。撤销被拒绝时试听可用，导出的 WAV 与锁定前逐字节一致。[锁定修复验收](development/tasks/m2-22c-sample-binding-history.md#2026-12-02--锁定修复与验收)

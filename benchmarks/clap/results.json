@@ -1,0 +1,255 @@
+{
+  "model": "laion/clap-htsat-unfused",
+  "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a",
+  "model_sha256": "1cd3c601bc4afe0fa87be3de4c13dd2cfadd249fac1e29acf74a9b296c3219bb",
+  "device": "cpu",
+  "threads": 4,
+  "python": "3.12.7",
+  "versions": {
+    "torch": "2.8.0+cpu",
+    "transformers": "4.55.4",
+    "numpy": "2.1.2",
+    "huggingface-hub": "0.34.4",
+    "tokenizers": "0.21.4"
+  },
+  "hash_and_load_seconds": 3.877,
+  "sample_rate_hz": 48000,
+  "noise_seed": 42,
+  "target_rms": 0.08,
+  "tolerance": 1e-05,
+  "audio_order": [
+    "sweep",
+    "tone",
+    "noise"
+  ],
+  "prompts": {
+    "sweep": "An electronic tone that sweeps from a high pitch to a low pitch.",
+    "tone": "A steady pure sine tone at a constant pitch.",
+    "noise": "A burst of white noise with a hiss and no clear pitch."
+  },
+  "reordered_text_indices": [
+    2,
+    0,
+    1
+  ],
+  "groups": {
+    "long": {
+      "duration_s": 1.0,
+      "wavs": {
+        "wav/long-sweep.wav": "b066bfc49efa493bda21a32aaff3b69d9a36ce9fa7038daad35562ea6fc751ca",
+        "wav/long-tone.wav": "ffd4dcedded1f89d47237f8dc2d9eace3042b55b0e96265a9cf7b7d11f8e0843",
+        "wav/long-noise.wav": "eb3fd1a916e4e83394a7e88a3b09df878ed525bf51f94f3dc56d3bff1f47be6c"
+      },
+      "padding_runs": {
+        "repeatpad": {
+          "cosine": [
+            [
+              0.40142433462483157,
+              0.25726934184229056,
+              0.1268232586083721
+            ],
+            [
+              0.269395335350261,
+              0.4718537556996037,
+              0.03046404118101083
+            ],
+            [
+              0.28946042570192687,
+              0.3019971901504932,
+              0.5713808541781664
+            ]
+          ],
+          "top_audio_by_text": [
+            "sweep",
+            "tone",
+            "noise"
+          ],
+          "sweep_margin": 0.1119639089229047,
+          "repeat_max_abs_error": 0.0,
+          "reorder_max_abs_error": 0.0,
+          "audio_batch_seconds": 0.234
+        },
+        "pad": {
+          "cosine": [
+            [
+              0.463907147327263,
+              0.24744645816891125,
+              0.26439419064204744
+            ],
+            [
+              0.19657377900846754,
+              0.42774696463634965,
+              0.029498681021045935
+            ],
+            [
+              0.3068180517793726,
+              0.2111943166068401,
+              0.6661253135890052
+            ]
+          ],
+          "top_audio_by_text": [
+            "sweep",
+            "tone",
+            "noise"
+          ],
+          "sweep_margin": 0.1570890955478904,
+          "repeat_max_abs_error": 0.0,
+          "reorder_max_abs_error": 0.0,
+          "audio_batch_seconds": 0.192
+        }
+      }
+    },
+    "short": {
+      "duration_s": 0.2,
+      "wavs": {
+        "wav/short-sweep.wav": "c88db9a9b0bafe6c587e16cbafc0e97f097359de79a736a20445f7e4430ae181",
+        "wav/short-tone.wav": "b157b69c3a909dde932fe83e106ed4df39d9a5887cbcb83626e52b6f8f4df2ad",
+        "wav/short-noise.wav": "f4adb4817d3fa85c401239008f1e65c838ad7de80dc24b8e268271a5240f1661"
+      },
+      "padding_runs": {
+        "repeatpad": {
+          "cosine": [
+            [
+              0.4299855670626356,
+              0.2377406628937178,
+              0.13937766428873896
+            ],
+            [
+              0.256042671030849,
+              0.41407737009028034,
+              0.01754406639690526
+            ],
+            [
+              0.13193510385793794,
+              0.29150679118650324,
+              0.5193828507973356
+            ]
+          ],
+          "top_audio_by_text": [
+            "sweep",
+            "tone",
+            "noise"
+          ],
+          "sweep_margin": 0.1739428960317866,
+          "repeat_max_abs_error": 0.0,
+          "reorder_max_abs_error": 0.0,
+          "audio_batch_seconds": 0.187
+        },
+        "pad": {
+          "cosine": [
+            [
+              0.4540679838760662,
+              0.27876179301970283,
+              0.3604180022847836
+            ],
+            [
+              0.1806935012975445,
+              0.35201702572206506,
+              0.12293631030400111
+            ],
+            [
+              0.2577562005626306,
+              0.13444606484544797,
+              0.6879081266162683
+            ]
+          ],
+          "top_audio_by_text": [
+            "sweep",
+            "tone",
+            "noise"
+          ],
+          "sweep_margin": 0.19631178331343557,
+          "repeat_max_abs_error": 0.0,
+          "reorder_max_abs_error": 0.0,
+          "audio_batch_seconds": 0.191
+        }
+      }
+    }
+  },
+  "short_sweep_first_with_both_paddings": true,
+  "independent_process_max_abs_error": 0.0,
+  "engine_lab": {
+    "duration_s": 0.2,
+    "note": "Unmodified Engine Lab WAV downloads, 1200-to-150 Hz sweep and 440 Hz tone.",
+    "scores": {
+      "repeatpad": {
+        "model": "laion/clap-htsat-unfused",
+        "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a",
+        "model_sha256": "1cd3c601bc4afe0fa87be3de4c13dd2cfadd249fac1e29acf74a9b296c3219bb",
+        "device": "cpu",
+        "threads": 4,
+        "python": "3.12.7",
+        "versions": {
+          "torch": "2.8.0+cpu",
+          "transformers": "4.55.4",
+          "numpy": "2.1.2",
+          "huggingface-hub": "0.34.4",
+          "tokenizers": "0.21.4"
+        },
+        "hash_and_load_seconds": 3.848,
+        "wavs": [
+          "benchmarks/clap/runs/engine-lab/short-sweep.wav",
+          "benchmarks/clap/runs/engine-lab/short-tone.wav"
+        ],
+        "wav_sha256": [
+          "2a884ba48628dc603de6164cf3bd6011485281e9be95379a2ec9a848488881fc",
+          "0c12462cf7650221923796edce8a6cfe13e8a1df599247abba80f31da195aedc"
+        ],
+        "texts": [
+          "An electronic tone that sweeps from a high pitch to a low pitch.",
+          "A steady pure sine tone at a constant pitch."
+        ],
+        "padding": "repeatpad",
+        "cosine": [
+          [
+            0.4092196092375364,
+            0.24641397308459095
+          ],
+          [
+            0.20886029814232665,
+            0.4021758633674473
+          ]
+        ]
+      },
+      "pad": {
+        "model": "laion/clap-htsat-unfused",
+        "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a",
+        "model_sha256": "1cd3c601bc4afe0fa87be3de4c13dd2cfadd249fac1e29acf74a9b296c3219bb",
+        "device": "cpu",
+        "threads": 4,
+        "python": "3.12.7",
+        "versions": {
+          "torch": "2.8.0+cpu",
+          "transformers": "4.55.4",
+          "numpy": "2.1.2",
+          "huggingface-hub": "0.34.4",
+          "tokenizers": "0.21.4"
+        },
+        "hash_and_load_seconds": 3.832,
+        "wavs": [
+          "benchmarks/clap/runs/engine-lab/short-sweep.wav",
+          "benchmarks/clap/runs/engine-lab/short-tone.wav"
+        ],
+        "wav_sha256": [
+          "2a884ba48628dc603de6164cf3bd6011485281e9be95379a2ec9a848488881fc",
+          "0c12462cf7650221923796edce8a6cfe13e8a1df599247abba80f31da195aedc"
+        ],
+        "texts": [
+          "An electronic tone that sweeps from a high pitch to a low pitch.",
+          "A steady pure sine tone at a constant pitch."
+        ],
+        "padding": "pad",
+        "cosine": [
+          [
+            0.4449879733103139,
+            0.277702483155717
+          ],
+          [
+            0.15331415139610186,
+            0.35964363056096715
+          ]
+        ]
+      }
+    }
+  }
+}

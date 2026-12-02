@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CLAP laser renderer</title>
+  </head>
+  <body>
+    <main>
+      <h1>CLAP laser renderer</h1>
+      <p>This page renders laser candidates for the Python CLAP experiment.</p>
+      <output id="state">Loading...</output>
+    </main>
+    <script type="module" src="/render.ts"></script>
+    <script>
+      window.addEventListener("error", (event) => {
+        document.querySelector("#state").textContent = String(event.error?.message ?? event.message);
+      });
+      const timer = setInterval(() => {
+        if (window.__renderReady) {
+          document.querySelector("#state").textContent = "Ready";
+          clearInterval(timer);
+        }
+      }, 50);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>激光音盲听 · M1-05</title>
+<style>
+  body { font: 1rem/1.5 system-ui, sans-serif; max-width: 40rem; padding: 1rem; margin: auto; }
+  details, fieldset { margin: 0.75rem 0; }
+  audio { display: block; max-width: 100%; }
+  input[type=radio] { margin: 0.45rem; }
+  textarea { display: block; box-sizing: border-box; width: min(28rem, 100%); }
+</style>
+<h1>激光音盲听</h1>
+<p>每组有三段。选出最符合描述的一段，或选择「没有偏好」。可以只完成你试听过的组。</p>
+<form id="listening"></form>
+<p id="status" role="status"></p>
+<script type="module">
+const form = document.querySelector("#listening");
+const status = document.querySelector("#status");
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+try {
+  const response = await fetch("./playlist.json");
+  if (!response.ok) throw new Error("无法读取试听清单。");
+  const { study, groups } = await response.json();
+
+  for (const group of groups) {
+    const details = element("details");
+    details.open = group.id === 1;
+    const fieldset = element("fieldset");
+    fieldset.append(element("legend", group.description));
+    const option = (value, text) => {
+      const label = element("label");
+      const input = element("input");
+      input.type = "radio";
+      input.name = `choice-${group.id}`;
+      input.value = value;
+      label.append(input, text);
+      return label;
+    };
+    for (const [index, clip] of group.clips.entries()) {
+      const label = `样本 ${index + 1}`;
+      const audio = element("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = clip.file;
+      audio.setAttribute("aria-label", label);
+      fieldset.append(option(clip.id, label), audio);
+    }
+    fieldset.append(option("tie", "没有偏好"));
+    const notes = element("label", "听感备注（可选）");
+    const text = element("textarea");
+    text.name = `notes-${group.id}`;
+    text.maxLength = 500;
+    text.rows = 2;
+    text.placeholder = "例如贴不贴合、能否用在项目中，或者听到了什么问题。";
+    notes.append(text);
+    details.append(element("summary", `第 ${group.id} 组 · ${group.description}`), fieldset, notes);
+    form.append(details);
+  }
+
+  const submit = element("button", "下载我的听评");
+  submit.type = "submit";
+  form.append(submit);
+  form.addEventListener("play", (event) => {
+    for (const audio of form.querySelectorAll("audio")) {
+      if (audio !== event.target) audio.pause();
+    }
+  }, true);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const choices = groups.map(({ id }) => ({
+      group: id, choice: fields.get(`choice-${id}`), notes: fields.get(`notes-${id}`).trim(),
+    })).filter((entry) => entry.choice !== null || entry.notes);
+    if (choices.length === 0) {
+      status.textContent = "请先选择至少一组或填写听感备注。";
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ study, choices }, null, 2)], { type: "application/json" }));
+    const link = element("a");
+    link.href = url;
+    link.download = "m1-05-listening-votes.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status.textContent = `已导出 ${choices.length} 组听评。`;
+  });
+} catch (error) {
+  status.textContent = error.message;
+}
+</script>

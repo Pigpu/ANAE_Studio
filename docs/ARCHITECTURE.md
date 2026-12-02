@@ -48,7 +48,7 @@ flowchart LR
 | `packages/renderer-webaudio` | A | 将图编译为 Web Audio，管理试听、离线渲染和节点释放。依赖 contracts 与公开的渲染插件入口。 |
 | `packages/mock-runtime` | B，A 评审 | 实现同一 Runtime 契约，加载示例和可重放事件。只依赖 contracts、公开 SDK 或共享测试数据。 |
 | `apps/studio` | B | 专业音频工作台，包括节点和参数面板、主题与本地化、信号和任务事件可视化。依赖公共 SDK 和 Runtime 契约。 |
-| `apps/engine-lab` | A | 本地实验页，将 Core、SDK 和 Web Audio 渲染器组装起来。用于学习和验证首条改参及播放链路。 |
+| `apps/anae-editor` | A | 手动编辑和 Agent 原型共用的编辑器。通过公共 SDK 读写 SoundGraph，使用 Web Audio 试听和导出。它也是正式 Studio 交接时的操作参考。 |
 | `apps/plugin-workbench` | B | 插件开发与诊断界面。依赖公开 SDK、plugin-sdk 和测试用 Runtime。 |
 | `services/api` | A | 后端入口、会话和连接浏览器渲染。组合 agent-runtime 和 audio-intelligence 的公开服务，复用线协议 Schema。 |
 | `services/agent-runtime` | A | 模型供应商适配、Function Calling、任务状态、审计摘要和事件重放。使用公共 SDK 或传输绑定、领域包数据和评价接口。 |
@@ -59,6 +59,8 @@ flowchart LR
 | `benchmarks`、`tests`、`docs` | 按任务认领 | 研究基线、公共契约测试、试听记录和独立任务文档。 |
 
 目录按当前任务实际需要创建。领域包与插件可以各自演进。插件提供可执行模块或工具能力，Domain Pack 组织特定领域使用这些模块的方法和语义。例如，交互提示包可以提供「确认反馈」配方、评价准则和示例工程。Agent 根据用户选择加载相关知识，Core 的模块、事件、参数和渲染接口保持通用。领域包里的 Agent Skills 是供 Runtime 使用的能力说明，执行权限仍由可信工具和注册表决定。
+
+早期 Engine Lab 验证了改参、试听和导出。M2-34 迁出测试和研究渲染后删除了该页面；引擎测试直接调用公共包，CLAP 实验从 `benchmarks/clap/render.html` 使用同一个渲染器。
 
 ## Runtime 替换与事件可视化
 

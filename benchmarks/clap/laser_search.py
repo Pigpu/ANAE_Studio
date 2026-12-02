@@ -1,4 +1,4 @@
-from argparse import ArgumentParser
+﻿from argparse import ArgumentParser
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
@@ -212,7 +212,7 @@ def add_run_arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--output", required=True, type=Path, help="New directory for WAVs and logs.")
     parser.add_argument("--playwright-module", default="playwright-core", help="Module name or absolute path.")
     parser.add_argument("--chrome", required=True, help="Path to the Chrome or Chromium executable.")
-    parser.add_argument("--lab-url", default="http://127.0.0.1:5173/")
+    parser.add_argument("--lab-url", default="http://127.0.0.1:5174/")
     parser.add_argument("--model-dir", type=Path, default=Path(".venv/clap-model"))
 
 
@@ -232,3 +232,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

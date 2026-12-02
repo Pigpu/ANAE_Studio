@@ -1,8 +1,8 @@
 import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
 import { createPluginRegistry } from "../../../packages/plugin-sdk/src/index.ts";
-import { analyzeExportDuration, analyzeGraphDuration, createWebAudioRenderer, type GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
+import { analyzeExportDuration, analyzeGraphDuration, createWebAudioRenderer, type GraphDuration, type PreviewObservation } from "../../../packages/renderer-webaudio/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
-import type { NodeDefinition, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import type { NodeDefinition, PreviewSession, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { mixerDefaultInputs, mixerMaxInputs } from "./mixer-inputs.ts";
 import type { SampleAsset } from "./samples.ts";
 import { waveformPlugin } from "./oscillator-plugin.ts";
@@ -73,7 +73,8 @@ if (!registered.ok) throw new Error(registered.error.message);
 const definitions = registry.definitions();
 const files = new Map<string, Blob>();
 let currentBindings = new Map<string, SampleAsset>();
-type EditorEngine = ReturnType<typeof createPreviewEngine>;
+let observedPreview: PreviewObservation | undefined;
+export type EditorEngine = ReturnType<typeof createPreviewEngine>;
 
 /**
  * Resolve samples by node identity. The numeric handle alone is not evidence of
@@ -98,6 +99,7 @@ function buildEngine(graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsse
     blob => { const id = crypto.randomUUID(); files.set(id, blob); return id; },
     registry.resolveRenderer,
     sampleResolver(bindings),
+    observation => { observedPreview = observation; },
   );
   return { ok: true, value: createPreviewEngine(core.value, renderer) };
 }
@@ -112,6 +114,17 @@ export function openEngine(graph: SoundGraph, bindings: ReadonlyMap<string, Samp
   currentBindings = active;
   engine = next.value;
   return next;
+}
+export function takePreviewObservation(session: PreviewSession): PreviewObservation | undefined {
+  const observation = observedPreview;
+  if (observation?.session !== session) return undefined;
+  observedPreview = undefined;
+  return observation;
+}
+/** A preview-only engine for a temporary graph snapshot, such as a solo layer. */
+export function previewEngineFor(graph: SoundGraph): Result<EditorEngine> {
+  const snapshot = JSON.parse(JSON.stringify(graph)) as SoundGraph;
+  return buildEngine(snapshot, currentBindings);
 }
 export function bindSampleNode(nodeId: string, asset: SampleAsset): void {
   currentBindings.set(nodeId, asset);

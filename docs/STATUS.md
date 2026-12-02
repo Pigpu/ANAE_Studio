@@ -1,14 +1,14 @@
 # 项目状态
 
-最近更新于 2026-12-02。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。已复验素材误绑、时间线撤销、带素材工程跨会话重开，以及采样素材历史的锁定保护。下一项是 [M2-24 峰值表、波形与频谱](development/tasks/m2-24-audio-monitoring.md)。
+最近更新于 2026-12-02。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。Tech Leader 已通过 M2-24b 分析支路清理和 M2-34b 开发缓存隔离的独立复验。M2-25 的声层界面和整体 WAV 通过复验，声层锁授权与独奏上下文管理待返修。[M2-25b](development/tasks/m2-25b-layer-lock-authorization.md) · [M2-25c](development/tasks/m2-25c-solo-preview-context-lifecycle.md)
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
 | 产品与架构 | 正式定位已统一。模块职责、依赖、Domain Pack、插件和 DAW 接入有文字方案。 | [PROJECT](PROJECT.md) · [ARCHITECTURE](ARCHITECTURE.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
 | 公共契约 | 0.2.0 图、命令和事件契约已评审并实施。保留 0.1.0 Schema、示例和迁移。SDK 的离线渲染时长恢复为按请求渲染，导出所需的额外长度改由调用方读取 `analyzeExportDuration` 决定。端口类型 `control` 与环路校验沿用现有契约，M2-19 未改动 Schema。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
-| 本地检查 | 219 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器复验了素材绑定历史、工程重开、锁定拒绝和 WAV 逐字节一致。 | [进度与结果](PROGRESS.md) |
-| 引擎与实验页 | 可以查看节点、连线和节点详情。支持本地短指令、低音量试听、参数化激光音和 WAV 下载。 | [启动方法](../README.md#try-the-engine-lab) |
+| 本地检查 | 245 项测试（235 项 TypeScript、10 项契约）、契约类型检查和编辑器与 CLAP 构建通过。浏览器复验了监测初始化失败的回滚、两个 Vite 入口的独立缓存与并行启动、声层创建与换层、独奏、锁层、保存重开、默认编辑器导出，以及 CLAP 浏览器渲染与评分。 | [进度与结果](PROGRESS.md) |
+| 默认入口 | ANAE 编辑器是默认开发和构建入口，支持项目编辑、试听监测、WAV／MP3 导出与带素材工程重开。Engine Lab 已删除，引擎回归直接调用公共包，CLAP 使用独立渲染页。 | [README](../README.md) · [CLAP 渲染页](../benchmarks/clap/README.md) |
 | Studio、Mock 与 Agent | 正式 Studio、Mock、Agent 和完整运行时事件流待实现。 | [并行任务](development/tasks/README.md) |
 | 运行模式与导入 | 编辑器可导入 WAV 和 MP3，版本 2 工程可在新会话恢复素材。撤销和重做可恢复素材绑定，受锁定保护的素材保持原样。Agent 模式切换和云端听评待实现。 | [工程素材保存](development/tasks/m2-23-portable-project-assets.md) · [采样编辑历史](development/tasks/m2-22c-sample-binding-history.md) |
 | 插件与外部软件 | 已验证可信本地振荡器模块的注册、发现与渲染。WAV 分轨导入和 FL Studio 兼容性待验证。 | [ADR 0002](adr/0002-plugins-domains-and-adapters.md) |

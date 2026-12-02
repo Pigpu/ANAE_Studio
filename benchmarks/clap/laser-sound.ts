@@ -1,4 +1,4 @@
-import type { EngineCommand, Envelope, Result } from "../../../packages/contracts/src/index.ts";
+﻿import type { EngineCommand, Envelope, Result } from "../../packages/contracts/src/index.ts";
 
 export interface LaserParameters {
   startHz: number;
@@ -57,3 +57,4 @@ export function buildLaserOperations(parameters: LaserParameters): Result<Engine
     ] },
   ] };
 }
+

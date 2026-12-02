@@ -1,10 +1,9 @@
-import type { NodeDefinition, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import type { NodeDefinition, SoundGraph } from "../../packages/contracts/src/index.ts";
 
 export const modules: readonly NodeDefinition[] = [
   {
     id: "anae.sine", version: "0.1.0", description: "A sine wave with adjustable pitch.",
-    inputs: [],
-    outputs: [{ id: "audioOut", kind: "audio" }],
+    inputs: [], outputs: [{ id: "audioOut", kind: "audio" }],
     parameters: [
       { id: "frequency", description: "Pitch", unit: "Hz", minimum: 20, maximum: 8000, default: 440, automatable: true },
     ],
@@ -21,7 +20,7 @@ export const modules: readonly NodeDefinition[] = [
 
 export const toneGraph: SoundGraph = {
   schemaVersion: "0.1.0",
-  graphId: "engine-lab-tone",
+  graphId: "clap-laser-render",
   revision: 0,
   seed: 42,
   layers: [{ id: "tone", name: "Tone", locked: false }],
@@ -32,10 +31,4 @@ export const toneGraph: SoundGraph = {
   connections: [{ id: "sine-to-gain", from: { nodeId: "osc", portId: "audioOut" }, to: { nodeId: "amp", portId: "audioIn" } }],
   timeline: [],
   output: { nodeId: "amp", portId: "audioOut" },
-};
-
-export const triangleGraph: SoundGraph = {
-  ...toneGraph,
-  graphId: "engine-lab-triangle",
-  nodes: toneGraph.nodes.map((node) => node.id === "osc" ? { ...node, moduleId: "lab.triangle" } : node),
 };

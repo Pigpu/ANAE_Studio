@@ -2,15 +2,15 @@
 
 面向程序化音频合成与声音设计的 Agent 原生开源框架。
 
-Sonic Kiln is a framework for editable, reusable, programmable sound projects. Its first playable slice uses ANAE Core and a SoundGraph to synthesize a tone or a descending sweep in the browser. Visual graph editing, agent orchestration, feedback-driven refinement, and an open plugin ecosystem are planned.
+Sonic Kiln is a framework for editable, reusable, programmable sound projects. Its first playable slice uses ANAE Core and a SoundGraph to synthesize and process audio in the browser. Visual graph editing, agent orchestration, feedback-driven refinement, and an open plugin ecosystem are planned.
 
 The core is designed for sound work across film, music and synthesizer patches, product interaction, sound art, research, education, and games. The first prototypes use a small set of science-fiction and mechanical effects, electronic timbres, and interaction cues.
 
 ## Repository status
 
-The local Engine Lab can read, edit, and play one graph. Its changes are stored in memory for the current page session. See [status](docs/STATUS.md) for implemented and pending work.
+The ANAE editor is the default application. It edits SoundGraph projects, previews the actual stereo output with peak, waveform and spectrum monitoring, and exports WAV or MP3. Projects can carry their WAV and MP3 assets. See [status](docs/STATUS.md) for implemented and pending work.
 
-## Try the Engine Lab
+## Try the ANAE editor
 
 Use Node.js 24 and run from the repository root.
 
@@ -19,26 +19,34 @@ npm ci
 npm run dev
 ```
 
-Open the local address shown by Vite. Play the default 440 Hz tone, save 880 Hz as a tone, and play again. Open the SoundGraph JSON and the Core event to inspect the saved change. Save 9000 Hz to see a rejected edit, or save 1200 Hz as a laser to hear a descending sweep. Playback starts from the Play button.
+Open the local address printed by Vite. Add modules from the left palette, connect their ports, adjust parameters, then click `试听`. The output monitor shows left and right peaks, a fixed-scale waveform, and a logarithmic spectrum. `导出` saves a `.soundgraph` project or renders a WAV or MP3 file. `导入素材` adds a WAV or MP3 sample player.
 
-The local command field also accepts short Chinese instructions such as `把频率改成 880 Hz`, `把音量调到 40%`, and `做一个激光音`. Click `运行并试听` to apply the edit and hear it. The generated graph patch is available below the field. This feature uses local rules.
+The editor also supports undo and redo, node and layer locks, timeline gate events, stereo panning, effects, portable projects with embedded assets, and browser import of version 1 and version 2 project files.
 
-Click `下载当前工程 WAV` to render the saved graph and duration to a 48 kHz, 16-bit mono WAV. The file name includes the graph revision. Export uses the graph's gain and runs without playback.
+## Commands
 
-For a custom laser, enter the start and end frequencies, duration, gain, and decay start as a percentage of the clip. Click `保存激光音`, then play or download the saved result.
+```sh
+npm run dev          # ANAE editor development server
+npm run build        # type-check and build the ANAE editor
+npm test             # full TypeScript regression suite
+npm run dev:editor   # same editor command used by existing scripts
+npm run build:editor # editor build used by existing scripts
+npm run dev:clap     # CLAP laser renderer on http://127.0.0.1:5174/
+```
 
-Use the SoundGraph validation demo to run four example graphs and read the validator's result. The demo validates a copy of each example.
+The editor and CLAP renderer use separate Vite dependency caches (`node_modules/.vite-editor` and `node_modules/.vite-clap`). To run both at once, start one normally and add `--bypass-lock` to the second command. For example:
 
-The **声音图** panel draws the saved signal path. Select a node to see its ports and parameter ranges. Switch the **声音工程** selector to the triangle-wave example and play it to hear the registered module.
+```sh
+npm run dev
+npm run dev:clap -- --bypass-lock
+```
 
-Run `npm test` for the engine slice and `npm run build` for type-checking and the production build.
+The CLAP experiment has its own browser entry and Python scoring flow. See [benchmarks/clap/README.md](benchmarks/clap/README.md).
+
+## Documents
 
 - [Product scope](docs/PROJECT.md) and [architecture](docs/ARCHITECTURE.md)
 - [Public contracts and local checks](docs/contracts/README.md)
 - [Roadmap](docs/ROADMAP.md) and [development tasks](docs/development/tasks/README.md)
 - [Contributor guide](CONTRIBUTING.md) and [Coding Agent instructions](AGENTS.md)
 - [Research references and license review](docs/research/paper-analysis.md)
-
-### ANAE editor
-
-Run `npm run dev:editor` from the repository root and open the local URL printed by Vite. Edit the oscillator frequency, add Gain, and drag from the oscillator output to the gain input. Drag from the gain output to the output input, adjust gain, then preview or export a WAV. The graph is kept in memory and resets when the page is reloaded.

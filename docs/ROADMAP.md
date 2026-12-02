@@ -6,14 +6,14 @@ Sonic Kiln 面向程序化音频合成与声音设计。ANAE Core 的通用契�
 
 ANAE 音频编辑器已能自由摆放节点、接线、调参并试听。当前实际进度以 [STATUS](STATUS.md) 为准。每一步的负责人与前置验收见[编号任务索引](development/tasks/README.md)。
 
-1. 完成 M2-07 至 M2-10 的节点锁、撤销重做、工程文件和音频导出。M2-11 至 M2-31 补齐基础节点、素材与工程编辑，从多层工程的手动制作、试听和重开验收入手。
+1. 先把 ANAE 编辑器做成能手动制作声音的工具。补齐基础节点、素材和工程编辑，在 [M2-31](development/tasks/m2-31-manual-prototype-acceptance.md) 用同一编辑器完成制作、试听、导出和重开。M2-24 后完成 [M2-34](development/tasks/m2-34-retire-engine-lab.md)，测试和研究脚本已迁出，旧实验页已删除，默认从 ANAE 编辑器启动。
 2. M4-01 至 M4-08 在同一编辑器接入 Agent，先从一句话改图开始，再验收草稿、真实渲染、参考音频和多轮编辑。M5-01 至 M5-05 接入评分、参数搜索与 Advanced 模式，完成整体原型验收和交接。
-3. Developer B 从 M3-01 开始正式 Studio。M3-02 接入真实运行时，M3-03 至 M3-07 完成节点画布、工程操作、Agent 反馈和整体验收。插件工作台 M3-06 在 M6-01 提供插件示例后推进。
+3. Developer A 交付可运行的 ANAE 编辑器、Agent、公共接口文档和示例。双方复验并确认基线后，Developer B 从 M3-01 开始正式 Studio。M3-02 接入真实运行时，后续验收节点画布、工程操作和 Agent 反馈。插件工作台 M3-06 在 M6-01 提供插件示例后推进。
 4. M6-01 至 M6-08 完成官方插件、领域包、插件打包、经过实测的 FL Studio 分轨导入、公开文档和发布检查。M6-09 至 M6-10 在首次发布后验证可编辑的 FL Studio 工程和下一种 DAW。
 
 ## 原型与前端交接
 
-A 完成并验收整体原型。验收覆盖手动编辑、试听和导出，Agent 通过自然语言执行声音图编辑并产生可试听结果，以及 Advanced 模式的真实音频评分与有限参数搜索。旧 Engine Lab 用于引擎回归。
+A 在 ANAE 编辑器中复验三条路径。用户可以手动编辑、试听和导出，可以让 Agent 改图并试听结果，也可以在 Advanced 模式下对真实音频评分和搜索参数。手动编辑和 Agent 共用 SoundGraph 与公共 SDK，所以草稿、参数和连线能在同一张画布上检查。
 
 在 [M5-05](development/tasks/m5-05-prototype-handoff.md) 中，A 和 B 确认用于交接的提交、[公共契约](contracts/README.md)和示例工程。B 从该基线认领 M3-01，随后两人接入真实运行时。[Developer A 路线](development/developer-a-roadmap.md) · [Developer B 交接单](development/developer-b-handoff.md)
 

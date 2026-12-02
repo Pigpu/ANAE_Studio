@@ -152,6 +152,15 @@ export interface DecodedSample {
 
 type ResolveSample = (handle: number, nodeId?: Id) => DecodedSample | undefined;
 
+/** A live preview's final output node, after fade and protection gain. */
+export interface PreviewObservation {
+  readonly output: AudioNode;
+  readonly session: PreviewSession;
+  readonly sampleRate: number;
+}
+
+export type ObservePreview = (observation: PreviewObservation) => void;
+
 const createSine: OscillatorFactory = (_, audio) => ({ ok: true, value: audio.createOscillator() });
 const mixerMaxInputs = 8;
 const mixerDefaultInputs = 2;
@@ -927,7 +936,9 @@ function scheduleSignal(audio: BaseAudioContext, compiled: CompiledSignal, start
   }
 }
 
-export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample?: ResolveSample): Pick<Renderer, "startPreview"> {
+export function createWebAudioPreview(
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+): Pick<Renderer, "startPreview"> {
   let context: AudioContext | undefined;
   let active: PreviewSession | undefined;
   let generation = 0;
@@ -986,6 +997,11 @@ export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample
         }
         active = session;
         signal?.addEventListener("abort", session.stop, { once: true });
+        try {
+          observe?.({ output, session, sampleRate: audio.sampleRate });
+        } catch {
+          // Monitoring is optional. A broken observer must not break playback.
+        }
         return { ok: true, value: session };
       } catch (error) {
         return failure("INTERNAL", error instanceof Error ? error.message : "Web Audio is unavailable.");
@@ -994,9 +1010,11 @@ export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample
   };
 }
 
-export function createWebAudioRenderer(storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample): Renderer {
+export function createWebAudioRenderer(
+  storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+): Renderer {
   return {
-    ...createWebAudioPreview(resolve, resolveSample),
+    ...createWebAudioPreview(resolve, resolveSample, observe),
     backendId: "webaudio",
     async render(request, context) {
       const signal = context?.signal;

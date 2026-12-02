@@ -1,0 +1,31 @@
+{
+  "llm": {
+    "source": "OpenAI Codex, generated in the current Sonic Kiln workspace conversation",
+    "model_family": "GPT-6",
+    "exact_snapshot": null,
+    "sampling_configuration": null,
+    "instruction": "Propose one starting configuration per new laser description. Use only the description and synthesizer ranges, without audio or scores for these prompts. Return start_hz (600–3000), end_ratio (0.08–0.6), duration_seconds (0.12–0.4), and decay_start_ratio (0.1–0.6). The oscillator sweeps down and gain starts decaying at decay_start_ratio of the duration.",
+    "capture": "Parameters below were generated once per prompt before rendering. The same LLM output is reused for all three seeds for that prompt."
+  },
+  "seeds": [42, 1729, 2026],
+  "cases": [
+    {
+      "id": "bright-blip",
+      "prompt": "A very short, bright laser blip that dives quickly and cuts off crisply.",
+      "label_zh": "很短、明亮的激光短音，快速下滑，利落收尾。",
+      "llm_parameters": {"start_hz": 2700, "end_ratio": 0.22, "duration_seconds": 0.135, "decay_start_ratio": 0.14}
+    },
+    {
+      "id": "soft-discharge",
+      "prompt": "A low, slow-falling sci-fi laser discharge with a soft fading tail.",
+      "label_zh": "低沉、缓慢下滑的科幻激光释放声，尾音柔和淡出。",
+      "llm_parameters": {"start_hz": 820, "end_ratio": 0.20, "duration_seconds": 0.38, "decay_start_ratio": 0.13}
+    },
+    {
+      "id": "arcade-chirp",
+      "prompt": "A mid-high arcade laser chirp with a shallow pitch drop and a late fade.",
+      "label_zh": "偏高的街机激光声，音高小幅下滑，较晚开始淡出。",
+      "llm_parameters": {"start_hz": 1730, "end_ratio": 0.52, "duration_seconds": 0.235, "decay_start_ratio": 0.55}
+    }
+  ]
+}

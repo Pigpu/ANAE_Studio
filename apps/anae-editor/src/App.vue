@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
-import type { Endpoint, Envelope, GraphOperation, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
-import { analyzeDuration, analyzeExport, bindSampleNode, currentSampleBindings, engine, openEngine, replaceSampleBindings, sampleForNode, takeWav, unbindSampleNodes } from "./engine.ts";
+import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import type { Endpoint, Envelope, GraphOperation, Layer, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
+import { analyzeDuration, analyzeExport, bindSampleNode, currentSampleBindings, engine, openEngine, previewEngineFor, replaceSampleBindings, sampleForNode, takePreviewObservation, takeWav, unbindSampleNodes } from "./engine.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
 import {
   decodeBase64, encodeBase64, layoutForGraph, MAX_PROJECT_ASSET_BYTES, parseProject, serializeProject,
@@ -19,6 +19,12 @@ import {
 import { copyNodes, planPaste, type ClipboardSnapshot } from "./clipboard.ts";
 import { nodesInRect, rectFromPoints, type NodeBox } from "./selection.ts";
 import { shortcutAction } from "./shortcuts.ts";
+import AudioMonitor from "./AudioMonitor.vue";
+import {
+  dominantFrequency, downsampleWaveform, FFT_SIZE, peakDb, type MonitorFrame,
+} from "./audio-monitor.ts";
+import { connectMonitorBranch, type MonitorBranch } from "./monitor-branch.ts";
+import { layerName, moveNodeOperations, soloPreviewGraph } from "./layers.ts";
 import {
   createGainEnvelope, envelopeLabel, envelopePolyline, envelopeSecondsAtRatio, envelopeSilenceSeconds,
   envelopeX, envelopeY, moveEnvelopeEnd,
@@ -28,6 +34,12 @@ type WireDrag = { from: Endpoint; point: Point };
 type NodeDrag = { id: string; offset: Point; beforePositions: LayoutSnapshot };
 const graph = ref<SoundGraph>();
 const graphId = ref('anae-editor');
+const activeLayerId = ref('main');
+const soloLayerId = ref<string>();
+const newLayerName = ref('');
+const layers = computed<readonly Layer[]>(() => graph.value?.layers ?? []);
+const activeLayer = computed(() => layers.value.find(layer => layer.id === activeLayerId.value));
+const activeLayerLabel = computed(() => activeLayer.value?.name ?? '未选择');
 const modules = ref<readonly NodeDefinition[]>([]);
 const positions = ref<Record<string, Point>>({ osc: { x: 45, y: 110 }, '$output': { x: 1010, y: 110 } });
 const nodeNames = ref<NodeNames>({});
@@ -179,16 +191,120 @@ let session: PreviewSession | undefined;
 let controller: AbortController | undefined;
 let playGeneration = 0;
 let queue: Promise<unknown> = Promise.resolve();
+type MonitorState = "idle" | "live" | "unavailable";
+const monitorState = ref<MonitorState>("idle");
+const monitorFrame = shallowRef<MonitorFrame>();
+let monitorHandle: MonitorBranch | undefined;
+let monitorRaf: number | undefined;
+
+function stopMonitor(state: MonitorState = "idle") {
+  if (monitorRaf !== undefined) cancelAnimationFrame(monitorRaf);
+  monitorRaf = undefined;
+  try { monitorHandle?.disconnect(); } catch { /* already disconnected */ }
+  monitorHandle = undefined;
+  monitorFrame.value = undefined;
+  monitorState.value = state;
+}
+
+function attachMonitor(output: AudioNode) {
+  stopMonitor("idle");
+  try {
+    const context = output.context;
+    const handle = connectMonitorBranch(output, context);
+    monitorHandle = handle;
+    const left = handle.left;
+    const right = handle.right;
+    for (const analyser of [left, right]) {
+      analyser.fftSize = FFT_SIZE;
+      analyser.smoothingTimeConstant = 0;
+    }
+    const timeLeft = new Float32Array(left.fftSize);
+    const timeRight = new Float32Array(right.fftSize);
+    const spectrumLeft = new Float32Array(left.frequencyBinCount);
+    const spectrumRight = new Float32Array(right.frequencyBinCount);
+    monitorState.value = "live";
+    const sampleRate = context.sampleRate;
+    const loop = () => {
+      if (monitorState.value !== "live") return;
+      left.getFloatTimeDomainData(timeLeft);
+      right.getFloatTimeDomainData(timeRight);
+      left.getFloatFrequencyData(spectrumLeft);
+      right.getFloatFrequencyData(spectrumRight);
+      const peakLeft = peakDb(timeLeft);
+      const peakRight = peakDb(timeRight);
+      monitorFrame.value = {
+        sampleRate,
+        fftSize: left.fftSize,
+        peakDb: [peakLeft, peakRight],
+        dominantHz: [
+          dominantFrequency(spectrumLeft, sampleRate, left.fftSize, peakLeft === null || peakLeft <= -100),
+          dominantFrequency(spectrumRight, sampleRate, right.fftSize, peakRight === null || peakRight <= -100),
+        ],
+        waveform: [downsampleWaveform(timeLeft), downsampleWaveform(timeRight)],
+        spectrumDb: [new Float32Array(spectrumLeft), new Float32Array(spectrumRight)],
+      };
+      monitorRaf = requestAnimationFrame(loop);
+    };
+    loop();
+  } catch {
+    stopMonitor("unavailable");
+  }
+}
 const undoStack = ref<HistoryEntry[]>([]);
 const redoStack = ref<HistoryEntry[]>([]);
 const snapshotPositions = (): LayoutSnapshot => Object.fromEntries(Object.entries(positions.value).map(([id, point]) => [id, { ...point }]));
 const restorePositions = (snapshot: LayoutSnapshot) => { positions.value = Object.fromEntries(Object.entries(snapshot).map(([id, point]) => [id, { ...point }])); };
 const samePositions = (left: LayoutSnapshot, right: LayoutSnapshot) => JSON.stringify(left) === JSON.stringify(right);
-const request = (durationSeconds = 0.5) => ({ graph: graph.value!, durationSeconds, sampleRateHz: 48000, channels: 1 as const });
 const defFor = (id: string, version: string) => modules.value.find(m => m.id === id && m.version === version);
 const inputCount = (node: NodeInstance) => node.moduleId === 'anae.mixer' ? mixerInputCount(node.parameters) : 0;
 const mixerCardHeight = (node: NodeInstance) => Math.max(155, 70 + inputCount(node) * 22 + 34);
 const layerLocked = (node: NodeInstance) => graph.value?.layers.some(layer => layer.id === node.layerId && layer.locked) ?? false;
+const nodeLayerLabel = (node: NodeInstance) => layerName(graph.value!, node.layerId);
+const layerNodeCount = (layerId: string) => graph.value?.nodes.filter(node => node.layerId === layerId).length ?? 0;
+function addLayer() {
+  const name = newLayerName.value.trim();
+  if (name.length === 0) { message.value = '请先填写声层名称。'; return; }
+  const id = `layer-${crypto.randomUUID()}`;
+  return commit(
+    [{ type: 'layer.add', layer: { id, name, locked: false } }],
+    `添加声层 ${name}`,
+    () => { activeLayerId.value = id; newLayerName.value = ''; },
+  ).then(ok => {
+    if (ok) message.value = `已添加声层「${name}」，新节点会放入这一层。声层新增暂不进入撤销。`;
+    return ok;
+  });
+}
+function toggleLayerLock(layer: Layer) {
+  const name = layer.name;
+  return commit(
+    [{ type: 'layer.lock.set', layerId: layer.id, locked: !layer.locked }],
+    `${layer.locked ? '解锁' : '锁定'}声层 ${name}`,
+  ).then(ok => {
+    if (ok) message.value = `声层「${name}」已${layer.locked ? '解锁' : '锁定'}。`;
+    return ok;
+  });
+}
+async function changeNodeLayer(nodeId: string, event: Event) {
+  const target = (event.target as HTMLSelectElement).value;
+  const node = graph.value?.nodes.find(item => item.id === nodeId);
+  if (!graph.value || !node || target === node.layerId) return;
+  const plan = moveNodeOperations(graph.value, nodeId, target);
+  if (!plan.ok) {
+    message.value = `无法移动：${plan.error.code} · ${plan.error.message}`;
+    (event.target as HTMLSelectElement).value = node.layerId ?? '';
+    return;
+  }
+  if (plan.value.length === 0) return;
+  const ok = await commit(plan.value as [GraphOperation, ...GraphOperation[]], `移动${label(nodeId)}到${layerName(graph.value, target)}`);
+  if (ok) message.value = `${label(nodeId)} 已移动到声层「${layerName(graph.value!, target)}」。`;
+  else (event.target as HTMLSelectElement).value = node.layerId ?? '';
+}
+function toggleSolo(layerId: string) {
+  soloLayerId.value = soloLayerId.value === layerId ? undefined : layerId;
+  if (soloLayerId.value === undefined) message.value = '已切回整体混音试听。';
+  else message.value = `独奏声层「${layerName(graph.value!, soloLayerId.value)}」，点「试听」检查这一层。`;
+  if (playing.value) { stop(); void play(); }
+}
 function toggleNodeLock(node: NodeInstance) {
   return queueEdit(async current => {
     const name = label(node.id);
@@ -484,6 +600,7 @@ async function clearCanvas() {
     clearSelection();
     detailsOpen.value = false;
   });
+  if (ok) stopMonitor("idle");
   if (ok) message.value = '画布已清空，按 Ctrl+Z 可恢复整张图。';
 }
 function confirmClear() { clearConfirmOpen.value = false; void clearCanvas(); }
@@ -628,7 +745,7 @@ async function addModule(moduleId: string, point: Point) {
   const def = modules.value.find(m => m.id === moduleId); if (!def) return;
   const id = `${moduleIdPrefix(def.id)}-${crypto.randomUUID()}`;
   positions.value[id] = { x: point.x - 110, y: point.y - 40 };
-  const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: 'main', parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleName(def.id)}`);
+  const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: activeLayerId.value, parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleName(def.id)}`);
   if (ok) message.value = `${label(id)} 已添加，拖动标题可移动节点。`;
   else delete positions.value[id];
 }
@@ -797,19 +914,43 @@ function renderError(text: string) {
   const any = /^Connect at least one audio source to (.+)\.$/.exec(text);
   return any ? `请至少将一个声音输出连接到${label(any[1]!)}。` : text;
 }
-function stop() { ++playGeneration; controller?.abort(); controller = undefined; session?.stop(); session = undefined; playing.value = false; message.value = '试听已停止。'; }
+function stop() { ++playGeneration; controller?.abort(); controller = undefined; session?.stop(); session = undefined; playing.value = false; stopMonitor("idle"); message.value = '试听已停止。'; }
 async function play() {
   if (!graph.value) return; stop(); const run = playGeneration; const abort = new AbortController(); controller = abort; playing.value = true;
   await queue; if (abort.signal.aborted) return;
-  const analysis = analyzeDuration(graph.value);
+  const preview = soloLayerId.value === undefined
+    ? { ok: true as const, value: graph.value }
+    : soloPreviewGraph(graph.value, soloLayerId.value);
+  if (!preview.ok) {
+    playing.value = false; controller = undefined; stopMonitor("idle");
+    message.value = `无法独奏：${preview.error.message}`;
+    return;
+  }
+  const analysis = analyzeDuration(preview.value);
   const previewSeconds = analysis.ok && analysis.value.kind === 'finite'
     ? Math.min(2, Math.max(0.5, analysis.value.seconds))
     : 0.5;
-  const result = await engine.startPreview({ render: request(previewSeconds), gain: 1 }, abort.signal);
+  let previewEngine = engine;
+  if (soloLayerId.value !== undefined) {
+    const built = previewEngineFor(preview.value);
+    if (!built.ok) {
+      playing.value = false; controller = undefined; stopMonitor("idle");
+      message.value = `无法独奏：${built.error.code} · ${built.error.message}`;
+      return;
+    }
+    previewEngine = built.value;
+  }
+  const result = await previewEngine.startPreview({
+    render: { graph: preview.value, durationSeconds: previewSeconds, sampleRateHz: 48000, channels: 1 },
+    gain: 1,
+  }, abort.signal);
   if (run !== playGeneration) { if (result.ok) result.value.stop(); return; }
-  if (!result.ok) { playing.value = false; controller = undefined; message.value = `无法试听：${renderError(result.error.message)}`; return; }
-  session = result.value; message.value = '正在试听当前工程。';
-  void result.value.finished.then(() => { if (run === playGeneration) { playing.value = false; session = undefined; controller = undefined; message.value = '试听已结束。'; } });
+  if (!result.ok) { playing.value = false; controller = undefined; stopMonitor("idle"); message.value = `无法试听：${renderError(result.error.message)}`; return; }
+  session = result.value;
+  const observation = takePreviewObservation(result.value);
+  if (observation !== undefined) attachMonitor(observation.output); else stopMonitor("unavailable");
+  message.value = '正在试听当前工程。';
+  void result.value.finished.then(() => { if (run === playGeneration) { playing.value = false; session = undefined; controller = undefined; stopMonitor("idle"); message.value = '试听已结束。'; } });
 }
 function refreshAudioAnalysis(resetManual: boolean) {
   if (!graph.value) return;
@@ -976,7 +1117,7 @@ async function importSampleFile(event: Event) {
   const center = visibleWorldCenter();
   const id = `sample-${crypto.randomUUID()}`;
   const ok = await commit(
-    [{ type: 'node.add', node: { id, moduleId: 'anae.sample-player', moduleVersion: '0.1.0', layerId: 'main', parameters: { sampleId: asset.handle } } }],
+    [{ type: 'node.add', node: { id, moduleId: 'anae.sample-player', moduleVersion: '0.1.0', layerId: activeLayerId.value, parameters: { sampleId: asset.handle } } }],
     `导入素材 ${asset.name}`,
     () => {
       positions.value[id] = { x: center.x, y: center.y };
@@ -1075,6 +1216,9 @@ async function openFile(event: Event) {
   await refresh();
   positions.value = layoutForGraph(openedGraph, parsed.project.layout);
   nodeNames.value = { ...parsed.project.nodeNames };
+  activeLayerId.value = openedGraph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  newLayerName.value = '';
   sampleBindings.value = { ...parsed.project.sampleBindings };
   undoStack.value = [];
   redoStack.value = [];
@@ -1110,12 +1254,12 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
 <template>
 <div class="app">
   <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。</p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="sample-button" @click="chooseSample">导入素材</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"></div></header>
-  <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
+  <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="layer-panel"><div class="section-label">声层</div><p class="layer-hint">新节点放入「{{ activeLayerLabel }}」。</p><ul class="layer-list"><li v-for="layer in layers" :key="layer.id" :data-layer-id="layer.id" :data-layer-locked="layer.locked" :class="{ active: layer.id === activeLayerId, solo: layer.id === soloLayerId }"><button type="button" class="layer-pick" :aria-pressed="layer.id === activeLayerId" @click="activeLayerId = layer.id"><strong>{{ layer.name }}</strong><small>{{ layerNodeCount(layer.id) }} 个节点</small></button><button type="button" class="layer-solo" :class="{ active: layer.id === soloLayerId }" :aria-pressed="layer.id === soloLayerId" @click="toggleSolo(layer.id)">{{ layer.id === soloLayerId ? '独奏中' : '独奏' }}</button><button type="button" class="layer-lock" :class="{ active: layer.locked }" :aria-pressed="layer.locked" @click="toggleLayerLock(layer)">{{ layer.locked ? '解锁' : '锁定' }}</button></li></ul><div class="layer-add"><input v-model="newLayerName" type="text" maxlength="40" placeholder="新声层名称" aria-label="新声层名称" @keydown.enter.prevent="addLayer"><button type="button" @click="addLayer">添加声层</button></div><p class="layer-note">独奏只改变试听，不修改工程、修订或导出。</p></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
   <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
-    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
+    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
       <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
-      <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }}{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
+      <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }} · {{ nodeLayerLabel(node) }}声层{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
       <template v-if="defFor(node.moduleId, node.moduleVersion)">
         <div class="ports" :class="{ mixer: node.moduleId === 'anae.mixer' }">
           <template v-if="node.moduleId === 'anae.mixer'">
@@ -1151,7 +1295,7 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
       </template>
     </article>
     <article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
-  </div></div><p class="status" role="status">{{ message }}</p><div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
+  </div></div><AudioMonitor :state="monitorState" :frame="monitorFrame" /><p class="status" role="status">{{ message }}</p><div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
   <div class="timeline-panel">
     <strong>工程时间线</strong>
     <span v-if="!timelineEvents.length" class="timeline-empty">暂无事件。门控节点靠开门与关门事件决定何时发声。</span>
@@ -1185,6 +1329,7 @@ onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move);
     <header class="details-head"><div><div class="section-label">节点详情</div><h2>{{ label(detailsNode.id) }}</h2></div><button type="button" class="details-close" aria-label="关闭节点详情" @click="detailsOpen = false">关闭</button></header>
     <p class="details-module">{{ moduleName(detailsNode.moduleId) }} · {{ detailsNode.moduleId }}@{{ detailsNode.moduleVersion }}</p>
     <p class="details-description">{{ defFor(detailsNode.moduleId, detailsNode.moduleVersion)?.description }}</p>
+    <label class="details-layer"><span>声层</span><select :value="detailsNode.layerId" :disabled="detailsLocked" @change="changeNodeLayer(detailsNode.id, $event)"><option v-for="layer in layers" :key="layer.id" :value="layer.id">{{ layer.name }}{{ layer.locked ? '（已锁定）' : '' }}</option></select></label>
     <div class="details-status"><span class="details-lock" :class="{ active: detailsLocked }">{{ detailsNode.locked === true ? '节点已锁定' : detailsLocked ? '声层已锁定' : '未锁定' }}</span><span class="details-id">{{ detailsNode.id }}</span></div>
     <div class="details-ports"><div><strong>输入</strong><span v-if="nodeInputs(detailsNode).length === 0">无</span><span v-for="port in nodeInputs(detailsNode)" :key="port.id">{{ port.id }}</span></div><div><strong>输出</strong><span v-for="port in (defFor(detailsNode.moduleId, detailsNode.moduleVersion)?.outputs ?? [])" :key="port.id">{{ port.id }}</span></div></div>
     <div v-for="p in nodeParameters(detailsNode)" :key="p.id" class="details-parameter">

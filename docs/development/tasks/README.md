@@ -42,7 +42,7 @@ Tech Leader 和 Programmer 共用下面的任务卡。两个对话的职责和�
 
 ## 基础节点和工程编辑
 
-M2-20c、M2-22b、M2-23 和 M2-22c 已通过技术验收。下一项为 M2-24，在试听时显示峰值、波形和频谱。
+M2-20c、M2-22b、M2-23 和 M2-22c 已通过技术验收。M2-24b 和 M2-34b 已通过独立复验。M2-25 的界面和 WAV 已复验，下一步处理声层锁和独奏资源。
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
@@ -72,14 +72,19 @@ M2-20c、M2-22b、M2-23 和 M2-22c 已通过技术验收。下一项为 M2-24，
 | [M2-22b 防止旧工程误绑定新素材](m2-22b-sample-binding-isolation.md) | A | M2-22 | 跨会话旧素材缺失时，新导入素材不会被旧节点误用。 | 旧图隔离通过，素材历史转入 M2-22c |
 | [M2-23 工程素材的保存与重开](m2-23-portable-project-assets.md) | A | M2-09、M2-22b | 重新打开带采样素材的工程并继续编辑。 | 跨会话重开与文件保护通过 |
 | [M2-22c 撤销与重做恢复采样素材](m2-22c-sample-binding-history.md) | A | M2-22b、M2-23 | 撤销与重做时，节点和声音素材恢复到同一状态。 | 技术验收通过 |
-| [M2-24 峰值表、波形与频谱](m2-24-audio-monitoring.md) | A | M2-21、M2-12 | 在试听中检查峰值、波形和频谱。 |
-| [M2-25 声层分组与单独试听](m2-25-layers-and-solo.md) | A | M2-07、M2-20、M2-21 | 整理、锁定和单独试听声层。 |
+| [M2-24 峰值表、波形与频谱](m2-24-audio-monitoring.md) | A | M2-21、M2-12 | 在试听中检查峰值、波形和频谱。 | 主流程复验通过，初始化清理转入 M2-24b |
+| [M2-24b 试听监测初始化失败时释放支路](m2-24b-monitor-setup-cleanup.md) | A | M2-24 | 初始化失败时立即断开分析支路，试听可继续。 | Tech Leader 复验通过 |
+| [M2-34 退役 Engine Lab](m2-34-retire-engine-lab.md) | A | M2-24 | 删除旧实验页，ANAE 编辑器成为默认入口，测试与 CLAP 可独立运行。 | 默认入口与单独运行通过，并行缓存转入 M2-34b |
+| [M2-34b 隔离编辑器与 CLAP 的开发缓存](m2-34b-isolate-vite-dev-cache.md) | A | M2-34 | 两个开发服务并行运行时，编辑器刷新后仍可操作。 | Tech Leader 复验通过 |
+| [M2-25 声层分组与单独试听](m2-25-layers-and-solo.md) | A | M2-07、M2-20、M2-21 | 整理、锁定和单独试听声层。 | 界面和 WAV 通过，待 M2-25b、M2-25c |
+| [M2-25b 声层锁授权与批量命令校验](m2-25b-layer-lock-authorization.md) | A | M2-25 | 默认客户端不能解锁，批量操作保留锁定保护。 | 已复现，待返修 |
+| [M2-25c 独奏试听的音频上下文管理](m2-25c-solo-preview-context-lifecycle.md) | A | M2-25 | 反复独奏时，音频上下文的数量保持有界。 | 已复现，待返修 |
 | [M2-26 Mixer 端口发现与提交校验](m2-26-mixer-port-validation.md) | A | M2-04、M2-05 | SDK 返回有效输入，非法端口提交被拒绝。 |
 | [M2-27 工程宏参数](m2-27-macro-parameters.md) | A | M2-18、M2-25、M2-26 | 一个宏同时改多个参数，重开后仍可用。 |
 | [M2-28 可复现的声音变体](m2-28-seeded-variants.md) | A | M2-11、M2-23、M2-27 | 固定种子可复现一组声音，选一份保存。 |
 | [M2-29 FM 合成节点](m2-29-fm-synth.md) | A | M2-19、M2-26 | 用 FM 调制改变音色，核对边带。 |
 | [M2-30 模态共振节点](m2-30-modal-resonator.md) | A | M2-20、M2-26 | 用短激励听到可控的金属共振。 |
-| [M2-31 手动编辑器整体验收](m2-31-manual-prototype-acceptance.md) | A | M2-13、M2-17、M2-23、M2-24、M2-28、M2-29、M2-30、M2-33 | 从空图做一个多层声音，保存、重开并导出。 |
+| [M2-31 手动编辑器整体验收](m2-31-manual-prototype-acceptance.md) | A | M2-13、M2-17、M2-23、M2-24、M2-28、M2-29、M2-30、M2-33、M2-34 | 从空图做一个多层声音，保存、重开并导出。 |
 
 ## ANAE Agent 原型
 
@@ -139,7 +144,7 @@ M6-08 对应首个开源版本。M6-09 和 M6-10 在该版本发布后单独验�
 
 - 开工前核对已验收的前置任务、实际基线和允许改动的路径。规划卡中的接口方案由对应维护者评审确认。公共接口变更一起更新 Schema、类型、示例、测试与文档。破坏性变更按仓库规则双人评审，架构决定记入 ADR。
 - M2、M4、M5 的用户功能都在 ANAE 编辑器验收。M3 在正式 Studio 或 Workbench 验收。新增节点统一检查模块可发现、卡片参数带单位和范围、端口可连接、播放与导出走同一渲染逻辑。
-- 下列命令可检查现有原型、契约和 Engine Lab。服务、Studio、Workbench 或适配器新增的入口与测试命令在各卡开工时确认，交付时记录实际使用的命令、结果及人工复验方式。
+- 下列命令可检查现有原型、契约和 ANAE 编辑器。服务、Studio、Workbench 或适配器新增的入口与测试命令在各卡开工时确认，交付时记录实际使用的命令、结果及人工复验方式。
 
 ```powershell
 node --test tests/engine-lab/*.test.ts packages/soundgraph/src/index.test.mts packages/anae-core/src/index.test.mts tests/anae-editor/*.test.ts

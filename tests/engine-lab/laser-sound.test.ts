@@ -1,6 +1,6 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildLaserOperations, laserPreset } from "../../apps/engine-lab/src/laser-sound.ts";
+import { buildLaserOperations, laserPreset } from "../../benchmarks/clap/laser-sound.ts";
 
 test("laser configuration compiles to repeatable pitch and gain envelopes", () => {
   const parameters = { startHz: 1800, endHz: 450, durationSeconds: 0.4, decayStartRatio: 0.25, gain: 0.4 };
@@ -34,3 +34,4 @@ test("laser configuration rejects invalid sweep, time, decay and gain", () => {
     assert.equal(!result.ok && result.error.code, "INVALID_GRAPH");
   }
 });
+
