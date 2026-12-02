@@ -83,6 +83,31 @@ test('trailing zero points keep the first silence time and resounding uses the l
   assert.deepEqual(duration(allZero), { kind: 'finite', seconds: 0.1 });
 });
 
+test('a zero base gain with an all-zero envelope is silent from the start', () => {
+  const silent = graph([
+    sine('osc'),
+    gain('amp', [{ timeSeconds: 0.25, value: 0 }, { timeSeconds: 1.5, value: 0 }], 0),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(silent), { kind: 'finite', seconds: 0 });
+
+  const noEnvelope = graph([sine('osc'), gain('amp', undefined, 0)], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(noEnvelope), { kind: 'finite', seconds: 0 });
+
+  const resound = graph([
+    sine('osc'),
+    gain('amp', [{ timeSeconds: 0.25, value: 0 }, { timeSeconds: 0.5, value: 0.6 }, { timeSeconds: 1.5, value: 0 }], 0),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(resound), { kind: 'finite', seconds: 1.5 });
+});
+
+test('a non-zero base whose first envelope point is zero still starts silence at that point', () => {
+  const silent = graph([
+    sine('osc'),
+    gain('amp', [{ timeSeconds: 0.1, value: 0 }, { timeSeconds: 1.5, value: 0 }], 0.6),
+  ], [link('c', 'osc', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });
+  assert.deepEqual(duration(silent), { kind: 'finite', seconds: 0.1 });
+});
+
 test('noise is continuous until a gain envelope ends it, and filter tails are not guessed', () => {
   assert.deepEqual(duration(graph([noise('n')], [], { nodeId: 'n', portId: 'audioOut' })), { kind: 'continuous' });
   const gated = graph([noise('n'), gain('amp', [{ timeSeconds: 0, value: 0.6 }, { timeSeconds: 0.25, value: 0 }])], [link('c', 'n', 'amp', 'audioIn')], { nodeId: 'amp', portId: 'audioOut' });

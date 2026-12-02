@@ -1,5 +1,7 @@
-import type { Connection, GraphOperation, NodeDefinition, NodeInstance, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import type { Connection, GraphOperation, NodeDefinition, NodeInstance, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
 import type { Point } from "./canvas-interaction.ts";
+import type { NodeNames } from "./project-file.ts";
+import type { SampleBindingSnapshot } from "./sample-history.ts";
 
 export interface LayoutSnapshot {
   readonly [nodeId: string]: Point;
@@ -10,6 +12,10 @@ export interface HistoryEntry {
   redo: GraphOperation[];
   positionsBefore: LayoutSnapshot;
   positionsAfter: LayoutSnapshot;
+  namesBefore: NodeNames;
+  namesAfter: NodeNames;
+  bindingsBefore: SampleBindingSnapshot;
+  bindingsAfter: SampleBindingSnapshot;
   label: string;
 }
 
@@ -81,6 +87,41 @@ function operationsFor(source: SoundGraph, target: SoundGraph, definitions: read
   }
   if (!same(source.output, target.output)) {
     operations.push({ type: "output.set", output: target.output === null ? null : clone(target.output) });
+  }
+  const sameOrder = source.timeline.length === target.timeline.length
+    && source.timeline.every((event, index) => target.timeline[index]?.id === event.id);
+  if (!sameOrder || source.timeline.some((event, index) => !same(event, target.timeline[index]))) {
+    const ownerOf = (event: TimelineEvent) => event.type === "trigger" ? event.target.nodeId : event.nodeId;
+    const byOwner = (timeline: readonly TimelineEvent[]) => {
+      const result = new Map<string, TimelineEvent[]>();
+      for (const event of timeline) {
+        const owner = ownerOf(event);
+        const events = result.get(owner) ?? [];
+        events.push(event);
+        result.set(owner, events);
+      }
+      return result;
+    };
+    const sourceByOwner = byOwner(source.timeline);
+    const targetByOwner = byOwner(target.timeline);
+    const owners = new Set([...sourceByOwner.keys(), ...targetByOwner.keys()]);
+    const affected = new Set<string>();
+    for (const owner of owners) {
+      if (!same(sourceByOwner.get(owner) ?? [], targetByOwner.get(owner) ?? [])) affected.add(owner);
+    }
+    if (affected.size > 0) {
+      // Rebuild only the affected targets. Removing and re-adding every event
+      // would touch untouched locked gates and make an unrelated undo fail.
+      const ordered = [...new Set([...target.timeline, ...source.timeline].map(ownerOf))].filter(owner => affected.has(owner));
+      for (const owner of ordered) {
+        for (const event of sourceByOwner.get(owner) ?? []) {
+          operations.push({ type: "timeline.remove", eventId: event.id });
+        }
+      }
+      for (const event of target.timeline) {
+        if (affected.has(ownerOf(event))) operations.push({ type: "timeline.add", event: clone(event) });
+      }
+    }
   }
   return operations;
 }

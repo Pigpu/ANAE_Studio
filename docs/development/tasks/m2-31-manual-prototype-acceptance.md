@@ -1,7 +1,7 @@
 # M2-31 · 手动编辑器整体验收
 
 - **负责人** A。
-- **前置** [M2-13](m2-13-parametric-eq.md)、[M2-17](m2-17-compressor-and-limiter.md)、[M2-23](m2-23-portable-project-assets.md)、[M2-24](m2-24-audio-monitoring.md)、[M2-28](m2-28-seeded-variants.md)、[M2-29](m2-29-fm-synth.md)、[M2-30](m2-30-modal-resonator.md)。
+- **前置** [M2-13](m2-13-parametric-eq.md)、[M2-17](m2-17-compressor-and-limiter.md)、[M2-23](m2-23-portable-project-assets.md)、[M2-24](m2-24-audio-monitoring.md)、[M2-28](m2-28-seeded-variants.md)、[M2-29](m2-29-fm-synth.md)、[M2-30](m2-30-modal-resonator.md)、[M2-33](m2-33-canvas-selection-and-editing.md)。
 - **状态** 已规划。
 
 ## 执行交接
@@ -13,6 +13,6 @@
 
 ## 验收
 
-从空白画布制作「振荡器与噪声 → 包络和滤波 → 混音 → 效果 → 输出」，对照试听并导出。再打开带素材、声像、调制及变体的用例。
+用清空画布从头制作「振荡器与噪声 → 包络和滤波 → 混音 → 效果 → 输出」。框选并复制一段节点组，复验批量删除和撤销，然后对照试听并导出。再打开带素材、声像、调制及变体的用例。
 
 开工时核对路径、基线和实际测试命令。按[共用验收规则](README.md#规划卡与验收)运行对应检查，把结果写回本卡。

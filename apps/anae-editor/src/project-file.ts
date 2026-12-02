@@ -1,18 +1,35 @@
 import type { NodeDefinition, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { validateSoundGraph } from "../../../packages/soundgraph/src/index.ts";
 import type { Point } from "./canvas-interaction.ts";
+import type { SampleBinding } from "./samples.ts";
 
-export const PROJECT_FILE_VERSION = 1;
+export const PROJECT_FILE_VERSION = 2;
+export const LEGACY_PROJECT_FILE_VERSION = 1;
+export const MAX_PROJECT_ASSET_BYTES = 16 * 1024 * 1024;
 const OUTPUT_ID = "$output";
 
 export interface ProjectLayout {
   [id: string]: Point;
 }
 
+export type NodeNames = Record<string, string>;
+export type SampleBindings = Record<string, SampleBinding>;
+
+/** Raw sample bytes carried by a portable project file. */
+export interface ProjectAsset {
+  readonly assetId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly bytes: string;
+}
+
 export interface ProjectFile {
-  fileVersion: 1;
+  fileVersion: 1 | 2;
   graph: SoundGraph;
   layout: ProjectLayout;
+  nodeNames: NodeNames;
+  sampleBindings: SampleBindings;
+  assets: readonly ProjectAsset[];
 }
 
 export type ProjectResult =
@@ -43,6 +60,63 @@ function isEnvelopeMap(value: unknown): boolean {
     isRecord(point) && typeof point.timeSeconds === "number" && Number.isFinite(point.timeSeconds) && point.timeSeconds >= 0
     && typeof point.value === "number" && Number.isFinite(point.value)
   )));
+}
+
+function isSampleBinding(value: unknown): value is SampleBinding {
+  return isRecord(value)
+    && typeof value.assetId === "string" && value.assetId.length > 0 && value.assetId.length <= 256
+    && typeof value.name === "string" && value.name.trim().length > 0
+    && typeof value.sampleRate === "number" && Number.isFinite(value.sampleRate) && value.sampleRate >= 8000 && value.sampleRate <= 192000
+    && typeof value.durationSeconds === "number" && Number.isFinite(value.durationSeconds) && value.durationSeconds > 0
+    && Number.isSafeInteger(value.channels) && (value.channels as number) >= 1 && (value.channels as number) <= 8;
+}
+
+export function encodeBase64(bytes: ArrayBuffer): string {
+  const data = new Uint8Array(bytes);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let offset = 0; offset < data.length; offset += chunk) {
+    binary += String.fromCharCode(...data.subarray(offset, offset + chunk));
+  }
+  return btoa(binary);
+}
+
+export function decodeBase64(text: string): ArrayBuffer {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
+}
+
+function isBase64(text: string): boolean {
+  return text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text);
+}
+
+function base64Bytes(text: string): number {
+  const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+  return (text.length / 4) * 3 - padding;
+}
+
+function parseAssets(value: unknown): ProjectAsset[] | string {
+  if (!Array.isArray(value)) return "assets 结构无效。";
+  const assets: ProjectAsset[] = [];
+  const ids = new Set<string>();
+  let total = 0;
+  for (const item of value) {
+    if (!isRecord(item)
+      || typeof item.assetId !== "string" || item.assetId.length === 0 || item.assetId.length > 256
+      || typeof item.name !== "string" || item.name.trim().length === 0
+      || typeof item.mimeType !== "string"
+      || typeof item.bytes !== "string" || !isBase64(item.bytes)) {
+      return "工程素材结构无效。";
+    }
+    if (ids.has(item.assetId)) return `工程素材 ${item.assetId} 重复。`;
+    ids.add(item.assetId);
+    total += base64Bytes(item.bytes);
+    if (total > MAX_PROJECT_ASSET_BYTES) return "工程素材超过 16 MB 上限。";
+    assets.push({ assetId: item.assetId, name: item.name.trim(), mimeType: item.mimeType, bytes: item.bytes });
+  }
+  return assets;
 }
 
 function validateGraphShape(value: Record<string, unknown>): string | null {
@@ -77,8 +151,24 @@ function validateGraphShape(value: Record<string, unknown>): string | null {
   return null;
 }
 
-export function serializeProject(graph: SoundGraph, layout: ProjectLayout): string {
-  return JSON.stringify({ fileVersion: PROJECT_FILE_VERSION, graph, layout }, null, 2);
+export function serializeProject(
+  graph: SoundGraph, layout: ProjectLayout, nodeNames: NodeNames = {}, sampleBindings: SampleBindings = {},
+  assets: readonly ProjectAsset[] = [],
+): string {
+  const total = assets.reduce((sum, asset) => sum + base64Bytes(asset.bytes), 0);
+  if (total > MAX_PROJECT_ASSET_BYTES) throw new Error("工程素材超过 16 MB 上限，未保存。");
+  const file: Record<string, unknown> = {
+    fileVersion: assets.length > 0 ? PROJECT_FILE_VERSION : LEGACY_PROJECT_FILE_VERSION,
+    graph,
+    layout,
+  };
+  if (Object.keys(nodeNames).length > 0) file.nodeNames = nodeNames;
+  const bindings = Object.fromEntries(
+    Object.entries(sampleBindings).filter(([nodeId]) => graph.nodes.some(node => node.id === nodeId)),
+  );
+  if (Object.keys(bindings).length > 0) file.sampleBindings = bindings;
+  if (assets.length > 0) file.assets = assets;
+  return JSON.stringify(file, null, 2);
 }
 
 export function parseProject(text: string, definitions: readonly NodeDefinition[]): ProjectResult {
@@ -89,7 +179,7 @@ export function parseProject(text: string, definitions: readonly NodeDefinition[
     return { ok: false, error: "文件不是有效的 JSON。" };
   }
   if (!isRecord(value)) return { ok: false, error: "工程文件必须是一个对象。" };
-  if (value.fileVersion !== PROJECT_FILE_VERSION) {
+  if (value.fileVersion !== LEGACY_PROJECT_FILE_VERSION && value.fileVersion !== PROJECT_FILE_VERSION) {
     return { ok: false, error: `不支持的工程文件版本：${String(value.fileVersion)}。` };
   }
   if (!isRecord(value.graph)) return { ok: false, error: "工程文件缺少 SoundGraph。" };
@@ -111,7 +201,40 @@ export function parseProject(text: string, definitions: readonly NodeDefinition[
     return { ok: false, error: "SoundGraph 结构损坏，无法校验。" };
   }
   if (!validation.ok) return { ok: false, error: `${validation.error.code} · ${validation.error.message}` };
-  return { ok: true, project: { fileVersion: PROJECT_FILE_VERSION, graph, layout } };
+
+  const nodeNames: NodeNames = {};
+  if (value.nodeNames !== undefined) {
+    if (!isRecord(value.nodeNames)) return { ok: false, error: "nodeNames 结构无效。" };
+    for (const [id, name] of Object.entries(value.nodeNames)) {
+      if (typeof name !== "string") return { ok: false, error: `节点 ${id} 的名称无效。` };
+      const trimmed = name.trim();
+      if (trimmed.length > 0 && graph.nodes.some(node => node.id === id)) nodeNames[id] = trimmed;
+    }
+  }
+  const sampleBindings: SampleBindings = {};
+  if (value.sampleBindings !== undefined) {
+    if (!isRecord(value.sampleBindings)) return { ok: false, error: "sampleBindings 结构无效。" };
+    for (const [id, binding] of Object.entries(value.sampleBindings)) {
+      if (!graph.nodes.some(node => node.id === id)) continue;
+      if (!isSampleBinding(binding)) return { ok: false, error: `节点 ${id} 的素材绑定无效。` };
+      sampleBindings[id] = {
+        assetId: binding.assetId,
+        name: binding.name.trim(),
+        sampleRate: binding.sampleRate,
+        durationSeconds: binding.durationSeconds,
+        channels: binding.channels,
+      };
+    }
+  }
+  const assets = value.assets === undefined ? [] : parseAssets(value.assets);
+  if (typeof assets === "string") return { ok: false, error: assets };
+  return {
+    ok: true,
+    project: {
+      fileVersion: value.fileVersion as 1 | 2,
+      graph, layout, nodeNames, sampleBindings, assets,
+    },
+  };
 }
 
 export function layoutForGraph(graph: SoundGraph, layout: ProjectLayout): ProjectLayout {

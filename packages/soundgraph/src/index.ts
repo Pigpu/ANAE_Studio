@@ -61,6 +61,7 @@ export function validateSoundGraph(graph: SoundGraph, definitions: readonly Node
   }
 
   const connectionIds = new Set<string>();
+  const occupied = new Set<string>();
   const outgoing = new Map<string, string[]>();
   const incoming = new Map(graph.nodes.map((node) => [node.id, 0]));
   for (const { id, from, to } of graph.connections) {
@@ -69,6 +70,13 @@ export function validateSoundGraph(graph: SoundGraph, definitions: readonly Node
     if (connectionIds.has(id) || output === undefined || input === undefined || output.kind !== input.kind) {
       return invalid(`Invalid connection ${id}.`);
     }
+    // An input port takes one source. A mixer spreads its lanes over separate
+    // ports, so this still lets several signals meet in one mixer.
+    const target = `${to.nodeId}.${to.portId}`;
+    if (occupied.has(target)) {
+      return invalid(`Input ${target} already has a source.`);
+    }
+    occupied.add(target);
     connectionIds.add(id);
     const neighbors = outgoing.get(from.nodeId) ?? [];
     neighbors.push(to.nodeId);
@@ -94,7 +102,21 @@ export function validateSoundGraph(graph: SoundGraph, definitions: readonly Node
     return invalid("The graph output must reference an audio output port.");
   }
   if (graph.timeline.length > 0) {
-    return invalid("This engine slice does not accept timeline events yet.", "UNSUPPORTED_CAPABILITY");
+    const eventIds = new Set<string>();
+    for (const event of graph.timeline) {
+      if (eventIds.has(event.id)) return invalid(`Duplicate timeline event ${event.id}.`);
+      eventIds.add(event.id);
+      if (!Number.isFinite(event.timeSeconds) || event.timeSeconds < 0) {
+        return invalid(`Timeline event ${event.id} needs a finite time at or after zero.`);
+      }
+      if (event.type !== "trigger") {
+        return invalid(`Timeline event ${event.id} has an unsupported type.`, "UNSUPPORTED_CAPABILITY");
+      }
+      const target = modulesByNode.get(event.target.nodeId)?.inputs.find((port) => port.id === event.target.portId);
+      if (target === undefined || target.kind !== "event") {
+        return invalid(`Timeline event ${event.id} must target an event input.`);
+      }
+    }
   }
   return { ok: true, value: undefined };
 }

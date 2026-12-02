@@ -1,18 +1,18 @@
 # 项目状态
 
-最近更新于 2026-11-30。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。[M2-08b 默认参数撤销](development/tasks/m2-08b-undo-default-parameters.md)和 [M2-09b 损坏工程提示](development/tasks/m2-09b-reject-malformed-projects.md)已通过 Tech Leader 技术验收。[M2-32b 自动时长与导出修订](development/tasks/m2-32b-natural-end-and-export-revision.md)、[M2-11 白噪声与粉红噪声](development/tasks/m2-11-noise-sources.md)和 [M2-12 基础滤波](development/tasks/m2-12-basic-filters.md)已完成并技术验证，等待集中验收。
+最近更新于 2026-12-02。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。已复验素材误绑、时间线撤销、带素材工程跨会话重开，以及采样素材历史的锁定保护。下一项是 [M2-24 峰值表、波形与频谱](development/tasks/m2-24-audio-monitoring.md)。
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
 | 产品与架构 | 正式定位已统一。模块职责、依赖、Domain Pack、插件和 DAW 接入有文字方案。 | [PROJECT](PROJECT.md) · [ARCHITECTURE](ARCHITECTURE.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
-| 公共契约 | 0.2.0 图、命令和事件契约已评审并实施；0.1.0 Schema、示例和迁移保留，插件清单和 Plugin API 仍为 0.1.0。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
-| 本地检查 | 112 项测试（102 项 TypeScript、10 项契约）、契约类型检查、TypeScript 和 Vite 两套构建通过。Chrome 已验证静音尾部与导出修订同步、白/粉红噪声的种子复现与分路、四种滤波器的频段变化、44.1/48 kHz 导出、撤销重做和工程重开。 | [进度与结果](PROGRESS.md) |
+| 公共契约 | 0.2.0 图、命令和事件契约已评审并实施。保留 0.1.0 Schema、示例和迁移。SDK 的离线渲染时长恢复为按请求渲染，导出所需的额外长度改由调用方读取 `analyzeExportDuration` 决定。端口类型 `control` 与环路校验沿用现有契约，M2-19 未改动 Schema。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
+| 本地检查 | 219 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器复验了素材绑定历史、工程重开、锁定拒绝和 WAV 逐字节一致。 | [进度与结果](PROGRESS.md) |
 | 引擎与实验页 | 可以查看节点、连线和节点详情。支持本地短指令、低音量试听、参数化激光音和 WAV 下载。 | [启动方法](../README.md#try-the-engine-lab) |
 | Studio、Mock 与 Agent | 正式 Studio、Mock、Agent 和完整运行时事件流待实现。 | [并行任务](development/tasks/README.md) |
-| 运行模式与导入 | Manual、Agent、Advanced 三档和素材播放器、混响链路已记录为设计。Agent 和 Advanced 规划全流程执行及自动提交开关。模式切换、云端听评及 MP3 导入待实现。 | [产品设计](PROJECT.md#运行模式与评价) |
+| 运行模式与导入 | 编辑器可导入 WAV 和 MP3，版本 2 工程可在新会话恢复素材。撤销和重做可恢复素材绑定，受锁定保护的素材保持原样。Agent 模式切换和云端听评待实现。 | [工程素材保存](development/tasks/m2-23-portable-project-assets.md) · [采样编辑历史](development/tasks/m2-22c-sample-binding-history.md) |
 | 插件与外部软件 | 已验证可信本地振荡器模块的注册、发现与渲染。WAV 分轨导入和 FL Studio 兼容性待验证。 | [ADR 0002](adr/0002-plugins-domains-and-adapters.md) |
-| GitHub | 已创建 AudioForge 仓库，默认分支有初始提交。用独立分支评审协作基线。CODEOWNERS 待真实账号，远端 CI 与分支保护待验证。 | [AudioForge](https://github.com/cks-aoba/AudioForge) · [贡献指南](../CONTRIBUTING.md) |
+| GitHub | 2026-12-02 的整合检查点包含 M2-23 和 M2-22c 锁定修复，发布分支为 `feat/m2-editor-checkpoints`。换设备时以该功能分支为基线。 | [远端功能分支](https://github.com/cks-aoba/AudioForge/tree/feat/m2-editor-checkpoints) · [贡献指南](../CONTRIBUTING.md) |
 
 本地分支 `feat/sk-010-modules` 已提交至 M1-05。M2-01 待人工验收后提交。A 先完成整体原型并验收，B 之后按 M3-01 开始 Studio 前端。[编号任务索引](development/tasks/README.md)
 
@@ -59,3 +59,9 @@
 2026-11-30：M2-11 完成白噪声与粉红噪声。模块按工程种子、节点 ID 和类型生成固定随机序列；同节点分叉共用信号，两个节点独立。重复 WAV 字节一致，换 seed 不同；同节点两路输出为单路 2.000 倍，独立节点相关系数约 -0.03；粉红/白噪声低频高频比 16.02/0.74。102 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-11-noise-sources.md#2026-11-30--实施与验证记录)
 
 2026-11-30：M2-12 完成四种基础滤波。低通/高通使用截止频率和 dB 共振量，带通/陷波使用中心频率和 Q；白噪声经滤波再经 0.4 秒归零增益自动导出。频谱测量确认低通高频、高通低频、带通中频保留、陷波中心减弱；48 kHz 19,200 帧，44.1 kHz 17,640 帧。同一工程完成调参、撤销重做、保存重开和导出。102 项 TypeScript 测试、10 项契约测试和两套构建通过。[实施记录](development/tasks/m2-12-basic-filters.md#2026-11-30--实施与验证记录)
+
+2026-12-01：独立复跑 168 项测试、契约类型检查和两套构建。100/200 ms 有反馈回声、混响长短尾、压缩强弱对照及限幅峰值通过复验。浏览器另外复现零反馈 100 ms 提前约 2.67 ms、静音图误报尾音及动态节点截掉短脉冲。最新整合版本仍在无 Git 元数据的本地工作区。远端 `feat/m2-editor-checkpoints` 经核对仍为 M2-12 的 `a4681eb`。[复验与换机记录](PROGRESS.md#2026-12-01--四种效果集中复验与换机交接)
+
+2026-12-02：独立复跑 223 项测试（213 项 TypeScript、10 项契约）、契约类型检查和两套构建。旧工程不会自动认领新素材，其他门控锁定时可以撤销，版本 2 工程跨会话重开后导出的 WAV 与保存前逐字节相同。显式绑定撤销后仍播出新素材，删除后撤销会恢复节点但丢失素材，已登记 M2-22c。当前整合版未提交或推送，远端功能分支仍为 `a4681eb`。[复验记录](PROGRESS.md#2026-12-02--素材与时间线集中验收)
+
+2026-12-02：M2-22c 实施完成，等待 Tech Leader 集中验收。227 项测试（217 项 TypeScript、10 项契约）、契约类型检查和两套构建通过。绑定纳入编辑历史后，撤销回到未绑定并提示素材缺失，重做恢复；删除、清空、复制粘贴和导入节点的撤销与重做同步恢复绑定；锁定导致的 `LOCKED_SCOPE` 保留原素材和历史。A 立体声 2 声道 19,200 帧与 B 单声道 1 声道 14,400 帧在撤销、重做和保存重开后逐字节一致。工作区仍无 Git 元数据。[实施记录](development/tasks/m2-22c-sample-binding-history.md#2026-12-02--实施与验证记录)

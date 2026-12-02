@@ -1,10 +1,20 @@
 import type {
-  ContractError, EngineCommand, EngineEvent, GraphOperation, NodeDefinition, NodeInstance, Result, SoundGraph,
+  ContractError, EngineCommand, EngineEvent, GraphOperation, NodeDefinition, NodeInstance, Result, SoundGraph, TimelineEvent,
 } from "../../contracts/src/index.ts";
 import { validateSoundGraph } from "../../soundgraph/src/index.ts";
 
 type ParameterEdit = Extract<GraphOperation, { type: "parameter.set" | "envelope.set" }>;
 type CommitEvent = Extract<EngineEvent, { type: "graph.committed" }>;
+
+/** The node a timeline event acts on, for both event shapes in the contract. */
+function timelineTargetNode(event: TimelineEvent): string {
+  return event.type === "trigger" ? event.target.nodeId : event.nodeId;
+}
+
+/** The port a trigger targets, or undefined for parameter events. */
+function timelineTargetPort(event: TimelineEvent): string | undefined {
+  return event.type === "trigger" ? event.target.portId : undefined;
+}
 
 export interface AnaeCore {
   readGraph(graphId: string): Result<SoundGraph>;
@@ -92,7 +102,7 @@ export function createAnaeCore(
         const endpoint = (v: any) => v && typeof v === "object" && !Array.isArray(v) && typeof v.nodeId === "string" && typeof v.portId === "string";
         const record = (v: any) => v && typeof v === "object" && !Array.isArray(v);
         const only = (v: any, keys: string[]) => Object.keys(v).every(k => keys.includes(k));
-        const operationKeys: Record<string, string[]> = { "node.add": ["type", "node"], "node.remove": ["type", "nodeId"], "node.lock.set": ["type", "nodeId", "locked"], "connection.add": ["type", "connection"], "connection.remove": ["type", "connectionId"], "output.set": ["type", "output"], "parameter.set": ["type", "nodeId", "parameterId", "value"], "envelope.set": ["type", "nodeId", "parameterId", "points"] };
+        const operationKeys: Record<string, string[]> = { "node.add": ["type", "node"], "node.remove": ["type", "nodeId"], "node.lock.set": ["type", "nodeId", "locked"], "connection.add": ["type", "connection"], "connection.remove": ["type", "connectionId"], "output.set": ["type", "output"], "parameter.set": ["type", "nodeId", "parameterId", "value"], "envelope.set": ["type", "nodeId", "parameterId", "points"], "timeline.add": ["type", "event"], "timeline.remove": ["type", "eventId"] };
         if (operationKeys[operation.type] && !only(obj, operationKeys[operation.type]!)) return failure("INVALID_GRAPH", "Unexpected operation field.");
         if (obj.node && !only(obj.node, ["id", "moduleId", "moduleVersion", "layerId", "parameters", "envelopes", "locked"])) return failure("INVALID_GRAPH", "Unexpected node field.");
         if (obj.connection && (!only(obj.connection, ["id", "from", "to"]) || (record(obj.connection.from) && !only(obj.connection.from, ["nodeId", "portId"])) || (record(obj.connection.to) && !only(obj.connection.to, ["nodeId", "portId"])))) return failure("INVALID_GRAPH", "Unexpected connection field.");
@@ -112,6 +122,17 @@ export function createAnaeCore(
           case "output.set": if (obj.output !== null && !endpoint(obj.output)) return failure("INVALID_GRAPH", "Invalid output."); break;
           case "parameter.set": if (typeof obj.nodeId !== "string" || typeof obj.parameterId !== "string" || !Number.isFinite(obj.value)) return failure("INVALID_GRAPH", "Invalid parameter."); break;
           case "envelope.set": if (typeof obj.nodeId !== "string" || typeof obj.parameterId !== "string" || (obj.points !== null && (!Array.isArray(obj.points) || obj.points.length === 0 || obj.points.some((p: any) => !record(p) || !Number.isFinite(p.timeSeconds) || !Number.isFinite(p.value))))) return failure("INVALID_GRAPH", "Invalid envelope."); break;
+          case "timeline.add": {
+            const e = obj.event;
+            if (!record(e) || typeof e.id !== "string" || !Number.isFinite(e.timeSeconds) || e.timeSeconds < 0) return failure("INVALID_GRAPH", "Invalid timeline event.");
+            if (e.type === "trigger") {
+              if (!endpoint(e.target) || !only(e, ["id", "type", "timeSeconds", "target"])) return failure("INVALID_GRAPH", "Invalid timeline trigger.");
+            } else if (e.type === "parameter.set") {
+              if (typeof e.nodeId !== "string" || typeof e.parameterId !== "string" || !Number.isFinite(e.value) || !only(e, ["id", "type", "timeSeconds", "nodeId", "parameterId", "value"])) return failure("INVALID_GRAPH", "Invalid timeline parameter event.");
+            } else return failure("UNSUPPORTED_CAPABILITY", "Unsupported timeline event.");
+            break;
+          }
+          case "timeline.remove": if (typeof obj.eventId !== "string") return failure("INVALID_GRAPH", "Invalid timeline event ID."); break;
           default: return failure("UNSUPPORTED_CAPABILITY", "Unsupported graph operation.");
         }
         if (operation.type === "node.lock.set" && !allowNodeLock) {
@@ -133,6 +154,7 @@ export function createAnaeCore(
       const nodes = [...graph.nodes];
       let connections = [...graph.connections];
       let output = graph.output;
+      let timeline = [...graph.timeline];
       const layerLocked = (id: string | undefined) => { const node = nodes.find(n => n.id === id); return node !== undefined && graph.layers.some(l => l.id === node.layerId && l.locked); };
       const nodeLocked = (id: string | undefined) => nodes.some(node => node.id === id && node.locked === true);
       const blocked = (id: string | undefined) => layerLocked(id) || nodeLocked(id);
@@ -161,6 +183,7 @@ export function createAnaeCore(
           }
           nodes.splice(index, 1);
           connections = connections.filter(connection => connection.from.nodeId !== edit.nodeId && connection.to.nodeId !== edit.nodeId);
+          timeline = timeline.filter(event => timelineTargetNode(event) !== edit.nodeId);
           if (output?.nodeId === edit.nodeId) output = null;
         } else if (edit.type === "connection.add") {
           if (blocked(edit.connection.from.nodeId) || blocked(edit.connection.to.nodeId)) return failure("LOCKED_SCOPE", "A connection endpoint is locked.");
@@ -181,9 +204,19 @@ export function createAnaeCore(
           const definition = definitions.find(item => item.id === node.moduleId && item.version === node.moduleVersion);
           if (!definition?.parameters.some(parameter => parameter.id === edit.parameterId)) return failure("INVALID_GRAPH", `Unknown parameter ${edit.parameterId}.`);
           nodes[index] = editNode(node, edit);
+        } else if (edit.type === "timeline.add") {
+          const targetNodeId = timelineTargetNode(edit.event);
+          if (blocked(targetNodeId)) return failure("LOCKED_SCOPE", lockMessage(targetNodeId));
+          timeline.push(edit.event);
+        } else if (edit.type === "timeline.remove") {
+          const event = timeline.find(item => item.id === edit.eventId);
+          if (!event) return failure("NOT_FOUND", "Timeline event not found.");
+          const targetNodeId = timelineTargetNode(event);
+          if (blocked(targetNodeId)) return failure("LOCKED_SCOPE", lockMessage(targetNodeId));
+          timeline = timeline.filter(item => item.id !== edit.eventId);
         }
       }
-      const next = { ...graph, nodes, connections, output, revision: graph.revision + 1 };
+      const next = { ...graph, nodes, connections, output, timeline, revision: graph.revision + 1 };
       const validation = validateSoundGraph(next, definitions);
       if (!validation.ok) return validation;
 

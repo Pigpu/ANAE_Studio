@@ -2,7 +2,7 @@
 
 - **负责人** A。
 - **依赖** [M2-10 音频导出格式与音质](m2-10-audio-export-quality.md) 的格式导出已通过技术复验。
-- **状态** 常用自动与手动导出通过技术复验。两项时长问题进入 [M2-32b](m2-32b-natural-end-and-export-revision.md)。
+- **状态** 常用自动与手动导出通过技术复验。[M2-32b](m2-32b-natural-end-and-export-revision.md) 的原用例已通过，跨工程切换与全程静音待 [M2-32c](m2-32c-export-project-switch-and-silence.md) 返修。
 
 ## 执行交接
 
