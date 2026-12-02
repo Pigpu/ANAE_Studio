@@ -1,0 +1,139 @@
+import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
+import { createPluginRegistry } from "../../../packages/plugin-sdk/src/index.ts";
+import { analyzeExportDuration, analyzeGraphDuration, createWebAudioRenderer, type GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
+import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
+import type { NodeDefinition, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import { mixerDefaultInputs, mixerMaxInputs } from "./mixer-inputs.ts";
+import type { SampleAsset } from "./samples.ts";
+import { waveformPlugin } from "./oscillator-plugin.ts";
+
+const mixerInputs = Array.from({ length: mixerMaxInputs }, (_, index) => ({ id: `in${index + 1}`, kind: "audio" as const }));
+
+const baseDefinitions: NodeDefinition[] = [
+  { id: "anae.sine", version: "0.1.0", description: "Sine oscillator", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "frequency", description: "Frequency", unit: "Hz", minimum: 20, maximum: 8000, default: 440, automatable: true }] },
+  { id: "anae.white-noise", version: "0.1.0", description: "Seeded white noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.pink-noise", version: "0.1.0", description: "Seeded pink noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.lowpass", version: "0.1.0", description: "Low-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Cutoff frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "resonance", description: "Resonance", unit: "dB", minimum: -40, maximum: 40, default: 0, automatable: true },
+  ] },
+  { id: "anae.highpass", version: "0.1.0", description: "High-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Cutoff frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "resonance", description: "Resonance", unit: "dB", minimum: -40, maximum: 40, default: 0, automatable: true },
+  ] },
+  { id: "anae.bandpass", version: "0.1.0", description: "Band-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "q", description: "Q", unit: "ratio", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+  ] },
+  { id: "anae.notch", version: "0.1.0", description: "Notch filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "q", description: "Q", unit: "ratio", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+  ] },
+  { id: "anae.parametric-eq", version: "0.1.0", description: "Parametric EQ (peaking)", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+    { id: "q", description: "Q", unit: "ratio", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+    { id: "gain", description: "Band gain", unit: "dB", minimum: -24, maximum: 24, default: 0, automatable: true },
+  ] },
+  { id: "anae.distortion", version: "0.1.0", description: "Hard-clip distortion", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "drive", description: "Drive", unit: "ratio", minimum: 1, maximum: 10, default: 2, automatable: false },
+  ] },
+  { id: "anae.saturation", version: "0.1.0", description: "Soft saturation (tanh)", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "drive", description: "Drive", unit: "ratio", minimum: 1, maximum: 10, default: 2, automatable: false },
+  ] },
+  { id: "anae.delay", version: "0.1.0", description: "Delay with feedback and wet/dry mix", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "timeMs", description: "Delay time (ms)", unit: "unitless", minimum: 10, maximum: 1000, default: 200, automatable: false },
+    { id: "feedback", description: "Feedback", unit: "ratio", minimum: 0, maximum: 0.9, default: 0.3, automatable: false },
+    { id: "wet", description: "Wet mix", unit: "ratio", minimum: 0, maximum: 1, default: 0.3, automatable: false },
+  ] },
+  { id: "anae.reverb", version: "0.1.0", description: "Convolution reverb with generated impulse response", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "tailSeconds", description: "Reverb tail", unit: "s", minimum: 0.2, maximum: 3, default: 1, automatable: false },
+    { id: "wet", description: "Wet mix", unit: "ratio", minimum: 0, maximum: 1, default: 0.3, automatable: false },
+  ] },
+  { id: "anae.compressor", version: "0.1.0", description: "Downward compressor", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "threshold", description: "Threshold (dBFS)", unit: "dB", minimum: -60, maximum: 0, default: -24, automatable: false },
+    { id: "ratio", description: "Ratio", unit: "ratio", minimum: 1, maximum: 20, default: 4, automatable: false },
+  ] },
+  { id: "anae.limiter", version: "0.1.0", description: "Brickwall sample limiter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "ceiling", description: "Peak ceiling (dBFS)", unit: "dB", minimum: -24, maximum: 0, default: -1, automatable: false },
+  ] },
+  { id: "anae.gain", version: "0.1.0", description: "Gain", inputs: [{ id: "audioIn", kind: "audio" }, { id: "modulationIn", kind: "control" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "gain", description: "Gain", unit: "linear", minimum: 0, maximum: 1, default: 0.6, automatable: true }] },
+  { id: "anae.sample-player", version: "0.1.0", description: "Play an imported WAV or MP3 sample", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "sampleId", description: "Imported sample handle", unit: "unitless", minimum: 1, maximum: 2147483647, default: 1, automatable: false }] },
+  { id: "anae.pan", version: "0.1.0", description: "Equal-power stereo pan", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "pan", description: "Pan (-1 left, 0 centre, 1 right)", unit: "ratio", minimum: -1, maximum: 1, default: 0, automatable: false }] },
+  { id: "anae.gate", version: "0.1.0", description: "Audio gate driven by timeline trigger events", inputs: [{ id: "audioIn", kind: "audio" }, { id: "open", kind: "event" }, { id: "close", kind: "event" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.lfo", version: "0.1.0", description: "Low-frequency oscillator for control connections", inputs: [], outputs: [{ id: "controlOut", kind: "control" }], parameters: [
+    { id: "rate", description: "Rate (Hz)", unit: "Hz", minimum: 0.1, maximum: 20, default: 4, automatable: false },
+    { id: "depth", description: "Depth", unit: "ratio", minimum: 0, maximum: 1, default: 0.5, automatable: false },
+  ] },
+  { id: "anae.mixer", version: "0.1.0", description: "Mix up to eight audio inputs", inputs: mixerInputs, outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "inputs", description: "Active input count", unit: "unitless", minimum: 1, maximum: mixerMaxInputs, default: mixerDefaultInputs, automatable: false }] },
+];
+
+const registry = createPluginRegistry<BaseAudioContext, OscillatorNode>("webaudio", baseDefinitions);
+const registered = registry.register(waveformPlugin);
+if (!registered.ok) throw new Error(registered.error.message);
+const definitions = registry.definitions();
+const files = new Map<string, Blob>();
+let currentBindings = new Map<string, SampleAsset>();
+type EditorEngine = ReturnType<typeof createPreviewEngine>;
+
+/**
+ * Resolve samples by node identity. The numeric handle alone is not evidence of
+ * identity: an old project may carry handle 1 while this session has unrelated
+ * asset 1. Only a node present in the project's binding table resolves.
+ */
+function sampleResolver(bindings: ReadonlyMap<string, SampleAsset>) {
+  return (_handle: number, nodeId?: string) => {
+    if (nodeId === undefined) return undefined;
+    const asset = bindings.get(nodeId);
+    if (asset === undefined) return undefined;
+    return { sampleRate: asset.sampleRate, channels: asset.channels, durationSeconds: asset.durationSeconds };
+  };
+}
+
+const initial: SoundGraph = { schemaVersion: "0.2.0", graphId: "anae-editor", revision: 0, seed: 42, layers: [{ id: "main", name: "Main", locked: false }], nodes: [{ id: "osc", moduleId: "anae.sine", moduleVersion: "0.1.0", layerId: "main", parameters: { frequency: 440 } }], connections: [], timeline: [], output: { nodeId: "osc", portId: "audioOut" } };
+
+function buildEngine(graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset>): Result<EditorEngine> {
+  const core = createAnaeCore(graph, definitions, { allowNodeLock: true });
+  if (!core.ok) return core;
+  const renderer = createWebAudioRenderer(
+    blob => { const id = crypto.randomUUID(); files.set(id, blob); return id; },
+    registry.resolveRenderer,
+    sampleResolver(bindings),
+  );
+  return { ok: true, value: createPreviewEngine(core.value, renderer) };
+}
+
+const built = buildEngine(initial, currentBindings);
+if (!built.ok) throw new Error(built.error.message);
+export let engine = built.value;
+export function openEngine(graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset> = new Map()): Result<EditorEngine> {
+  const active = new Map(bindings);
+  const next = buildEngine(graph, active);
+  if (!next.ok) return next;
+  currentBindings = active;
+  engine = next.value;
+  return next;
+}
+export function bindSampleNode(nodeId: string, asset: SampleAsset): void {
+  currentBindings.set(nodeId, asset);
+}
+export function replaceSampleBindings(bindings: ReadonlyMap<string, SampleAsset>): void {
+  currentBindings.clear();
+  for (const [nodeId, asset] of bindings) currentBindings.set(nodeId, asset);
+}
+export function unbindSampleNodes(nodeIds: readonly string[]): void {
+  for (const nodeId of nodeIds) currentBindings.delete(nodeId);
+}
+export function sampleForNode(nodeId: string): SampleAsset | undefined {
+  return currentBindings.get(nodeId);
+}
+export function currentSampleBindings(): ReadonlyMap<string, SampleAsset> {
+  return currentBindings;
+}
+export function takeWav(id: string) { const blob = files.get(id); files.delete(id); return blob; }
+export function analyzeDuration(graph: SoundGraph): Result<GraphDuration> {
+  return analyzeGraphDuration(graph, registry.resolveRenderer, sampleResolver(currentBindings));
+}
+/** Audible end plus the room the closing fade needs, settled onto whole samples. */
+export function analyzeExport(graph: SoundGraph, sampleRateHz: number): Result<GraphDuration> {
+  return analyzeExportDuration(graph, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
+}

@@ -1,0 +1,1771 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ANAE public contract 0.2.0",
+  "$ref": "#/$defs/SoundGraph",
+  "$defs": {
+    "SchemaVersion": {
+      "const": "0.2.0"
+    },
+    "Id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "Version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "Text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Fraction": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "Seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "Endpoint": {
+      "type": "object",
+      "required": [
+        "nodeId",
+        "portId"
+      ],
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "portId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortDefinition": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "enum": [
+            "audio",
+            "control",
+            "event"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ParameterDefinition": {
+      "type": "object",
+      "required": [
+        "id",
+        "description",
+        "unit",
+        "minimum",
+        "maximum",
+        "default",
+        "automatable"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "unit": {
+          "enum": [
+            "Hz",
+            "s",
+            "dB",
+            "linear",
+            "ratio",
+            "semitone",
+            "unitless"
+          ]
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "default": {
+          "type": "number"
+        },
+        "automatable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NodeDefinition": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "description",
+        "inputs",
+        "outputs",
+        "parameters"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortDefinition"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortDefinition"
+          }
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ParameterDefinition"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "EnvelopePoint": {
+      "type": "object",
+      "required": [
+        "timeSeconds",
+        "value"
+      ],
+      "properties": {
+        "timeSeconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Envelope": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EnvelopePoint"
+      },
+      "minItems": 1
+    },
+    "NodeInstance": {
+      "type": "object",
+      "required": [
+        "id",
+        "moduleId",
+        "moduleVersion",
+        "parameters"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "moduleId": {
+          "$ref": "#/$defs/Id"
+        },
+        "moduleVersion": {
+          "$ref": "#/$defs/Version"
+        },
+        "layerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/Id"
+          },
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "envelopes": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/Id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/Envelope"
+          }
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Layer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "locked"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Connection": {
+      "type": "object",
+      "required": [
+        "id",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "from": {
+          "$ref": "#/$defs/Endpoint"
+        },
+        "to": {
+          "$ref": "#/$defs/Endpoint"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TimelineTrigger": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "timeSeconds",
+        "target"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "const": "trigger"
+        },
+        "timeSeconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "target": {
+          "$ref": "#/$defs/Endpoint"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TimelineParameter": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "timeSeconds",
+        "nodeId",
+        "parameterId",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "const": "parameter.set"
+        },
+        "timeSeconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "parameterId": {
+          "$ref": "#/$defs/Id"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TimelineEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TimelineTrigger"
+        },
+        {
+          "$ref": "#/$defs/TimelineParameter"
+        }
+      ]
+    },
+    "SoundGraph": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "graphId",
+        "revision",
+        "seed",
+        "layers",
+        "nodes",
+        "connections",
+        "timeline",
+        "output"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "graphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeInstance"
+          }
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Connection"
+          }
+        },
+        "timeline": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TimelineEvent"
+          }
+        },
+        "output": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Endpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PluginManifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "id",
+        "version",
+        "pluginApiVersion",
+        "category",
+        "description",
+        "backendIds",
+        "realtime",
+        "offline",
+        "modules"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/PluginSchemaVersion"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        },
+        "pluginApiVersion": {
+          "$ref": "#/$defs/PluginSchemaVersion"
+        },
+        "category": {
+          "enum": [
+            "generator",
+            "effect",
+            "modulator",
+            "analyzer",
+            "recipe",
+            "adapter"
+          ]
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "backendIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "uniqueItems": true
+        },
+        "realtime": {
+          "type": "boolean"
+        },
+        "offline": {
+          "type": "boolean"
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeDefinition"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "AddNode": {
+      "type": "object",
+      "required": [
+        "type",
+        "node"
+      ],
+      "properties": {
+        "type": {
+          "const": "node.add"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeInstance"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoveNode": {
+      "type": "object",
+      "required": [
+        "type",
+        "nodeId"
+      ],
+      "properties": {
+        "type": {
+          "const": "node.remove"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AddConnection": {
+      "type": "object",
+      "required": [
+        "type",
+        "connection"
+      ],
+      "properties": {
+        "type": {
+          "const": "connection.add"
+        },
+        "connection": {
+          "$ref": "#/$defs/Connection"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoveConnection": {
+      "type": "object",
+      "required": [
+        "type",
+        "connectionId"
+      ],
+      "properties": {
+        "type": {
+          "const": "connection.remove"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetParameter": {
+      "type": "object",
+      "required": [
+        "type",
+        "nodeId",
+        "parameterId",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "parameter.set"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "parameterId": {
+          "$ref": "#/$defs/Id"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetEnvelope": {
+      "type": "object",
+      "required": [
+        "type",
+        "nodeId",
+        "parameterId",
+        "points"
+      ],
+      "properties": {
+        "type": {
+          "const": "envelope.set"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "parameterId": {
+          "$ref": "#/$defs/Id"
+        },
+        "points": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AddLayer": {
+      "type": "object",
+      "required": [
+        "type",
+        "layer"
+      ],
+      "properties": {
+        "type": {
+          "const": "layer.add"
+        },
+        "layer": {
+          "$ref": "#/$defs/Layer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetLayerLock": {
+      "type": "object",
+      "required": [
+        "type",
+        "layerId",
+        "locked"
+      ],
+      "properties": {
+        "type": {
+          "const": "layer.lock.set"
+        },
+        "layerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetOutput": {
+      "type": "object",
+      "required": [
+        "type",
+        "output"
+      ],
+      "properties": {
+        "type": {
+          "const": "output.set"
+        },
+        "output": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Endpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AddTimelineEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "event"
+      ],
+      "properties": {
+        "type": {
+          "const": "timeline.add"
+        },
+        "event": {
+          "$ref": "#/$defs/TimelineEvent"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoveTimelineEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "eventId"
+      ],
+      "properties": {
+        "type": {
+          "const": "timeline.remove"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GraphOperation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AddNode"
+        },
+        {
+          "$ref": "#/$defs/RemoveNode"
+        },
+        {
+          "$ref": "#/$defs/SetNodeLock"
+        },
+        {
+          "$ref": "#/$defs/AddConnection"
+        },
+        {
+          "$ref": "#/$defs/RemoveConnection"
+        },
+        {
+          "$ref": "#/$defs/SetParameter"
+        },
+        {
+          "$ref": "#/$defs/SetEnvelope"
+        },
+        {
+          "$ref": "#/$defs/AddLayer"
+        },
+        {
+          "$ref": "#/$defs/SetLayerLock"
+        },
+        {
+          "$ref": "#/$defs/AddTimelineEvent"
+        },
+        {
+          "$ref": "#/$defs/RemoveTimelineEvent"
+        },
+        {
+          "$ref": "#/$defs/SetOutput"
+        }
+      ]
+    },
+    "EngineCommand": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "type",
+        "commandId",
+        "graphId",
+        "expectedRevision",
+        "operations"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "type": {
+          "const": "graph.apply"
+        },
+        "commandId": {
+          "$ref": "#/$defs/Id"
+        },
+        "graphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphOperation"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateGraphRequest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "graphId",
+        "seed"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "graphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_SCHEMA",
+            "INVALID_GRAPH",
+            "UNKNOWN_MODULE",
+            "NOT_FOUND",
+            "REVISION_CONFLICT",
+            "LOCKED_SCOPE",
+            "UNSUPPORTED_CAPABILITY",
+            "CANCELLED",
+            "INTERNAL"
+          ]
+        },
+        "message": {
+          "$ref": "#/$defs/Text"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^(/|$)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Artifact": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "wav",
+            "stem-wav",
+            "parameter-json",
+            "fixture"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderRequest": {
+      "type": "object",
+      "required": [
+        "graph",
+        "durationSeconds",
+        "sampleRateHz",
+        "channels"
+      ],
+      "properties": {
+        "graph": {
+          "$ref": "#/$defs/SoundGraph"
+        },
+        "durationSeconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sampleRateHz": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "channels": {
+          "enum": [
+            1,
+            2
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreviewRequest": {
+      "type": "object",
+      "required": [
+        "render",
+        "gain"
+      ],
+      "properties": {
+        "render": {
+          "$ref": "#/$defs/RenderRequest"
+        },
+        "gain": {
+          "$ref": "#/$defs/Fraction"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderResult": {
+      "type": "object",
+      "required": [
+        "graphId",
+        "revision",
+        "artifact"
+      ],
+      "properties": {
+        "graphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "artifact": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "kind",
+                "id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "wav"
+                },
+                "id": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "kind",
+                "id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "fixture"
+                },
+                "id": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DawCapabilities": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "adapterId",
+        "targetVersions",
+        "formats"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "adapterId": {
+          "$ref": "#/$defs/Id"
+        },
+        "targetVersions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          },
+          "uniqueItems": true
+        },
+        "formats": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "wav-stems",
+              "parameter-json"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "DawExportRequest": {
+      "type": "object",
+      "required": [
+        "graph",
+        "formats",
+        "artifacts"
+      ],
+      "properties": {
+        "graph": {
+          "$ref": "#/$defs/SoundGraph"
+        },
+        "targetVersion": {
+          "$ref": "#/$defs/Text"
+        },
+        "formats": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "wav-stems",
+              "parameter-json"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DawExportResult": {
+      "type": "object",
+      "required": [
+        "artifacts",
+        "warnings"
+      ],
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "minItems": 1
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentRunRequest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "graphId",
+        "expectedRevision",
+        "instruction"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "graphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "instruction": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FixtureEvaluation": {
+      "type": "object",
+      "required": [
+        "source",
+        "label"
+      ],
+      "properties": {
+        "source": {
+          "const": "fixture"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MeasuredEvaluation": {
+      "type": "object",
+      "required": [
+        "source",
+        "evaluatorId",
+        "metric",
+        "score"
+      ],
+      "properties": {
+        "source": {
+          "const": "measured"
+        },
+        "evaluatorId": {
+          "$ref": "#/$defs/Id"
+        },
+        "metric": {
+          "$ref": "#/$defs/Text"
+        },
+        "score": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Evaluation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FixtureEvaluation"
+        },
+        {
+          "$ref": "#/$defs/MeasuredEvaluation"
+        }
+      ]
+    },
+    "GraphCommitted": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "graph.committed"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "graphId",
+            "revision",
+            "commandId",
+            "operations"
+          ],
+          "properties": {
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "commandId": {
+              "$ref": "#/$defs/Id"
+            },
+            "operations": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GraphOperation"
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "EngineCommandFailed": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "engine.command.failed"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "commandId",
+            "error"
+          ],
+          "properties": {
+            "commandId": {
+              "$ref": "#/$defs/Id"
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderProgress": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "render.progress"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "graphId",
+            "revision",
+            "fraction"
+          ],
+          "properties": {
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "fraction": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RenderCompleted": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "render.completed"
+        },
+        "payload": {
+          "$ref": "#/$defs/RenderResult"
+        }
+      },
+      "additionalProperties": false
+    },
+    "EngineEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GraphCommitted"
+        },
+        {
+          "$ref": "#/$defs/EngineCommandFailed"
+        },
+        {
+          "$ref": "#/$defs/RenderProgress"
+        },
+        {
+          "$ref": "#/$defs/RenderCompleted"
+        }
+      ]
+    },
+    "AgentStarted": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.started"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "mode",
+            "graphId",
+            "revision"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "mock",
+                "real"
+              ]
+            },
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentPlan": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.plan"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "summary"
+          ],
+          "properties": {
+            "summary": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentToolStarted": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.tool.started"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "callId",
+            "tool",
+            "summary"
+          ],
+          "properties": {
+            "callId": {
+              "$ref": "#/$defs/Id"
+            },
+            "tool": {
+              "$ref": "#/$defs/Id"
+            },
+            "summary": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentToolFinished": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.tool.finished"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "callId",
+            "outcome"
+          ],
+          "properties": {
+            "callId": {
+              "$ref": "#/$defs/Id"
+            },
+            "outcome": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "summary"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "succeeded"
+                    },
+                    "summary": {
+                      "$ref": "#/$defs/Text"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "error"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "failed"
+                    },
+                    "error": {
+                      "$ref": "#/$defs/Error"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentEvaluation": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.evaluation"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "graphId",
+            "revision",
+            "evaluation"
+          ],
+          "properties": {
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "evaluation": {
+              "$ref": "#/$defs/Evaluation"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentOptimizationIteration": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.optimization.iteration"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "graphId",
+            "revision",
+            "iteration",
+            "evaluation"
+          ],
+          "properties": {
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "iteration": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "evaluation": {
+              "$ref": "#/$defs/Evaluation"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentSucceeded": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.succeeded"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "graphId",
+            "revision"
+          ],
+          "properties": {
+            "graphId": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentFailed": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.failed"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "error"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentCancelled": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "sequence",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "const": "agent.cancelled"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentExecutionEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AgentStarted"
+        },
+        {
+          "$ref": "#/$defs/AgentPlan"
+        },
+        {
+          "$ref": "#/$defs/AgentToolStarted"
+        },
+        {
+          "$ref": "#/$defs/AgentToolFinished"
+        },
+        {
+          "$ref": "#/$defs/AgentEvaluation"
+        },
+        {
+          "$ref": "#/$defs/AgentOptimizationIteration"
+        },
+        {
+          "$ref": "#/$defs/AgentSucceeded"
+        },
+        {
+          "$ref": "#/$defs/AgentFailed"
+        },
+        {
+          "$ref": "#/$defs/AgentCancelled"
+        }
+      ]
+    },
+    "ExecutionEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/EngineEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentExecutionEvent"
+        }
+      ]
+    },
+    "PluginSchemaVersion": {
+      "const": "0.1.0"
+    },
+    "SetNodeLock": {
+      "type": "object",
+      "required": [
+        "type",
+        "nodeId",
+        "locked"
+      ],
+      "properties": {
+        "type": {
+          "const": "node.lock.set"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
+

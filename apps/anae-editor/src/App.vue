@@ -1,0 +1,1229 @@
+<script setup lang="ts">
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import type { Endpoint, Envelope, GraphOperation, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
+import { analyzeDuration, analyzeExport, bindSampleNode, currentSampleBindings, engine, openEngine, replaceSampleBindings, sampleForNode, takeWav, unbindSampleNodes } from "./engine.ts";
+import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
+import {
+  decodeBase64, encodeBase64, layoutForGraph, MAX_PROJECT_ASSET_BYTES, parseProject, serializeProject,
+  type NodeNames, type ProjectAsset,
+} from "./project-file.ts";
+import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
+import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planExportDuration } from "./export-duration.ts";
+import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
+import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
+import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
+import { diffGraphs, type HistoryEntry, type LayoutSnapshot } from "./history.ts";
+import {
+  lockedSampleBindingChange, resolveSampleBindings, sameSampleBindings, snapshotSampleBindings, type SampleBindingSnapshot,
+} from "./sample-history.ts";
+import { copyNodes, planPaste, type ClipboardSnapshot } from "./clipboard.ts";
+import { nodesInRect, rectFromPoints, type NodeBox } from "./selection.ts";
+import { shortcutAction } from "./shortcuts.ts";
+import {
+  createGainEnvelope, envelopeLabel, envelopePolyline, envelopeSecondsAtRatio, envelopeSilenceSeconds,
+  envelopeX, envelopeY, moveEnvelopeEnd,
+} from "./envelope-edit.ts";
+
+type WireDrag = { from: Endpoint; point: Point };
+type NodeDrag = { id: string; offset: Point; beforePositions: LayoutSnapshot };
+const graph = ref<SoundGraph>();
+const graphId = ref('anae-editor');
+const modules = ref<readonly NodeDefinition[]>([]);
+const positions = ref<Record<string, Point>>({ osc: { x: 45, y: 110 }, '$output': { x: 1010, y: 110 } });
+const nodeNames = ref<NodeNames>({});
+const selectedIds = ref<string[]>([]);
+const marquee = ref<{ anchor: Point; current: Point; startClient: Point; moved: boolean }>();
+const contextMenu = ref<{ nodeId: string; x: number; y: number }>();
+const detailsOpen = ref(false);
+const detailsNodeId = ref<string>();
+const renaming = ref<{ nodeId: string; name: string }>();
+const clearConfirmOpen = ref(false);
+const clipboard = ref<ClipboardSnapshot>();
+let suppressContextMenu = false;
+const pendingModule = ref<string>();
+const message = ref("从模块列表拖到画布，或点击模块后点击画布放置。");
+const canvas = ref<HTMLElement>();
+const viewport = ref<HTMLElement>();
+const fileInput = ref<HTMLInputElement>();
+const sampleInput = ref<HTMLInputElement>();
+const rebindInput = ref<HTMLInputElement>();
+const pendingRebindId = ref<string>();
+const sampleBindings = ref<Record<string, SampleBinding>>({});
+const exportOpen = ref(false);
+const audioExportOpen = ref(false);
+const audioFormat = ref<AudioFormat>('wav');
+const audioSampleRate = ref<WavSampleRate>(48000);
+const audioChannels = ref<1 | 2>(1);
+/** What the file will actually contain: MP3 is always mono. */
+const effectiveChannels = computed<1 | 2>(() => audioFormat.value === 'mp3' ? 1 : audioChannels.value);
+function changeChannels(event: Event) {
+  if (audioFormat.value === 'mp3') return;
+  audioChannels.value = Number((event.target as HTMLSelectElement).value) === 2 ? 2 : 1;
+}
+const lockedSampleRate = ref<WavSampleRate>(48000);
+const audioBitrate = ref<Mp3Bitrate>(128);
+const exporting = ref(false);
+const exportStatus = ref('');
+const durationMode = ref<'auto' | 'manual' | 'silent' | 'error'>('manual');
+const autoDuration = ref<number>();
+const exportDuration = ref(defaultManualDuration);
+const durationError = ref('');
+const exportSnapshot = ref<SoundGraph>();
+const exportRevision = ref<number>();
+const projectSession = ref(0);
+const pan = ref<Point>({ x: 0, y: 0 });
+const zoom = ref(1);
+const gridSize = 20;
+const viewState = computed<ViewState>(() => ({ pan: pan.value, zoom: zoom.value }));
+const canvasTransform = computed(() => `translate(${pan.value.x}px, ${pan.value.y}px) scale(${zoom.value})`);
+const canvasBackground = computed(() => ({
+  backgroundSize: `${gridSize * zoom.value}px ${gridSize * zoom.value}px`,
+  backgroundPosition: `${pan.value.x}px ${pan.value.y}px`,
+}));
+const zoomLabel = computed(() => `${Math.round(zoom.value * 100)}%`);
+const panning = ref<{ pointerId: number; start: Point; origin: Point; moved: boolean }>();
+const drafts = ref<Record<string, number>>({});
+const draftVersions = new Map<string, number>();
+const envelopeWidth = 200;
+const envelopeHeight = 44;
+const envelopeDrag = ref<{ nodeId: string; pointerId: number; seconds: number; left: number; width: number }>();
+function gainEnvelope(node: NodeInstance) {
+  return node.moduleId === 'anae.gain' ? node.envelopes?.gain : undefined;
+}
+function envelopeLocked(node: NodeInstance) { return node.locked === true || layerLocked(node); }
+function envelopeDraftSeconds(node: NodeInstance): number | null {
+  const draft = envelopeDrag.value;
+  if (draft?.nodeId === node.id) return draft.seconds;
+  return envelopeSilenceSeconds(gainEnvelope(node), node.parameters.gain);
+}
+function envelopePoints(node: NodeInstance) {
+  const points = gainEnvelope(node);
+  if (points === undefined) return undefined;
+  const draft = envelopeDrag.value;
+  return draft?.nodeId === node.id ? moveEnvelopeEnd(points, draft.seconds) : points;
+}
+function envelopeCurve(node: NodeInstance) {
+  return envelopePolyline(envelopePoints(node), envelopeWidth, envelopeHeight);
+}
+function envelopeHandle(node: NodeInstance) {
+  const seconds = envelopeDraftSeconds(node);
+  return seconds === null ? undefined : { x: envelopeX(seconds, envelopeWidth), y: envelopeHeight };
+}
+function envelopeSummary(node: NodeInstance) {
+  return envelopeLabel(envelopeDraftSeconds(node));
+}
+function controlPortLabel(portId: string) {
+  return portId === 'modulationIn' ? '调制' : portId;
+}
+const timelineEvents = computed(() => graph.value?.timeline ?? []);
+const eventTargets = computed(() => (graph.value?.nodes ?? []).flatMap(node => {
+  const definition = defFor(node.moduleId, node.moduleVersion);
+  return (definition?.inputs ?? []).filter(port => port.kind === 'event')
+    .map(port => ({ nodeId: node.id, portId: port.id, label: `${label(node.id)} · ${eventAction(port.id)}` }));
+}));
+const timelineDraft = ref({ target: '', seconds: 0.2 });
+function eventAction(portId: string) {
+  if (portId === 'open') return '开门';
+  if (portId === 'close') return '关门';
+  return portId;
+}
+function eventLabel(event: TimelineEvent) {
+  if (event.type !== 'trigger') return `${event.timeSeconds.toFixed(2)} 秒 · 参数事件`;
+  const target = eventTargets.value.find(item => item.nodeId === event.target.nodeId && item.portId === event.target.portId);
+  return `${event.timeSeconds.toFixed(2)} 秒 · ${target ? target.label : `${label(event.target.nodeId)} · ${event.target.portId}`}`;
+}
+async function addTimelineEvent() {
+  const [nodeId, portId] = timelineDraft.value.target.split('|');
+  if (!nodeId || !portId) { message.value = '请先选择事件目标。'; return; }
+  const seconds = Math.round(Number(timelineDraft.value.seconds) * 1000) / 1000;
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 100) { message.value = '事件时间须在 0–100 秒之间。'; return; }
+  const event: TimelineEvent = { id: crypto.randomUUID(), type: 'trigger', timeSeconds: seconds, target: { nodeId, portId } };
+  const ok = await commit([{ type: 'timeline.add', event }], `添加${eventAction(portId)}事件`);
+  if (ok) message.value = `已在 ${seconds.toFixed(2)} 秒添加${eventAction(portId)}事件。`;
+}
+function removeTimelineEvent(event: TimelineEvent) {
+  return commit([{ type: 'timeline.remove', eventId: event.id }], '删除时间线事件');
+}
+function setDraft(key: string, value: number) {
+  drafts.value[key] = value;
+  const version = (draftVersions.get(key) ?? 0) + 1;
+  draftVersions.set(key, version);
+  return version;
+}
+function sliderInput(event: Event, nodeId: string, paramId: string) {
+  const value = Number((event.target as HTMLInputElement).value);
+  if (Number.isFinite(value)) setDraft(`${nodeId}:${paramId}`, value);
+}
+function displayed(nodeId: string, paramId: string, saved: number | undefined) {
+  return drafts.value[`${nodeId}:${paramId}`] ?? saved;
+}
+function beginPan(event: PointerEvent) {
+  if (event.button !== 2) return;
+  event.preventDefault();
+  suppressContextMenu = false;
+  closeContextMenu();
+  cancel();
+  panning.value = { pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: { ...pan.value }, moved: false };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+function stopPan() {
+  if (panning.value?.moved) suppressContextMenu = true;
+  panning.value = undefined;
+}
+
+const wireDrag = ref<WireDrag>();
+const nodeDrag = ref<NodeDrag>();
+const playing = ref(false);
+const errors = ref<Record<string, string>>({});
+let session: PreviewSession | undefined;
+let controller: AbortController | undefined;
+let playGeneration = 0;
+let queue: Promise<unknown> = Promise.resolve();
+const undoStack = ref<HistoryEntry[]>([]);
+const redoStack = ref<HistoryEntry[]>([]);
+const snapshotPositions = (): LayoutSnapshot => Object.fromEntries(Object.entries(positions.value).map(([id, point]) => [id, { ...point }]));
+const restorePositions = (snapshot: LayoutSnapshot) => { positions.value = Object.fromEntries(Object.entries(snapshot).map(([id, point]) => [id, { ...point }])); };
+const samePositions = (left: LayoutSnapshot, right: LayoutSnapshot) => JSON.stringify(left) === JSON.stringify(right);
+const request = (durationSeconds = 0.5) => ({ graph: graph.value!, durationSeconds, sampleRateHz: 48000, channels: 1 as const });
+const defFor = (id: string, version: string) => modules.value.find(m => m.id === id && m.version === version);
+const inputCount = (node: NodeInstance) => node.moduleId === 'anae.mixer' ? mixerInputCount(node.parameters) : 0;
+const mixerCardHeight = (node: NodeInstance) => Math.max(155, 70 + inputCount(node) * 22 + 34);
+const layerLocked = (node: NodeInstance) => graph.value?.layers.some(layer => layer.id === node.layerId && layer.locked) ?? false;
+function toggleNodeLock(node: NodeInstance) {
+  return queueEdit(async current => {
+    const name = label(node.id);
+    const locked = current.nodes.find(candidate => candidate.id === node.id)?.locked === true;
+    if (!await apply(current, [{ type: 'node.lock.set', nodeId: node.id, locked: !locked }])) return false;
+    redoStack.value = [];
+    message.value = `${name} 已${locked ? '解锁' : '锁定'}。`;
+    return true;
+  });
+}
+function nodeInputs(node: NodeInstance) {
+  const def = defFor(node.moduleId, node.moduleVersion);
+  if (!def) return [];
+  return node.moduleId === 'anae.mixer' ? def.inputs.slice(0, inputCount(node)) : def.inputs;
+}
+function nodeParameters(node: NodeInstance) {
+  const def = defFor(node.moduleId, node.moduleVersion);
+  return def ? def.parameters.filter(parameter => (
+    (node.moduleId !== 'anae.mixer' || parameter.id !== 'inputs')
+    && (node.moduleId !== 'anae.sample-player' || parameter.id !== 'sampleId')
+  )) : [];
+}
+function parameterLabel(node: NodeInstance, parameterId: string) {
+  if (parameterId === 'frequency') {
+    if (node.moduleId === 'anae.bandpass' || node.moduleId === 'anae.notch' || node.moduleId === 'anae.parametric-eq') return '中心频率';
+    if (node.moduleId === 'anae.lowpass' || node.moduleId === 'anae.highpass') return '截止频率';
+    return '频率';
+  }
+  if (parameterId === 'resonance') return '共振量';
+  if (parameterId === 'q') return 'Q';
+  if (parameterId === 'drive') return 'Drive';
+  if (parameterId === 'timeMs') return '延迟时间';
+  if (parameterId === 'tailSeconds') return '尾音长度';
+  if (parameterId === 'threshold') return '阈值';
+  if (parameterId === 'ratio') return '比例';
+  if (parameterId === 'ceiling') return '峰值上限';
+  if (parameterId === 'feedback') return '反馈';
+  if (parameterId === 'wet') return '干湿比例';
+  if (parameterId === 'gain') return '增益';
+  return parameterId;
+}
+function parameterUnit(node: NodeInstance, parameter: NodeDefinition['parameters'][number]) {
+  if (node.moduleId === 'anae.delay' && parameter.id === 'timeMs') return 'ms';
+  if (node.moduleId === 'anae.limiter' && parameter.id === 'ceiling') return 'dBFS';
+  return parameter.unit;
+}
+function parameterStep(node: NodeInstance, parameter: NodeDefinition['parameters'][number]) {
+  if (parameter.id === 'frequency' || (node.moduleId === 'anae.delay' && parameter.id === 'timeMs')) return 1;
+  return 0.01;
+}
+const moduleGroups = computed(() => groupModules(modules.value));
+function defaultLabel(id: string) {
+  if (id === '$output') return '输出';
+  const node = graph.value?.nodes.find(n => n.id === id); if (!node) return id;
+  const siblings = graph.value!.nodes.filter(n => n.moduleId === node.moduleId);
+  const base = moduleName(node.moduleId);
+  return `${base} ${siblings.findIndex(n => n.id === id) + 1}`;
+}
+function label(id: string) {
+  if (id === '$output') return '输出';
+  return nodeNames.value[id] ?? defaultLabel(id);
+}
+function nodeCardHeight(node: NodeInstance) {
+  if (node.moduleId === 'anae.mixer') return mixerCardHeight(node);
+  // The gain card carries the envelope strip under its parameters.
+  return node.moduleId === 'anae.gain' ? 232 : 155;
+}
+const selectedSet = computed(() => new Set(selectedIds.value));
+const nodeBoxes = computed<NodeBox[]>(() => (graph.value?.nodes ?? []).map(node => ({
+  id: node.id, x: positions.value[node.id]?.x ?? 20, y: positions.value[node.id]?.y ?? 20, width: 220, height: nodeCardHeight(node),
+})));
+const marqueeRect = computed(() => marquee.value?.moved ? rectFromPoints(marquee.value.anchor, marquee.value.current) : undefined);
+const detailsNode = computed(() => graph.value?.nodes.find(node => node.id === detailsNodeId.value));
+const detailsLocked = computed(() => detailsNode.value ? detailsNode.value.locked === true || layerLocked(detailsNode.value) : false);
+const menuNode = computed(() => graph.value?.nodes.find(node => node.id === contextMenu.value?.nodeId));
+function setSelection(ids: readonly string[]) {
+  const existing = new Set(graph.value?.nodes.map(node => node.id));
+  selectedIds.value = [...new Set(ids.filter(id => existing.has(id)))];
+}
+function blurActiveInput() {
+  const active = document.activeElement as HTMLElement | null;
+  if (active && active !== document.body && active.closest('input, textarea, select')) active.blur();
+}
+function clearSelection() { selectedIds.value = []; }
+function pruneSelection() {
+  setSelection(selectedIds.value);
+  if (detailsNodeId.value !== undefined && detailsOpen.value && !graph.value?.nodes.some(node => node.id === detailsNodeId.value)) detailsOpen.value = false;
+}
+function selectNode(event: PointerEvent, id: string) {
+  if (event.button !== 0) return;
+  const target = event.target as Element | null;
+  if (target?.closest('button, input, select, textarea, .port')) return;
+  blurActiveInput();
+  setSelection([id]);
+}
+const coords = (id: string, side: 'in' | 'out', portId?: string): Point => {
+  const p = positions.value[id] ?? { x: 20, y: 20 };
+  if (side === 'out') return { x: p.x + 220, y: p.y + 80 };
+  const node = graph.value?.nodes.find(n => n.id === id);
+  const def = node ? defFor(node.moduleId, node.moduleVersion) : undefined;
+  const index = node?.moduleId === 'anae.mixer' ? Math.max(0, def?.inputs.findIndex(port => port.id === portId) ?? 0) : 0;
+  return { x: p.x, y: p.y + 80 + index * 22 };
+};
+const path = (a: Point, b: Point) => { const dx = Math.max(50, Math.abs(b.x - a.x) * 0.45); return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`; };
+const connections = computed(() => graph.value?.connections ?? []);
+const connectionSummary = computed(() => [...connections.value.map(c => ({ id: c.id, text: `${label(c.from.nodeId)} → ${label(c.to.nodeId)}` })), ...(graph.value?.output ? [{ id: '$output', text: `${label(graph.value.output.nodeId)} → 输出` }] : [])]);
+async function refresh() { const result = await engine.readGraph(graphId.value); if (result.ok) graph.value = result.value; }
+function queueEdit(edit: (current: SoundGraph) => Promise<boolean>): Promise<boolean> {
+  const epoch = projectSession.value;
+  const task = queue.then(async () => {
+    if (epoch !== projectSession.value) { message.value = '工程已切换，操作已取消。'; return false; }
+    return graph.value ? edit(graph.value) : false;
+  }).catch(() => { message.value = '保存失败，请重试。'; return false; });
+  queue = task;
+  return task;
+}
+async function apply(current: SoundGraph, operations: [GraphOperation, ...GraphOperation[]]): Promise<boolean> {
+  const payload = JSON.parse(JSON.stringify(operations)) as [GraphOperation, ...GraphOperation[]];
+  const result = await engine.apply({ schemaVersion: '0.2.0', type: 'graph.apply', commandId: crypto.randomUUID(), graphId: current.graphId, expectedRevision: current.revision, operations: payload });
+  if (!result.ok) {
+    message.value = `无法保存：${result.error.code} · ${result.error.message}`;
+    return false;
+  }
+  await refresh();
+  message.value = '修改已保存。';
+  return true;
+}
+function commit(operations: [GraphOperation, ...GraphOperation[]], label: string, afterApply?: () => void): Promise<boolean> {
+  return queueEdit(async current => {
+    const positionsBefore = snapshotPositions();
+    const namesBefore = snapshotNames();
+    const bindingsBefore = snapshotBindings();
+    if (!await apply(current, operations)) return false;
+    afterApply?.();
+    const diff = diffGraphs(current, graph.value ?? current, modules.value);
+    const positionsAfter = snapshotPositions();
+    const namesAfter = snapshotNames();
+    const bindingsAfter = snapshotBindings();
+    if (diff.undo.length === 0 && diff.redo.length === 0 && samePositions(positionsBefore, positionsAfter)
+      && JSON.stringify(namesBefore) === JSON.stringify(namesAfter)
+      && sameSampleBindings(bindingsBefore, bindingsAfter)) return true;
+    undoStack.value.push({
+      ...diff, positionsBefore, positionsAfter, namesBefore, namesAfter, bindingsBefore, bindingsAfter, label,
+    });
+    redoStack.value = [];
+    return true;
+  });
+}
+function snapshotNames(): NodeNames { return { ...nodeNames.value }; }
+function restoreNames(names: NodeNames) { nodeNames.value = { ...names }; }
+function snapshotBindings(): SampleBindingSnapshot { return snapshotSampleBindings(sampleBindings.value); }
+function restoreBindings(snapshot: SampleBindingSnapshot) {
+  sampleBindings.value = snapshotSampleBindings(snapshot);
+  replaceSampleBindings(resolveSampleBindings(snapshot, findSampleByAssetId));
+}
+function recordLayout(before: LayoutSnapshot, label: string) {
+  const after = snapshotPositions();
+  if (samePositions(before, after)) return;
+  const names = snapshotNames();
+  const bindings = snapshotBindings();
+  undoStack.value.push({
+    undo: [], redo: [], positionsBefore: before, positionsAfter: after, namesBefore: names, namesAfter: names,
+    bindingsBefore: bindings, bindingsAfter: bindings, label,
+  });
+  redoStack.value = [];
+}
+function restoreHistory(direction: 'undo' | 'redo') {
+  return queueEdit(async current => {
+    const undoing = direction === 'undo';
+    const source = undoing ? undoStack.value : redoStack.value;
+    const destination = undoing ? redoStack.value : undoStack.value;
+    const action = undoing ? '撤销' : '重做';
+    const entry = source.at(-1);
+    if (!entry) { message.value = `没有可${action}的修改。`; return false; }
+
+    const bindings = undoing ? entry.bindingsBefore : entry.bindingsAfter;
+    const lockedNodeId = lockedSampleBindingChange(current, sampleBindings.value, bindings);
+    if (lockedNodeId !== undefined) {
+      message.value = `无法${action}：LOCKED_SCOPE · ${label(lockedNodeId)}已锁定，素材保持原样。`;
+      return false;
+    }
+
+    const [operation, ...remaining] = entry[direction];
+    if (operation && !await apply(current, [operation, ...remaining])) return false;
+    restorePositions(undoing ? entry.positionsBefore : entry.positionsAfter);
+    restoreNames(undoing ? entry.namesBefore : entry.namesAfter);
+    restoreBindings(bindings);
+    pruneSelection();
+    source.pop();
+    destination.push(entry);
+    message.value = `已${action}：${entry.label}。`;
+    return true;
+  });
+}
+function visibleWorldCenter(): Point {
+  const element = viewport.value;
+  if (!element) return { x: 480, y: 260 };
+  const rect = element.getBoundingClientRect();
+  return screenToWorld({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }, viewportOrigin(), viewState.value);
+}
+function copySelection() {
+  if (!graph.value) return;
+  const snapshot = copyNodes(graph.value, selectedIds.value, positions.value, nodeNames.value);
+  if (!snapshot) { message.value = '没有可复制的节点。'; return; }
+  clipboard.value = snapshot;
+  message.value = `已复制 ${snapshot.nodes.length} 个节点。`;
+}
+async function pasteSelection() {
+  const snapshot = clipboard.value;
+  if (!snapshot || !graph.value) return;
+  const lockedLayers = new Set(graph.value.layers.filter(layer => layer.locked).map(layer => layer.id));
+  if (snapshot.nodes.some(node => node.layerId !== undefined && lockedLayers.has(node.layerId))) {
+    message.value = '粘贴已取消：选区包含锁定声层中的节点。';
+    return;
+  }
+  const plan = planPaste(
+    snapshot,
+    visibleWorldCenter(),
+    node => `${moduleIdPrefix(node.moduleId)}-${crypto.randomUUID()}`,
+    () => crypto.randomUUID(),
+    nodeCardHeight,
+  );
+  if (!plan) return;
+  const ok = await commit(plan.operations, `粘贴${plan.nodeIds.length}个节点`, () => {
+    for (const [id, point] of Object.entries(plan.positions)) positions.value[id] = point;
+    if (Object.keys(plan.names).length > 0) nodeNames.value = { ...nodeNames.value, ...plan.names };
+    for (const [sourceId, copyId] of Object.entries(plan.nodeIdMap)) {
+      const asset = sampleForNode(sourceId);
+      if (asset !== undefined) rememberSampleBinding(copyId, asset);
+    }
+    setSelection(plan.nodeIds);
+  });
+  if (ok) message.value = `已粘贴 ${plan.nodeIds.length} 个节点，按 Ctrl+Z 可撤销。`;
+}
+function deletionBlockers(ids: readonly string[]): string[] {
+  if (!graph.value) return [];
+  const selected = new Set(ids);
+  const blockers = new Set<string>();
+  const locked = (node: NodeInstance) => node.locked === true || layerLocked(node);
+  for (const node of graph.value.nodes) {
+    if (!selected.has(node.id)) continue;
+    if (locked(node)) blockers.add(label(node.id));
+    for (const connection of graph.value.connections) {
+      if (connection.from.nodeId !== node.id && connection.to.nodeId !== node.id) continue;
+      const otherId = connection.from.nodeId === node.id ? connection.to.nodeId : connection.from.nodeId;
+      const other = graph.value.nodes.find(item => item.id === otherId);
+      if (other !== undefined && locked(other)) blockers.add(label(otherId));
+    }
+  }
+  return [...blockers];
+}
+function removeLocalNodes(ids: readonly string[]) {
+  forgetSampleBindings(ids);
+  for (const id of ids) {
+    delete positions.value[id];
+    delete nodeNames.value[id];
+    const prefix = `${id}:`;
+    for (const key of Object.keys(drafts.value)) if (key.startsWith(prefix)) { delete drafts.value[key]; draftVersions.delete(key); }
+    for (const key of Object.keys(errors.value)) if (key.startsWith(prefix)) delete errors.value[key];
+  }
+  setSelection(selectedIds.value.filter(id => !ids.includes(id)));
+  if (detailsNodeId.value !== undefined && ids.includes(detailsNodeId.value)) detailsOpen.value = false;
+}
+async function deleteSelection() {
+  const ids = [...selectedIds.value];
+  if (ids.length === 0) return;
+  const blockers = deletionBlockers(ids);
+  if (blockers.length > 0) {
+    message.value = `整批删除已取消：${blockers.join('、')} 处于锁定状态。请先解锁相关节点或声层。`;
+    return;
+  }
+  const names = ids.map(label).join('、');
+  const operations = ids.map(id => ({ type: 'node.remove' as const, nodeId: id })) as unknown as [GraphOperation, ...GraphOperation[]];
+  const ok = await commit(operations, `删除${ids.length}个节点`, () => removeLocalNodes(ids));
+  if (ok) message.value = `已删除 ${names}。`;
+}
+async function clearCanvas() {
+  if (!graph.value || graph.value.nodes.length === 0) return;
+  const ids = graph.value.nodes.map(node => node.id);
+  const blockers = deletionBlockers(ids);
+  if (blockers.length > 0) {
+    message.value = `清空已取消：${blockers.join('、')} 处于锁定状态。请先解锁。`;
+    return;
+  }
+  const operations = ids.map(id => ({ type: 'node.remove' as const, nodeId: id })) as unknown as [GraphOperation, ...GraphOperation[]];
+  const ok = await commit(operations, '清空画布', () => {
+    forgetSampleBindings(ids);
+    positions.value = { $output: positions.value['$output'] ?? { x: 1010, y: 110 } };
+    nodeNames.value = {};
+    drafts.value = {};
+    draftVersions.clear();
+    errors.value = {};
+    clearSelection();
+    detailsOpen.value = false;
+  });
+  if (ok) message.value = '画布已清空，按 Ctrl+Z 可恢复整张图。';
+}
+function confirmClear() { clearConfirmOpen.value = false; void clearCanvas(); }
+function onViewportPointerDown(event: PointerEvent) {
+  beginPan(event);
+  beginSelection(event);
+}
+function beginSelection(event: PointerEvent) {
+  if (event.button !== 0 || pendingModule.value) return;
+  if (!isBlankCanvasTarget(event.target)) return;
+  blurActiveInput();
+  const point = canvasPoint(event);
+  marquee.value = { anchor: point, current: point, startClient: { x: event.clientX, y: event.clientY }, moved: false };
+}
+function updateMarquee(event: PointerEvent) {
+  const current = marquee.value;
+  if (!current) return;
+  current.current = canvasPoint(event);
+  if (!current.moved && Math.hypot(event.clientX - current.startClient.x, event.clientY - current.startClient.y) > 4) current.moved = true;
+}
+function finishSelection() {
+  const current = marquee.value;
+  if (!current) return;
+  marquee.value = undefined;
+  if (!current.moved) { clearSelection(); return; }
+  setSelection(nodesInRect(rectFromPoints(current.anchor, current.current), nodeBoxes.value));
+}
+function openNodeMenu(event: MouseEvent, id: string) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (suppressContextMenu) { suppressContextMenu = false; return; }
+  if (!selectedIds.value.includes(id)) setSelection([id]);
+  contextMenu.value = {
+    nodeId: id,
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - 230)),
+  };
+}
+function closeContextMenu() { contextMenu.value = undefined; }
+function openDetailsFromMenu() {
+  const id = contextMenu.value?.nodeId;
+  closeContextMenu();
+  if (id === undefined) return;
+  detailsNodeId.value = id;
+  detailsOpen.value = true;
+}
+function startRenameFromMenu() {
+  const id = contextMenu.value?.nodeId;
+  closeContextMenu();
+  if (id === undefined) return;
+  renaming.value = { nodeId: id, name: nodeNames.value[id] ?? '' };
+}
+function copyFromMenu() {
+  const id = contextMenu.value?.nodeId;
+  if (id === undefined) return;
+  if (!selectedIds.value.includes(id)) setSelection([id]);
+  closeContextMenu();
+  copySelection();
+}
+function deleteFromMenu() {
+  if (contextMenu.value === undefined) return;
+  closeContextMenu();
+  void deleteSelection();
+}
+function lockFromMenu() {
+  const node = menuNode.value;
+  closeContextMenu();
+  if (node) void toggleNodeLock(node);
+}
+function applyRename() {
+  const current = renaming.value;
+  if (!current) return;
+  renaming.value = undefined;
+  if (!graph.value?.nodes.some(node => node.id === current.nodeId)) return;
+  const name = current.name.trim();
+  const before = snapshotNames();
+  const after: NodeNames = { ...before };
+  if (name.length > 0) after[current.nodeId] = name; else delete after[current.nodeId];
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  nodeNames.value = after;
+  const bindings = snapshotBindings();
+  undoStack.value.push({
+    undo: [], redo: [], positionsBefore: snapshotPositions(), positionsAfter: snapshotPositions(),
+    namesBefore: before, namesAfter: after, bindingsBefore: bindings, bindingsAfter: bindings,
+    label: `重命名${defaultLabel(current.nodeId)}`,
+  });
+  redoStack.value = [];
+  message.value = name.length > 0 ? `已重命名为「${name}」。` : `已恢复默认名称「${defaultLabel(current.nodeId)}」。`;
+}
+function onWindowPointerdown(event: PointerEvent) {
+  closeExport(event);
+  const target = event.target as Element | null;
+  if (contextMenu.value !== undefined && !target?.closest('.context-menu')) closeContextMenu();
+}
+function onKeydown(event: KeyboardEvent) {
+  if (event.repeat) return;
+  const target = event.target as HTMLElement | null;
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+  if (event.key === 'Escape') {
+    closeContextMenu();
+    renaming.value = undefined;
+    clearConfirmOpen.value = false;
+    return;
+  }
+  const action = shortcutAction(event, {
+    renameOpen: renaming.value !== undefined,
+    clearOpen: clearConfirmOpen.value,
+    exportOpen: audioExportOpen.value,
+    selectionSize: selectedIds.value.length,
+    hasClipboard: clipboard.value !== undefined,
+  });
+  if (action === null) return;
+  event.preventDefault();
+  if (action === "undo" || action === "redo") void restoreHistory(action);
+  else if (action === "copy") copySelection();
+  else if (action === "paste") void pasteSelection();
+  else void deleteSelection();
+}
+function viewportOrigin() {
+  const element = viewport.value!;
+  const rect = element.getBoundingClientRect();
+  return { left: rect.left + element.clientLeft, top: rect.top + element.clientTop };
+}
+function isBlankCanvasTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('article.node, button, .wire-hit, .connection-list, .details-panel, .context-menu') === null;
+}
+function canvasPoint(event: { clientX: number; clientY: number }): Point {
+  return screenToWorld({ x: event.clientX, y: event.clientY }, viewportOrigin(), viewState.value);
+}
+function onWheel(event: WheelEvent) {
+  if (event.deltaY === 0) return;
+  const next = zoomAt(
+    viewState.value,
+    { x: event.clientX, y: event.clientY },
+    viewportOrigin(),
+    zoom.value * (event.deltaY < 0 ? 1.1 : 1 / 1.1),
+  );
+  pan.value = next.pan;
+  zoom.value = next.zoom;
+}
+async function addModule(moduleId: string, point: Point) {
+  const def = modules.value.find(m => m.id === moduleId); if (!def) return;
+  const id = `${moduleIdPrefix(def.id)}-${crypto.randomUUID()}`;
+  positions.value[id] = { x: point.x - 110, y: point.y - 40 };
+  const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: 'main', parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleName(def.id)}`);
+  if (ok) message.value = `${label(id)} 已添加，拖动标题可移动节点。`;
+  else delete positions.value[id];
+}
+async function removeNode(id: string) {
+  const name = label(id);
+  const ok = await commit([{ type: 'node.remove', nodeId: id }], `删除${name}`, () => removeLocalNodes([id]));
+  if (!ok) return;
+  message.value = `${name} 已删除，相关连线一并移除。`;
+}
+async function addMixerInput(id: string) {
+  const node = graph.value?.nodes.find(n => n.id === id);
+  if (!node || node.moduleId !== 'anae.mixer') return;
+  const count = mixerInputCount(node.parameters);
+  const next = nextMixerInputCount(count, 1);
+  if (next === count) return;
+  const ok = await commit([{ type: 'parameter.set', nodeId: id, parameterId: 'inputs', value: next }], `调整${label(id)}输入数`);
+  if (ok) message.value = `${label(id)} 现在有 ${next} 路输入。`;
+}
+async function removeMixerInput(id: string) {
+  const node = graph.value?.nodes.find(n => n.id === id);
+  if (!node || node.moduleId !== 'anae.mixer') return;
+  const count = mixerInputCount(node.parameters);
+  const next = nextMixerInputCount(count, -1);
+  if (next === count) return;
+  const def = defFor(node.moduleId, node.moduleVersion);
+  if (!def) return;
+  const hidden = new Set(hiddenMixerPortIds(def.inputs, next));
+  const removals: GraphOperation[] = connections.value
+    .filter(connection => connection.to.nodeId === id && hidden.has(connection.to.portId))
+    .map(connection => ({ type: 'connection.remove', connectionId: connection.id }));
+  const operations: [GraphOperation, ...GraphOperation[]] = [
+    { type: 'parameter.set', nodeId: id, parameterId: 'inputs', value: next },
+    ...removals,
+  ];
+  const ok = await commit(operations, `缩减${label(id)}输入数`);
+  if (ok) message.value = `${label(id)} 现在有 ${next} 路输入${removals.length > 0 ? `，已移除 ${removals.length} 条连线` : ''}。`;
+}
+function dropModule(event: DragEvent) { event.preventDefault(); const id = event.dataTransfer?.getData('text/plain'); if (id && isBlankCanvasTarget(event.target)) void addModule(id, canvasPoint(event)); pendingModule.value = undefined; }
+function placeModule(event: MouseEvent) { if (!pendingModule.value || !isBlankCanvasTarget(event.target)) return; const id = pendingModule.value; pendingModule.value = undefined; void addModule(id, canvasPoint(event)); }
+function beginNode(event: PointerEvent, id: string) { if (event.button !== 0) return; event.preventDefault(); const p = canvasPoint(event); const pos = positions.value[id]!; nodeDrag.value = { id, offset: { x: p.x - pos.x, y: p.y - pos.y }, beforePositions: snapshotPositions() }; }
+function beginWire(event: PointerEvent, nodeId: string, portId: string) { if (event.button !== 0) return; event.preventDefault(); event.stopPropagation(); wireDrag.value = { from: { nodeId, portId }, point: coords(nodeId, 'out', portId) }; message.value = '拖到输入端口，松开空白处可取消。'; }
+function move(event: PointerEvent) {
+  if (envelopeDrag.value) { moveEnvelopeDrag(event); return; }
+  if (panning.value?.pointerId === event.pointerId) {
+    const next = panAt(panning.value.origin, panning.value.start, { x: event.clientX, y: event.clientY });
+    pan.value = next;
+    if (!panning.value.moved && Math.hypot(event.clientX - panning.value.start.x, event.clientY - panning.value.start.y) > 5) {
+      panning.value.moved = true;
+      closeContextMenu();
+    }
+    return;
+  }
+  if (marquee.value) updateMarquee(event);
+  if (!canvas.value) return; const p = canvasPoint(event);
+  if (nodeDrag.value) positions.value[nodeDrag.value.id] = { x: p.x - nodeDrag.value.offset.x, y: p.y - nodeDrag.value.offset.y };
+  if (wireDrag.value) wireDrag.value.point = p;
+}
+async function end(event: PointerEvent) {
+  if (envelopeDrag.value) { await endEnvelopeDrag(event); return; }
+  if (marquee.value) { finishSelection(); return; }
+  if (panning.value?.pointerId === event.pointerId) { stopPan(); return; }
+  const drag = nodeDrag.value;
+  nodeDrag.value = undefined;
+  if (drag) recordLayout(drag.beforePositions, `移动${label(drag.id)}`);
+  const origin = wireDrag.value?.from; if (!origin) return;
+  const from = { nodeId: origin.nodeId, portId: origin.portId }; wireDrag.value = undefined;
+  const el = (document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-input-node]');
+  if (!el) { message.value = '已取消接线，工程没有改变。'; return; }
+  const nodeId = el.dataset.inputNode!; const portId = el.dataset.inputPort!;
+  if (nodeId === '$output') { await commit([{ type: 'output.set', output: from }], '连接输出'); return; }
+  const old = connections.value.filter(c => c.to.nodeId === nodeId && c.to.portId === portId);
+  const ops: GraphOperation[] = old.map(c => ({ type: 'connection.remove', connectionId: c.id }));
+  ops.push({ type: 'connection.add', connection: { id: crypto.randomUUID(), from, to: { nodeId, portId } } });
+  await commit(ops as [GraphOperation, ...GraphOperation[]], '接线');
+}
+function disconnect(id: string) { return id === '$output' ? commit([{ type: 'output.set', output: null }], '断开输出') : commit([{ type: 'connection.remove', connectionId: id }], '拆线'); }
+async function parameter(event: Event, nodeId: string, paramId: string, definition: NodeDefinition['parameters'][number]) {
+  const input = event.target as HTMLInputElement; const text = input.value.trim(); const value = Number(text); const key = `${nodeId}:${paramId}`;
+  const saved = () => graph.value?.nodes.find(n => n.id === nodeId)?.parameters[paramId];
+  if (!text || !Number.isFinite(value) || value < definition.minimum || value > definition.maximum) {
+    draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1); delete drafts.value[key];
+    errors.value[key] = `请输入 ${definition.minimum}–${definition.maximum} 的数值。`; input.value = String(saved() ?? ''); return;
+  }
+  delete errors.value[key];
+  const version = setDraft(key, value);
+  const node = graph.value?.nodes.find(item => item.id === nodeId);
+  const action = node ? parameterLabel(node, paramId) : paramId;
+  const ok = await commit([{ type: 'parameter.set', nodeId, parameterId: paramId, value }], `调整${label(nodeId)}${action}`);
+  if (draftVersions.get(key) !== version) return;
+  delete drafts.value[key];
+  if (!ok) errors.value[key] = '保存失败，已恢复保存的值。';
+  input.value = String(saved() ?? '');
+}
+
+async function setGainEnvelope(nodeId: string, points: Envelope | null, description: string) {
+  const node = graph.value?.nodes.find(item => item.id === nodeId);
+  if (!node) return false;
+  if (envelopeLocked(node)) {
+    message.value = `${label(nodeId)}处于锁定状态，请先解锁再修改包络。`;
+    return false;
+  }
+  return commit([{ type: 'envelope.set', nodeId, parameterId: 'gain', points }], description);
+}
+async function addGainEnvelope(node: NodeInstance) {
+  const level = node.parameters.gain ?? 0.5;
+  const ok = await setGainEnvelope(node.id, createGainEnvelope(level), `为${label(node.id)}添加增益包络`);
+  if (ok) message.value = `${label(node.id)}已添加增益包络，可拖动曲线右端改变归零时间。`;
+}
+async function clearGainEnvelope(node: NodeInstance) {
+  const ok = await setGainEnvelope(node.id, null, `清除${label(node.id)}的增益包络`);
+  if (ok) message.value = `${label(node.id)}的增益包络已清除，按 Ctrl+Z 可恢复。`;
+}
+function envelopeSecondsFromEvent(clientX: number, rect: { left: number; width: number }): number | null {
+  if (rect.width <= 0) return null;
+  return envelopeSecondsAtRatio((clientX - rect.left) / rect.width);
+}
+function beginEnvelopeDrag(event: PointerEvent, node: NodeInstance) {
+  if (event.button !== 0 || envelopeLocked(node)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const strip = (event.currentTarget as Element | null)?.closest<SVGSVGElement>('svg.envelope-plot');
+  if (!strip) return;
+  const rect = strip.getBoundingClientRect();
+  const seconds = envelopeSecondsFromEvent(event.clientX, rect);
+  if (seconds === null) return;
+  if (envelopeSilenceSeconds(gainEnvelope(node), node.parameters.gain) === null) return;
+  envelopeDrag.value = { nodeId: node.id, pointerId: event.pointerId, seconds, left: rect.left, width: rect.width };
+  (event.currentTarget as Element).setPointerCapture(event.pointerId);
+}
+function moveEnvelopeDrag(event: PointerEvent) {
+  const drag = envelopeDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  const seconds = envelopeSecondsFromEvent(event.clientX, drag);
+  if (seconds !== null) drag.seconds = seconds;
+}
+async function endEnvelopeDrag(event: PointerEvent) {
+  const drag = envelopeDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  envelopeDrag.value = undefined;
+  const node = graph.value?.nodes.find(item => item.id === drag.nodeId);
+  if (!node) return;
+  const points = moveEnvelopeEnd(gainEnvelope(node), drag.seconds);
+  const committed = points[points.length - 1]!.timeSeconds;
+  const ok = await setGainEnvelope(node.id, points, `调整${label(node.id)}包络归零时间`);
+  if (ok) message.value = `${label(node.id)}的包络${envelopeLabel(committed)}。`;
+}
+function cancelEnvelopeDrag() { envelopeDrag.value = undefined; }
+async function nudgeEnvelope(event: KeyboardEvent, node: NodeInstance, direction: 1 | -1) {
+  if (envelopeLocked(node)) return;
+  const current = envelopeSilenceSeconds(gainEnvelope(node), node.parameters.gain);
+  if (current === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const step = event.shiftKey ? 0.1 : 0.01;
+  const points = moveEnvelopeEnd(gainEnvelope(node), current + direction * step);
+  const committed = points[points.length - 1]!.timeSeconds;
+  const ok = await setGainEnvelope(node.id, points, `调整${label(node.id)}包络归零时间`);
+  if (ok) message.value = `${label(node.id)}的包络${envelopeLabel(committed)}。`;
+}
+
+function renderError(text: string) {
+  const exact = /^Connect exactly one audio source to (.+)\.(?:audioIn|in[1-8])\.$/.exec(text);
+  if (exact) return `请将一个声音输出连接到${label(exact[1]!)}的输入端口。`;
+  const hidden = /^Mixer input (.+)\.(in[1-8]) is outside the active input count\.$/.exec(text);
+  if (hidden) return `${label(hidden[1]!)}的 ${hidden[2]} 未启用，请先增加输入路数。`;
+  const any = /^Connect at least one audio source to (.+)\.$/.exec(text);
+  return any ? `请至少将一个声音输出连接到${label(any[1]!)}。` : text;
+}
+function stop() { ++playGeneration; controller?.abort(); controller = undefined; session?.stop(); session = undefined; playing.value = false; message.value = '试听已停止。'; }
+async function play() {
+  if (!graph.value) return; stop(); const run = playGeneration; const abort = new AbortController(); controller = abort; playing.value = true;
+  await queue; if (abort.signal.aborted) return;
+  const analysis = analyzeDuration(graph.value);
+  const previewSeconds = analysis.ok && analysis.value.kind === 'finite'
+    ? Math.min(2, Math.max(0.5, analysis.value.seconds))
+    : 0.5;
+  const result = await engine.startPreview({ render: request(previewSeconds), gain: 1 }, abort.signal);
+  if (run !== playGeneration) { if (result.ok) result.value.stop(); return; }
+  if (!result.ok) { playing.value = false; controller = undefined; message.value = `无法试听：${renderError(result.error.message)}`; return; }
+  session = result.value; message.value = '正在试听当前工程。';
+  void result.value.finished.then(() => { if (run === playGeneration) { playing.value = false; session = undefined; controller = undefined; message.value = '试听已结束。'; } });
+}
+function refreshAudioAnalysis(resetManual: boolean) {
+  if (!graph.value) return;
+  const wasManual = durationMode.value === 'manual';
+  exportSnapshot.value = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
+  exportRevision.value = graph.value.revision;
+  const plan = planExportDuration(analyzeExport(exportSnapshot.value, audioSampleRate.value), audioSampleRate.value);
+  autoDuration.value = plan.mode === 'auto' ? plan.seconds : undefined;
+  durationError.value = plan.mode === 'silent' || plan.mode === 'error' ? plan.message : '';
+  durationMode.value = plan.mode;
+  if (plan.mode === 'auto') exportDuration.value = plan.seconds;
+  else if (plan.mode === 'manual' && (resetManual || !wasManual)) exportDuration.value = defaultManualDuration;
+  if (resetManual) lockedSampleRate.value = audioSampleRate.value;
+}
+function changeSampleRate(event: Event) {
+  audioSampleRate.value = Number((event.target as HTMLSelectElement).value) as WavSampleRate;
+  lockedSampleRate.value = audioSampleRate.value;
+  refreshAudioAnalysis(false);
+}
+function openAudioExport() {
+  if (!graph.value) return;
+  audioExportOpen.value = true;
+  exportOpen.value = false;
+  exportStatus.value = '';
+  refreshAudioAnalysis(true);
+}
+async function exportAudio() {
+  if (exporting.value) return;
+  if (durationMode.value === 'silent') {
+    exportStatus.value = durationError.value;
+    message.value = exportStatus.value;
+    return;
+  }
+  const snapshot = exportSnapshot.value;
+  if (!snapshot) {
+    exportStatus.value = '无法导出：没有已提交的工程快照。';
+    return;
+  }
+  // Re-plan from the locked snapshot and the sample rate in effect right now,
+  // so a sample-rate change made just before clicking export is included.
+  const format = audioFormat.value;
+  const rate = audioSampleRate.value;
+  const bitrate = audioBitrate.value;
+  const plan = planExportDuration(analyzeExport(snapshot, rate), rate);
+  if (plan.mode === 'auto') autoDuration.value = plan.seconds;
+  if (plan.mode === 'silent' || plan.mode === 'error') {
+    durationMode.value = plan.mode;
+    durationError.value = plan.message;
+    exportStatus.value = plan.mode === 'silent' ? plan.message : `无法导出：${plan.message}`;
+    message.value = exportStatus.value;
+    return;
+  }
+  const duration = plan.mode === 'manual' ? Number(exportDuration.value) : plan.seconds;
+  if (duration === undefined || !Number.isFinite(duration) || duration < exportDurationMinimum || duration > exportDurationMaximum) {
+    exportStatus.value = `请填写 ${exportDurationMinimum}–${exportDurationMaximum} 秒的导出时长。`;
+    return;
+  }
+  const activeEngine = engine;
+  exporting.value = true;
+  exportStatus.value = '正在渲染当前修订…';
+  try {
+    await queue;
+    const channels: 1 | 2 = effectiveChannels.value;
+    const result = await activeEngine.render({ graph: snapshot, durationSeconds: duration, sampleRateHz: rate, channels });
+    if (!result.ok) {
+      exportStatus.value = `无法导出：${renderError(result.error.message)}`;
+      message.value = exportStatus.value;
+      return;
+    }
+    const wav = takeWav(result.value.artifact.id);
+    if (!wav) {
+      exportStatus.value = '未找到渲染文件。';
+      return;
+    }
+    let blob = wav;
+    let extension = 'wav';
+    if (format === 'mp3') {
+      exportStatus.value = '正在编码 MP3…';
+      const pcm = decodeMonoPcm16Wav(await wav.arrayBuffer());
+      blob = await encodeMonoMp3(pcm, rate, bitrate);
+      extension = 'mp3';
+    }
+    downloadBlob(blob, `anae-revision-${result.value.revision}.${extension}`);
+    exportStatus.value = format === 'wav'
+      ? `已导出修订 ${result.value.revision} 的 WAV · ${rate / 1000} kHz · 16 位${channels === 2 ? `立体声` : `单声道`}。`
+      : `已导出修订 ${result.value.revision} 的 MP3 · ${bitrate} kbps。`;
+    message.value = exportStatus.value;
+  } catch (error) {
+    exportStatus.value = `导出失败：${error instanceof Error ? error.message : String(error)}`;
+    message.value = exportStatus.value;
+  } finally {
+    exporting.value = false;
+  }
+}
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function saveProject() {
+  if (!graph.value) return;
+  const assets: ProjectAsset[] = [];
+  const seen = new Set<string>();
+  const nodeIds = new Set(graph.value.nodes.map(node => node.id));
+  let total = 0;
+  for (const [nodeId, binding] of Object.entries(sampleBindings.value)) {
+    if (!nodeIds.has(nodeId) || seen.has(binding.assetId)) continue;
+    const asset = findSampleByAssetId(binding.assetId);
+    if (asset === undefined) continue;
+    total += asset.bytes.byteLength;
+    if (total > MAX_PROJECT_ASSET_BYTES) {
+      message.value = '工程素材超过 16 MB 上限，未保存。';
+      return;
+    }
+    seen.add(binding.assetId);
+    assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
+  }
+  let text: string;
+  try {
+    text = serializeProject(graph.value, positions.value, nodeNames.value, sampleBindings.value, assets);
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '工程保存失败。';
+    return;
+  }
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${graph.value.graphId}-revision-${graph.value.revision}.soundgraph`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  exportOpen.value = false;
+  message.value = assets.length > 0
+    ? `已保存 ${anchor.download}，内含 ${assets.length} 个素材。`
+    : `已保存 ${anchor.download}。`;
+}
+function chooseFile() { fileInput.value?.click(); }
+function chooseSample() { sampleInput.value?.click(); }
+function rememberSampleBinding(nodeId: string, asset: SampleAsset) {
+  sampleBindings.value = { ...sampleBindings.value, [nodeId]: bindingFor(asset) };
+  bindSampleNode(nodeId, asset);
+}
+function forgetSampleBindings(nodeIds: readonly string[]) {
+  if (nodeIds.length === 0) return;
+  const next = { ...sampleBindings.value };
+  for (const nodeId of nodeIds) delete next[nodeId];
+  sampleBindings.value = next;
+  unbindSampleNodes(nodeIds);
+}
+async function importSampleFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const result = await importSample(file);
+  if (!result.ok) {
+    message.value = `无法导入素材：${result.error}`;
+    return;
+  }
+  const asset = result.asset;
+  const center = visibleWorldCenter();
+  const id = `sample-${crypto.randomUUID()}`;
+  const ok = await commit(
+    [{ type: 'node.add', node: { id, moduleId: 'anae.sample-player', moduleVersion: '0.1.0', layerId: 'main', parameters: { sampleId: asset.handle } } }],
+    `导入素材 ${asset.name}`,
+    () => {
+      positions.value[id] = { x: center.x, y: center.y };
+      rememberSampleBinding(id, asset);
+    },
+  );
+  if (!ok) return;
+  message.value = `已导入 ${asset.name}：${asset.durationSeconds.toFixed(2)} 秒、${asset.sampleRate / 1000} kHz、${asset.channels.length} 声道。`;
+}
+function chooseRebind(nodeId: string) {
+  pendingRebindId.value = nodeId;
+  rebindInput.value?.click();
+}
+async function rebindSampleFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  const nodeId = pendingRebindId.value;
+  pendingRebindId.value = undefined;
+  if (!file || nodeId === undefined) return;
+  if (!graph.value?.nodes.some(node => node.id === nodeId)) {
+    message.value = '无法绑定素材：节点已不存在。';
+    return;
+  }
+  const result = await importSample(file);
+  if (!result.ok) {
+    message.value = `无法绑定素材：${result.error}`;
+    return;
+  }
+  const asset = result.asset;
+  const ok = await commit(
+    [{ type: 'parameter.set', nodeId, parameterId: 'sampleId', value: asset.handle }],
+    `绑定素材 ${asset.name}`,
+    () => rememberSampleBinding(nodeId, asset),
+  );
+  if (!ok) return;
+  message.value = `已把 ${asset.name} 显式绑定到${label(nodeId)}。`;
+}
+function sampleLabel(node: NodeInstance) {
+  const handle = node.parameters.sampleId;
+  const asset = sampleForNode(node.id);
+  if (asset !== undefined) return `${asset.name} · ${asset.durationSeconds.toFixed(2)} 秒`;
+  const binding = sampleBindings.value[node.id];
+  if (binding !== undefined) return `素材 ${handle}（缺失：${binding.name}）`;
+  return `素材 ${handle}（未绑定）`;
+}
+
+async function openFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    message.value = '无法读取工程文件。';
+    return;
+  }
+  const parsed = parseProject(text, modules.value);
+  if (!parsed.ok) {
+    message.value = `无法打开：${parsed.error}`;
+    return;
+  }
+  const embedded = parsed.project.assets.map(asset => ({
+    assetId: asset.assetId,
+    name: asset.name,
+    mimeType: asset.mimeType,
+    bytes: decodeBase64(asset.bytes),
+  }));
+  if (embedded.length > 0) {
+    const loaded = await loadProjectAssets(embedded);
+    if (!loaded.ok) {
+      message.value = `无法打开：${loaded.error}`;
+      return;
+    }
+  }
+  const bindings = new Map<string, SampleAsset>();
+  const nodes = parsed.project.graph.nodes.map(node => {
+    if (node.moduleId !== 'anae.sample-player') return node;
+    const binding = parsed.project.sampleBindings[node.id];
+    if (binding === undefined) return node;
+    const asset = findSampleByAssetId(binding.assetId);
+    if (asset === undefined) return node;
+    bindings.set(node.id, asset);
+    return { ...node, parameters: { ...node.parameters, sampleId: asset.handle } };
+  });
+  const openedGraph = { ...parsed.project.graph, nodes };
+  const opened = openEngine(openedGraph, bindings);
+  if (!opened.ok) {
+    message.value = `无法打开：${opened.error.code} · ${opened.error.message}`;
+    return;
+  }
+  stop();
+  graphId.value = openedGraph.graphId;
+  await refresh();
+  positions.value = layoutForGraph(openedGraph, parsed.project.layout);
+  nodeNames.value = { ...parsed.project.nodeNames };
+  sampleBindings.value = { ...parsed.project.sampleBindings };
+  undoStack.value = [];
+  redoStack.value = [];
+  pendingModule.value = undefined;
+  selectedIds.value = [];
+  clipboard.value = undefined;
+  marquee.value = undefined;
+  contextMenu.value = undefined;
+  renaming.value = undefined;
+  clearConfirmOpen.value = false;
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  cancel();
+  exportOpen.value = false;
+  projectSession.value += 1;
+  message.value = `已打开 ${file.name}，修订 ${graph.value?.revision ?? '—'}。`;
+}
+function closeExport(event: PointerEvent) {
+  const target = event.target as Element | null;
+  if (exportOpen.value && !target?.closest('.export-menu')) exportOpen.value = false;
+}
+function cancel() { stopPan(); nodeDrag.value = undefined; marquee.value = undefined; envelopeDrag.value = undefined; if (wireDrag.value) { wireDrag.value = undefined; message.value = '已取消接线，工程没有改变。'; } }
+watch(projectSession, () => {
+  if (audioExportOpen.value) refreshAudioAnalysis(true);
+});
+watch(() => graph.value?.revision, () => {
+  if (audioExportOpen.value) refreshAudioAnalysis(false);
+});
+watch(() => graph.value, () => pruneSelection());
+onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
+onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
+</script>
+<template>
+<div class="app">
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。</p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="sample-button" @click="chooseSample">导入素材</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"></div></header>
+  <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
+  <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
+  <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
+    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
+      <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
+      <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }}{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
+      <template v-if="defFor(node.moduleId, node.moduleVersion)">
+        <div class="ports" :class="{ mixer: node.moduleId === 'anae.mixer' }">
+          <template v-if="node.moduleId === 'anae.mixer'">
+            <span v-for="(port, index) in nodeInputs(node)" :key="port.id" class="mixer-port" :style="{ top: `${index * 22}px` }"><button class="port in" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 输入 ${port.id}`"></button><span class="port-text">{{ port.id }}</span></span>
+            <span class="mixer-control" :style="{ top: `${inputCount(node) * 22}px` }">
+              <button v-if="inputCount(node) < mixerMaxInputs" type="button" class="mixer-button" :aria-label="`为${label(node.id)}添加输入`" @pointerdown.stop @click.stop="addMixerInput(node.id)">＋ 添加输入</button>
+              <button v-if="inputCount(node) > 1" type="button" class="mixer-button remove" :aria-label="`减少${label(node.id)}的输入`" @pointerdown.stop @click.stop="removeMixerInput(node.id)">− 减少输入</button>
+              <span class="mixer-count">{{ inputCount(node) }}/{{ mixerMaxInputs }}</span>
+            </span>
+          </template>
+          <template v-else>
+            <span v-for="port in nodeInputs(node).filter(item => item.kind === 'audio')" :key="port.id"><button class="port in" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 输入 ${port.id}`"></button>输入</span>
+            <span v-for="(port, index) in nodeInputs(node).filter(item => item.kind === 'control')" :key="port.id" class="control-port" :style="{ top: `${96 + index * 20}px` }"><button class="port in control" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 控制输入 ${port.id}`"></button><span class="control-text">{{ controlPortLabel(port.id) }}</span></span>
+            <span v-for="(port, index) in nodeInputs(node).filter(item => item.kind === 'event')" :key="port.id" class="event-port" :style="{ top: `${96 + index * 20}px` }" :data-event-node="node.id" :data-event-port="port.id">{{ eventAction(port.id) }}</span>
+          </template>
+          <span v-for="port in defFor(node.moduleId, node.moduleVersion)!.outputs" :key="port.id" class="out-label">输出<button class="port out" :aria-label="`${label(node.id)} 输出 ${port.id}`" @pointerdown="beginWire($event, node.id, port.id)"></button></span>
+        </div>
+        <label v-for="p in nodeParameters(node)" :key="p.id" class="parameter"><span>{{ parameterLabel(node, p.id) }} <small>{{ parameterUnit(node, p) }}</small></span><div class="param-controls"><input type="range" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}滑杆`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @input="sliderInput($event, node.id, p.id)" @change="parameter($event, node.id, p.id, p)"><input type="number" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}数值`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @change="parameter($event, node.id, p.id, p)"></div><small v-if="errors[`${node.id}:${p.id}`]" class="error">{{ errors[`${node.id}:${p.id}`] }}</small></label>
+        <div v-if="node.moduleId === 'anae.gain'" class="envelope-editor" :class="{ locked: envelopeLocked(node) }">
+          <div class="envelope-head"><span>增益包络 <small>{{ envelopeSummary(node) }}</small></span>
+            <button v-if="gainEnvelope(node) === undefined" type="button" class="envelope-add" :aria-label="`为${label(node.id)}添加增益包络`" :disabled="envelopeLocked(node)" @pointerdown.stop @click.stop="addGainEnvelope(node)">加包络</button>
+            <button v-else type="button" class="envelope-clear" :aria-label="`清除${label(node.id)}的增益包络`" :disabled="envelopeLocked(node)" @pointerdown.stop @click.stop="clearGainEnvelope(node)">清除包络</button>
+          </div>
+          <svg v-if="gainEnvelope(node) !== undefined" class="envelope-plot" :viewBox="`0 0 ${envelopeWidth} ${envelopeHeight}`" preserveAspectRatio="none" role="group" :aria-label="`${label(node.id)}增益包络`" @pointermove="moveEnvelopeDrag" @pointerup="endEnvelopeDrag" @pointercancel="cancelEnvelopeDrag">
+            <line class="envelope-zero" x1="0" :y1="envelopeHeight" :x2="envelopeWidth" :y2="envelopeHeight" />
+            <polyline class="envelope-curve" :points="envelopeCurve(node)" />
+            <circle v-if="envelopeHandle(node) !== undefined" class="envelope-handle" :cx="envelopeHandle(node)!.x" :cy="envelopeHandle(node)!.y" r="6" role="slider" tabindex="0"
+              :aria-label="`${label(node.id)}包络归零时间`" aria-valuemin="0.02" aria-valuemax="2" :aria-valuenow="envelopeDraftSeconds(node) ?? 0" :aria-valuetext="envelopeSummary(node)"
+              :aria-disabled="envelopeLocked(node)" @pointerdown="beginEnvelopeDrag($event, node)" @keydown.left.prevent="nudgeEnvelope($event, node, -1)" @keydown.right.prevent="nudgeEnvelope($event, node, 1)" />
+          </svg>
+          <small v-if="envelopeLocked(node)" class="envelope-note">已锁定，解锁后可拖动</small>
+        </div>
+      </template>
+    </article>
+    <article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
+  </div></div><p class="status" role="status">{{ message }}</p><div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
+  <div class="timeline-panel">
+    <strong>工程时间线</strong>
+    <span v-if="!timelineEvents.length" class="timeline-empty">暂无事件。门控节点靠开门与关门事件决定何时发声。</span>
+    <ul v-else class="timeline-list"><li v-for="event in timelineEvents" :key="event.id"><span>{{ eventLabel(event) }}</span><button type="button" :aria-label="`删除事件 ${eventLabel(event)}`" @click="removeTimelineEvent(event)">删除</button></li></ul>
+    <div v-if="eventTargets.length" class="timeline-add">
+      <select v-model="timelineDraft.target" aria-label="事件目标"><option value="">选择目标…</option><option v-for="target in eventTargets" :key="`${target.nodeId}|${target.portId}`" :value="`${target.nodeId}|${target.portId}`">{{ target.label }}</option></select>
+      <input v-model.number="timelineDraft.seconds" type="number" min="0" max="100" step="0.01" aria-label="事件时间（秒）">
+      <button type="button" @click="addTimelineEvent">添加事件</button>
+    </div>
+    <span v-else class="timeline-empty">添加一个门控节点后即可安排开门与关门。</span>
+  </div></section></main>
+  <footer><span>ANAE · AUDIO EDITOR</span><span>工程保存在当前页面会话中，可导出 .soundgraph 文件</span></footer>
+  <div v-if="audioExportOpen" class="modal-backdrop" @pointerdown.self="!exporting && (audioExportOpen = false)">
+    <section class="modal" role="dialog" aria-modal="true" aria-label="导出音频">
+      <h2>导出音频</h2>
+      <p class="modal-hint">使用当前已保存的工程修订 {{ exportRevision ?? '—' }}。WAV 为 16 位{{ effectiveChannels === 2 ? '立体声' : '单声道' }} PCM，MP3 为固定码率单声道。</p>
+      <div v-if="durationMode === 'auto'" class="duration-field"><span>时长（秒）</span><strong>自动 · {{ autoDuration !== undefined ? autoDuration.toFixed(3) : '—' }} 秒</strong></div>
+      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" max="2" step="0.01" :disabled="exporting"></label>
+      <p v-else-if="durationMode === 'silent'" class="duration-silent" role="alert">{{ durationError }}</p>
+      <p v-else class="duration-error">{{ durationError }}</p>
+      <label class="modal-field">格式<select v-model="audioFormat" :disabled="exporting"><option value="wav">WAV</option><option value="mp3">MP3</option></select></label>
+      <label class="modal-field">采样率<select :value="audioSampleRate" :disabled="exporting" @change="changeSampleRate"><option :value="44100">44.1 kHz</option><option :value="48000">48 kHz</option></select></label>
+      <label class="modal-field">声道<select :value="effectiveChannels" :disabled="exporting || audioFormat === 'mp3'" aria-label="声道" @change="changeChannels"><option :value="1">单声道</option><option :value="2">立体声</option></select></label>
+      <p v-if="audioFormat === 'mp3'" class="modal-hint">MP3 暂时只提供已验证的单声道编码。</p>
+      <label v-if="audioFormat === 'mp3'" class="modal-field">码率<select v-model.number="audioBitrate" :disabled="exporting"><option :value="128">128 kbps</option><option :value="192">192 kbps</option></select></label>
+      <div class="modal-actions"><button type="button" class="confirm" :disabled="exporting || durationMode === 'error' || durationMode === 'silent'" @click="exportAudio">{{ exporting ? '导出中…' : '导出' }}</button><button type="button" :disabled="exporting" @click="audioExportOpen = false">关闭</button></div>
+      <p class="export-status" role="status">{{ exportStatus }}</p>
+    </section>
+  </div>
+  <aside v-if="detailsOpen && detailsNode" class="details-panel" aria-label="节点详情" @pointerdown.stop>
+    <header class="details-head"><div><div class="section-label">节点详情</div><h2>{{ label(detailsNode.id) }}</h2></div><button type="button" class="details-close" aria-label="关闭节点详情" @click="detailsOpen = false">关闭</button></header>
+    <p class="details-module">{{ moduleName(detailsNode.moduleId) }} · {{ detailsNode.moduleId }}@{{ detailsNode.moduleVersion }}</p>
+    <p class="details-description">{{ defFor(detailsNode.moduleId, detailsNode.moduleVersion)?.description }}</p>
+    <div class="details-status"><span class="details-lock" :class="{ active: detailsLocked }">{{ detailsNode.locked === true ? '节点已锁定' : detailsLocked ? '声层已锁定' : '未锁定' }}</span><span class="details-id">{{ detailsNode.id }}</span></div>
+    <div class="details-ports"><div><strong>输入</strong><span v-if="nodeInputs(detailsNode).length === 0">无</span><span v-for="port in nodeInputs(detailsNode)" :key="port.id">{{ port.id }}</span></div><div><strong>输出</strong><span v-for="port in (defFor(detailsNode.moduleId, detailsNode.moduleVersion)?.outputs ?? [])" :key="port.id">{{ port.id }}</span></div></div>
+    <div v-for="p in nodeParameters(detailsNode)" :key="p.id" class="details-parameter">
+      <div class="details-parameter-head"><strong>{{ parameterLabel(detailsNode, p.id) }}</strong><span>{{ p.minimum }}–{{ p.maximum }} {{ parameterUnit(detailsNode, p) }}</span></div>
+      <small>{{ p.description }}</small>
+      <div class="param-controls">
+        <input type="range" :aria-label="`详情 ${label(detailsNode.id)} ${parameterLabel(detailsNode, p.id)}滑杆`" :min="p.minimum" :max="p.maximum" :step="parameterStep(detailsNode, p)" :value="displayed(detailsNode.id, p.id, detailsNode.parameters[p.id])" :disabled="detailsLocked" @input="sliderInput($event, detailsNode.id, p.id)" @change="parameter($event, detailsNode.id, p.id, p)">
+        <input type="number" :aria-label="`详情 ${label(detailsNode.id)} ${parameterLabel(detailsNode, p.id)}数值`" :min="p.minimum" :max="p.maximum" :step="parameterStep(detailsNode, p)" :value="displayed(detailsNode.id, p.id, detailsNode.parameters[p.id])" :disabled="detailsLocked" @change="parameter($event, detailsNode.id, p.id, p)">
+      </div>
+      <small v-if="errors[`${detailsNode.id}:${p.id}`]" class="error">{{ errors[`${detailsNode.id}:${p.id}`] }}</small>
+    </div>
+    <div v-if="detailsNode.moduleId === 'anae.mixer'" class="details-parameter">
+      <div class="details-parameter-head"><strong>输入路数</strong><span>1–{{ mixerMaxInputs }} 路</span></div>
+      <div class="details-mixer"><button type="button" :disabled="detailsLocked || inputCount(detailsNode) >= mixerMaxInputs" @click="addMixerInput(detailsNode.id)">＋ 添加输入</button><button type="button" :disabled="detailsLocked || inputCount(detailsNode) <= 1" @click="removeMixerInput(detailsNode.id)">− 减少输入</button><span>{{ inputCount(detailsNode) }}/{{ mixerMaxInputs }}</span></div>
+    </div>
+    <p v-if="nodeParameters(detailsNode).length === 0 && detailsNode.moduleId !== 'anae.mixer'" class="details-empty">此模块没有可调参数，声音由模块类型和接线决定。</p>
+  </aside>
+  <div v-if="contextMenu" class="context-menu" role="menu" :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }" @pointerdown.stop @contextmenu.prevent>
+    <div class="context-title">{{ label(contextMenu.nodeId) }}</div>
+    <button type="button" role="menuitem" @click="openDetailsFromMenu">节点详情</button>
+    <button type="button" role="menuitem" @click="startRenameFromMenu">重命名</button>
+    <button type="button" role="menuitem" @click="copyFromMenu">复制{{ selectedIds.length > 1 ? ` ${selectedIds.length} 个节点` : '' }}</button>
+    <button type="button" role="menuitem" @click="deleteFromMenu">删除{{ selectedIds.length > 1 ? ` ${selectedIds.length} 个节点` : '' }}</button>
+    <button type="button" role="menuitem" @click="lockFromMenu">{{ menuNode?.locked === true ? '解锁' : '锁定' }}节点</button>
+  </div>
+  <div v-if="renaming" class="modal-backdrop" @pointerdown.self="renaming = undefined">
+    <section class="modal rename-modal" role="dialog" aria-modal="true" aria-label="重命名节点">
+      <h2>重命名节点</h2>
+      <p class="modal-hint">名称只影响画布和详情中的显示。留空恢复默认标题。</p>
+      <label class="modal-field">名称<input v-model="renaming.name" :placeholder="defaultLabel(renaming.nodeId)" @keydown.enter.prevent="applyRename" @keydown.esc.prevent="renaming = undefined"></label>
+      <div class="modal-actions"><button type="button" class="confirm" @click="applyRename">保存名称</button><button type="button" @click="renaming = undefined">取消</button></div>
+    </section>
+  </div>
+  <div v-if="clearConfirmOpen" class="modal-backdrop" @pointerdown.self="clearConfirmOpen = false">
+    <section class="modal" role="dialog" aria-modal="true" aria-label="清空画布">
+      <h2>清空画布</h2>
+      <p class="modal-hint">将删除全部 {{ graph?.nodes.length ?? 0 }} 个声音节点和连线，保留输出卡。按一次 Ctrl+Z 可以恢复整张图、布局和名称。</p>
+      <div class="modal-actions"><button type="button" class="confirm" @click="confirmClear">清空</button><button type="button" @click="clearConfirmOpen = false">取消</button></div>
+    </section>
+  </div>
+</div>
+</template>
