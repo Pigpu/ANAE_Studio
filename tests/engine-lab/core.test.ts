@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { modules, toneGraph } from "../../apps/engine-lab/src/example.ts";
+import { toneModules as modules, toneGraph } from "../fixtures/tone-graph.ts";
 import { createAnaeCore } from "../../packages/anae-core/src/index.ts";
 import type { EngineCommand, GraphOperation, PreviewRequest, RenderRequest, Result, SoundGraph } from "../../packages/contracts/src/index.ts";
 import { createPreviewEngine } from "../../packages/sdk/src/index.ts";
@@ -157,7 +157,9 @@ test("the SDK renders the saved revision even when the caller passes modified gr
 test("SDK wiring commits atomically and rejects invalid connections", async () => {
   const { createAnaeCore } = await import("../../packages/anae-core/src/index.ts");
   const { createPreviewEngine } = await import("../../packages/sdk/src/index.ts");
-  const { modules, toneGraph } = await import("../../apps/engine-lab/src/example.ts");
+  const { modules, toneGraph } = await import("../fixtures/tone-graph.ts").then((fixture) => ({
+    modules: fixture.toneModules, toneGraph: fixture.toneGraph,
+  }));
   const initial = { ...toneGraph, nodes: [], connections: [], output: null };
   const result = createAnaeCore(initial, modules); assert.equal(result.ok, true); if (!result.ok) return;
   const engine = createPreviewEngine(result.value, { startPreview: async () => ({ ok: false, error: { code: "UNSUPPORTED_CAPABILITY", message: "test" } }) });
@@ -173,3 +175,4 @@ test("SDK wiring commits atomically and rejects invalid connections", async () =
   assert.deepEqual(await engine.apply(command("wire2", 1, ops)), second);
   const stale = await engine.apply(command("stale", 1, ops)); assert.equal(stale.ok, false); if (!stale.ok) assert.equal(stale.error.code, "REVISION_CONFLICT");
 });
+

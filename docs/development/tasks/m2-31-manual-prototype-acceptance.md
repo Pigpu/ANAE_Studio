@@ -1,7 +1,7 @@
 # M2-31 · 手动编辑器整体验收
 
 - **负责人** A。
-- **前置** [M2-13](m2-13-parametric-eq.md)、[M2-17](m2-17-compressor-and-limiter.md)、[M2-23](m2-23-portable-project-assets.md)、[M2-24](m2-24-audio-monitoring.md)、[M2-28](m2-28-seeded-variants.md)、[M2-29](m2-29-fm-synth.md)、[M2-30](m2-30-modal-resonator.md)、[M2-33](m2-33-canvas-selection-and-editing.md)。
+- **前置** [M2-13](m2-13-parametric-eq.md)、[M2-17](m2-17-compressor-and-limiter.md)、[M2-23](m2-23-portable-project-assets.md)、[M2-24](m2-24-audio-monitoring.md)、[M2-28](m2-28-seeded-variants.md)、[M2-29](m2-29-fm-synth.md)、[M2-30](m2-30-modal-resonator.md)、[M2-33](m2-33-canvas-selection-and-editing.md)、[M2-34](m2-34-retire-engine-lab.md)。
 - **状态** 已规划。
 
 ## 执行交接

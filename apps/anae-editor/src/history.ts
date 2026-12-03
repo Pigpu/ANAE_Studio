@@ -88,6 +88,12 @@ function operationsFor(source: SoundGraph, target: SoundGraph, definitions: read
   if (!same(source.output, target.output)) {
     operations.push({ type: "output.set", output: target.output === null ? null : clone(target.output) });
   }
+  for (const layer of target.layers) {
+    const previous = source.layers.find(item => item.id === layer.id);
+    if (previous !== undefined && previous.locked !== layer.locked) {
+      operations.push({ type: "layer.lock.set", layerId: layer.id, locked: layer.locked });
+    }
+  }
   const sameOrder = source.timeline.length === target.timeline.length
     && source.timeline.every((event, index) => target.timeline[index]?.id === event.id);
   if (!sameOrder || source.timeline.some((event, index) => !same(event, target.timeline[index]))) {

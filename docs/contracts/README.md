@@ -4,6 +4,8 @@
 
 ## 公开数据与接口
 
+可查阅 [SoundGraph Specification](soundgraph.md) 与 [Plugin SDK Specification](plugin-sdk.md)。两份文档的升级章节待评审，当前公开 Schema 和类型以本页所列版本为准。
+
 | 契约 | 约定 |
 | --- | --- |
 | SoundGraph、NodeDefinition、ParameterDefinition、Connection | 实例引用精确的模块 ID 和版本。定义提供有方向的音频、控制和事件端口。参数携带单位、范围、默认值、描述和可否写包络。`NodeInstance.locked` 是可选布尔值，缺省为未锁定；它随图保存，保护该节点的参数、包络、删除和涉及它的连线。 |

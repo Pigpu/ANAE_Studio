@@ -1,6 +1,6 @@
 # Developer B 交接单
 
-**开工条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 进入 Studio 前端开发。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。随后从该提交开独立分支，完成工作台的第一条编辑和事件重放路径。
+**正式接入条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 接入 ANAE Studio 的真实运行时。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。在此之前，B 可从已批准的公共契约开独立分支，准备 Mock、主题、交互原型及插件示例。 [SoundGraph 升级](soundgraph-upgrade.md)
 
 ## 只需先读这几份
 
@@ -11,10 +11,10 @@
 
 ## 分工与验收
 
-- [Engine Lab](../../apps/engine-lab/src/App.vue) 保留作引擎回归。B 通过交接的原型和[共享示例](../contracts/README.md)了解操作流程，再在 `apps/studio/` 做正式界面。
+- B 从交接的 ANAE 编辑器复验手动编辑和 Agent 流程，再在 `apps/studio/` 做正式界面。交接包包括可运行的基线提交、启动命令、公共 SDK 与 Runtime 版本、可重开的工程、示例事件和回归结果。
 - B 在 `apps/studio/`、`packages/mock-runtime/` 和本任务的 UI/Mock 测试中工作。应用入口注入公共 `Runtime`，页面读取和提交都通过公共接口。A 在核心、SDK 和渲染器路径验证真实实现。
 - 验收用一条短流程。页面独立启动，能看到初始图，用 SDK 修改一个参数，收到 `graph.committed` 后显示新值和修订号。任务区能重放演示事件、标明演示来源、从已处理的序号恢复，并清楚展示冲突和取消。
-- 如果需要增改共享字段，先带上场景和最小示例同步给 A，双方评审后在独立契约 PR 更新 Schema、类型和示例。其余 UI 工作可继续基于已确认的字段推进。
+- 如果需要增改共享字段，先带上场景和最小示例同步给 A。双方评审后在同一 PR 更新 Schema、类型、示例、契约测试和文档。破坏性变更附版本、影响和迁移步骤。其余 UI 工作可继续基于已确认的字段推进。
 
 ## 可直接发给 B 或他的 Coding Agent
 

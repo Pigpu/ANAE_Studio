@@ -1,5 +1,6 @@
-import type { ContractError, Envelope, Id, NodeInstance, PreviewSession, Renderer, RenderRequest, Result, Version } from "../../contracts/src/index.ts";
+import type { ContractError, Envelope, Id, NodeInstance, PreviewRequest, PreviewSession, RenderContext, Renderer, RenderRequest, RenderResult, Result, SoundGraph, Version } from "../../contracts/src/index.ts";
 import { encodePcm16 } from "./wav.ts";
+import { buildGraphRouting, type GraphRouting } from "./graph-routing.ts";
 
 const fadeSeconds = 0.008;
 const previewGainLimit = 0.08;
@@ -21,6 +22,17 @@ interface VoiceSignal {
   createSource: OscillatorFactory;
   frequency: number;
   frequencyEnvelope: Envelope | undefined;
+}
+
+interface FmSignal {
+  kind: "fm";
+  /** Carrier frequency in Hz. */
+  frequency: number;
+  frequencyEnvelope: Envelope | undefined;
+  /** Modulator frequency divided by carrier frequency. */
+  ratio: number;
+  /** Modulation index: deviation divided by modulator frequency. */
+  depth: number;
 }
 
 interface GainSignal {
@@ -100,6 +112,16 @@ interface ReverbSignal {
   input: Signal;
 }
 
+interface ModalSignal {
+  kind: "modal";
+  /** Fundamental resonance frequency in Hz. */
+  frequency: number;
+  /** Time for every mode to fall by 60 dB. */
+  decaySeconds: number;
+  gain: number;
+  input: Signal;
+}
+
 interface CompressorSignal {
   kind: "compressor";
   threshold: number;
@@ -125,7 +147,7 @@ interface FilterSignal {
   input: Signal;
 }
 
-type Signal = VoiceSignal | GainSignal | MixSignal | NoiseSignal | FilterSignal | DriveSignal | DelaySignal | ReverbSignal | CompressorSignal | LimiterSignal | LfoSignal | GateSignal | PanSignal | SampleSignal;
+type Signal = VoiceSignal | FmSignal | GainSignal | MixSignal | NoiseSignal | FilterSignal | DriveSignal | DelaySignal | ReverbSignal | ModalSignal | CompressorSignal | LimiterSignal | LfoSignal | GateSignal | PanSignal | SampleSignal;
 
 interface CompiledSignal {
   duration: number;
@@ -151,6 +173,49 @@ export interface DecodedSample {
 }
 
 type ResolveSample = (handle: number, nodeId?: Id) => DecodedSample | undefined;
+
+/** A live preview's final output node, after fade and protection gain. */
+export interface PreviewObservation {
+  readonly output: AudioNode;
+  readonly session: PreviewSession;
+  readonly sampleRate: number;
+}
+
+export type ObservePreview = (observation: PreviewObservation) => void;
+
+/** A host can share one AudioContext across preview renderers in one session. */
+export interface PreviewContextHost {
+  context?: AudioContext;
+}
+
+/**
+ * The read-only data a planned render needs from an execution plan. Keeping the
+ * shape local avoids importing the planner's private module; callers pass an
+ * ExecutionPlan value, which is structurally compatible.
+ */
+export interface ExecutionPlanView {
+  readonly order: readonly { readonly id: Id }[];
+  readonly snapshot: SoundGraph;
+}
+
+export interface PlanRenderRequest {
+  readonly plan: ExecutionPlanView;
+  readonly durationSeconds: number;
+  readonly sampleRateHz: number;
+  readonly channels: 1 | 2;
+}
+
+export interface PlanPreviewRequest {
+  readonly render: PlanRenderRequest;
+  readonly gain: number;
+}
+
+/** Internal renderer entry that prepares nodes in the plan's dependency order. */
+export interface PlanRenderer {
+  readonly backendId: Id;
+  render(request: PlanRenderRequest, context?: RenderContext): Promise<Result<RenderResult>>;
+  startPreview(request: PlanPreviewRequest, signal?: AbortSignal): Promise<Result<PreviewSession>>;
+}
 
 const createSine: OscillatorFactory = (_, audio) => ({ ok: true, value: audio.createOscillator() });
 const mixerMaxInputs = 8;
@@ -199,6 +264,47 @@ function limiterCurve(ceiling: number): Float32Array {
   return curve;
 }
 
+// Inharmonic partial ratios of a free-free bar. Their exact spacing keeps the
+// result metallic instead of harmonic, and each mode decays at the same T60.
+const modalRatios = [1, 2.756, 5.404, 8.933] as const;
+const modalAmplitudes = [1, 0.55, 0.35, 0.22] as const;
+
+/**
+ * The impulse response of four parallel damped modes. Convolving short input
+ * with this FIR is equivalent to driving a bank of two-pole resonators, while
+ * keeping the decay time independent of the sample rate and guaranteeing a
+ * finite, non-growing tail.
+ *
+ * Normalize the whole response to unit energy. Peak-normalizing one IR sample
+ * only bounds a single click: a steady tone at a resonance keeps adding energy
+ * until the output clips. Unit energy bounds the accumulated response instead,
+ * so a low-level resonant tone stays inside the output range and short
+ * excitations keep a usable level.
+ */
+function modalImpulse(audio: BaseAudioContext, frequency: number, decaySeconds: number): AudioBuffer {
+  const length = Math.max(1, Math.ceil(decaySeconds * audio.sampleRate));
+  const buffer = audio.createBuffer(1, length, audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  const nyquist = audio.sampleRate / 2;
+  let energy = 0;
+  for (let index = 0; index < length; index += 1) {
+    const time = index / audio.sampleRate;
+    const decay = Math.exp((-6.907755278982137 * time) / decaySeconds);
+    let sample = 0;
+    for (let mode = 0; mode < modalRatios.length; mode += 1) {
+      const modeFrequency = frequency * modalRatios[mode]!;
+      if (modeFrequency >= nyquist * 0.98) continue;
+      sample += modalAmplitudes[mode]! * Math.sin(2 * Math.PI * modeFrequency * time);
+    }
+    sample *= decay;
+    data[index] = sample;
+    energy += sample * sample;
+  }
+  const scale = energy > 0 ? 1 / Math.sqrt(energy) : 0;
+  for (let index = 0; index < length; index += 1) data[index] = (data[index] ?? 0) * scale;
+  return buffer;
+}
+
 function reverbImpulse(audio: BaseAudioContext, tailSeconds: number, seed: number): AudioBuffer {
   const length = Math.max(1, Math.ceil(tailSeconds * audio.sampleRate));
   const buffer = audio.createBuffer(1, length, audio.sampleRate);
@@ -217,7 +323,7 @@ function reverbImpulse(audio: BaseAudioContext, tailSeconds: number, seed: numbe
 }
 
 function compileNode(
-  graph: RenderRequest["graph"], id: Id, resolve: ResolveOscillator | undefined, resolveSample: ResolveSample | undefined,
+  graph: RenderRequest["graph"], routing: GraphRouting, id: Id, resolve: ResolveOscillator | undefined, resolveSample: ResolveSample | undefined,
   path: Set<Id>, cache: Map<Id, Signal>,
 ): Result<Signal> {
   const cached = cache.get(id);
@@ -225,7 +331,7 @@ function compileNode(
   if (path.has(id)) return failure("UNSUPPORTED_CAPABILITY", "The audio path contains a cycle.");
   path.add(id);
   try {
-    const node = graph.nodes.find(n => n.id === id);
+    const node = routing.node(id);
     if (!node) return failure("UNSUPPORTED_CAPABILITY", "The output path references a missing node.");
     if ((node.moduleId === "anae.white-noise" || node.moduleId === "anae.pink-noise") && node.moduleVersion === "0.1.0") {
       const color = node.moduleId === "anae.white-noise" ? "white" : "pink";
@@ -247,9 +353,9 @@ function compileNode(
         || gain === undefined || !Number.isFinite(gain)) {
         return failure("INVALID_GRAPH", "The filter frequency, Q or gain is missing.");
       }
-      const incoming = graph.connections.filter(connection => connection.to.nodeId === id && connection.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1) return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: FilterSignal = {
         kind: "filter", filterType, frequency, frequencyEnvelope: node.envelopes?.frequency,
@@ -268,11 +374,11 @@ function compileNode(
       if (drive === undefined || !Number.isFinite(drive) || drive <= 0) {
         return failure("INVALID_GRAPH", "The drive value is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: DriveSignal = { kind: "drive", mode: driveMode, drive, input: input.value };
       cache.set(id, signal);
@@ -287,11 +393,11 @@ function compileNode(
         || wet === undefined || !Number.isFinite(wet) || wet < 0 || wet > 1) {
         return failure("INVALID_GRAPH", "The delay time, feedback or wet mix is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: DelaySignal = {
         kind: "delay", timeSeconds: timeMs / 1000, feedback, wet, input: input.value,
@@ -306,14 +412,35 @@ function compileNode(
         || wet === undefined || !Number.isFinite(wet) || wet < 0 || wet > 1) {
         return failure("INVALID_GRAPH", "The reverb tail or wet mix is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: ReverbSignal = {
         kind: "reverb", tailSeconds, wet, seed: noiseSeed(`${graph.seed}:${id}:reverb`), input: input.value,
+      };
+      cache.set(id, signal);
+      return { ok: true, value: signal };
+    }
+    if (node.moduleId === "anae.modal-resonator" && node.moduleVersion === "0.1.0") {
+      const frequency = node.parameters.frequency;
+      const decaySeconds = node.parameters.decay;
+      const gain = node.parameters.gain;
+      if (frequency === undefined || !Number.isFinite(frequency) || frequency < 40 || frequency > 2000
+        || decaySeconds === undefined || !Number.isFinite(decaySeconds) || decaySeconds < 0.05 || decaySeconds > 1.2
+        || gain === undefined || !Number.isFinite(gain) || gain < 0 || gain > 1) {
+        return failure("INVALID_GRAPH", "The modal frequency, decay or gain is missing or out of range.");
+      }
+      const incoming = routing.incoming(id, "audioIn");
+      if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
+        return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
+      }
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      if (!input.ok) return input;
+      const signal: ModalSignal = {
+        kind: "modal", frequency, decaySeconds, gain, input: input.value,
       };
       cache.set(id, signal);
       return { ok: true, value: signal };
@@ -325,11 +452,11 @@ function compileNode(
         || ratio === undefined || !Number.isFinite(ratio) || ratio < 1 || ratio > 20) {
         return failure("INVALID_GRAPH", "The compressor threshold or ratio is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: CompressorSignal = { kind: "compressor", threshold, ratio, input: input.value };
       cache.set(id, signal);
@@ -340,11 +467,11 @@ function compileNode(
       if (ceilingDb === undefined || !Number.isFinite(ceilingDb) || ceilingDb < -60 || ceilingDb > 0) {
         return failure("INVALID_GRAPH", "The limiter ceiling is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: LimiterSignal = { kind: "limiter", ceilingDb, input: input.value };
       cache.set(id, signal);
@@ -353,13 +480,13 @@ function compileNode(
     if (node.moduleId === "anae.gain" && node.moduleVersion === "0.1.0") {
       const level = node.parameters.gain;
       if (level === undefined || !Number.isFinite(level)) return failure("INVALID_GRAPH", "The gain value is missing.");
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
-      const controls = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "modulationIn");
+      const controls = routing.incoming(id, "modulationIn");
       if (controls.length > 1) return failure("UNSUPPORTED_CAPABILITY", `Connect at most one control source to ${id}.modulationIn.`);
       let modulation: LfoSignal | undefined;
       if (controls.length === 1) {
@@ -367,7 +494,7 @@ function compileNode(
         if (control.from.portId !== "controlOut") {
           return failure("UNSUPPORTED_CAPABILITY", `Connect a control output to ${id}.modulationIn.`);
         }
-        const source = compileNode(graph, control.from.nodeId, resolve, resolveSample, path, cache);
+        const source = compileNode(graph, routing, control.from.nodeId, resolve, resolveSample, path, cache);
         if (!source.ok) return source;
         if (source.value.kind !== "lfo") {
           return failure("UNSUPPORTED_CAPABILITY", `Only an LFO can modulate ${id}.modulationIn.`);
@@ -407,22 +534,22 @@ function compileNode(
       if (pan === undefined || !Number.isFinite(pan) || pan < -1 || pan > 1) {
         return failure("INVALID_GRAPH", "The pan value is missing.");
       }
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       const signal: PanSignal = { kind: "pan", pan, input: input.value };
       cache.set(id, signal);
       return { ok: true, value: signal };
     }
     if (node.moduleId === "anae.gate" && node.moduleVersion === "0.1.0") {
-      const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === "audioIn");
+      const incoming = routing.incoming(id, "audioIn");
       if (incoming.length !== 1 || incoming[0]!.from.portId !== "audioOut") {
         return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.audioIn.`);
       }
-      const input = compileNode(graph, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
+      const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
       // Events keep their project order, so two events at the same time run in
       // the order they appear and the later one wins.
@@ -454,23 +581,38 @@ function compileNode(
       if (!Number.isInteger(inputCount) || inputCount < 1 || inputCount > mixerMaxInputs) {
         return failure("INVALID_GRAPH", `The mixer input count must be an integer from 1 to ${mixerMaxInputs}.`);
       }
-      const hidden = graph.connections.find(c => c.to.nodeId === id && mixerInputPorts.indexOf(c.to.portId) >= inputCount);
+      const hidden = routing.incoming(id).find(c => mixerInputPorts.indexOf(c.to.portId) >= inputCount);
       if (hidden) return failure("UNSUPPORTED_CAPABILITY", `Mixer input ${id}.${hidden.to.portId} is outside the active input count.`);
       const inputs: MixInput[] = [];
       for (const port of mixerInputPorts.slice(0, inputCount)) {
-        const incoming = graph.connections.filter(c => c.to.nodeId === id && c.to.portId === port);
+        const incoming = routing.incoming(id, port);
         if (incoming.length > 1) return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.${port}.`);
         if (incoming.length === 0) continue;
         const connection = incoming[0]!;
         if (connection.from.portId !== "audioOut") {
           return failure("UNSUPPORTED_CAPABILITY", `Connect exactly one audio source to ${id}.${port}.`);
         }
-        const input = compileNode(graph, connection.from.nodeId, resolve, resolveSample, path, cache);
+        const input = compileNode(graph, routing, connection.from.nodeId, resolve, resolveSample, path, cache);
         if (!input.ok) return input;
         inputs.push({ portId: port, signal: input.value });
       }
       if (inputs.length === 0) return failure("UNSUPPORTED_CAPABILITY", `Connect at least one audio source to ${id}.`);
       const signal: MixSignal = { kind: "mix", inputs };
+      cache.set(id, signal);
+      return { ok: true, value: signal };
+    }
+    if (node.moduleId === "anae.fm" && node.moduleVersion === "0.1.0") {
+      const frequency = node.parameters.frequency;
+      const ratio = node.parameters.ratio;
+      const depth = node.parameters.depth;
+      if (frequency === undefined || !Number.isFinite(frequency) || frequency < 20 || frequency > 8000
+        || ratio === undefined || !Number.isFinite(ratio) || ratio < 0.25 || ratio > 12
+        || depth === undefined || !Number.isFinite(depth) || depth < 0 || depth > 10) {
+        return failure("INVALID_GRAPH", "The FM carrier frequency, modulator ratio or depth is missing or out of range.");
+      }
+      const signal: FmSignal = {
+        kind: "fm", frequency, frequencyEnvelope: node.envelopes?.frequency, ratio, depth,
+      };
       cache.set(id, signal);
       return { ok: true, value: signal };
     }
@@ -486,16 +628,119 @@ function compileNode(
   }
 }
 
-function settings({ graph, durationSeconds, channels }: RenderRequest, resolve?: ResolveOscillator, resolveSample?: ResolveSample): Result<CompiledSignal> {
+function neededNodeIds(routing: GraphRouting, outputId: Id): Set<Id> {
+  const needed = new Set<Id>();
+  const pending = [outputId];
+  while (pending.length > 0) {
+    const id = pending.pop()!;
+    if (needed.has(id)) continue;
+    needed.add(id);
+    for (const connection of routing.incoming(id)) pending.push(connection.from.nodeId);
+  }
+  return needed;
+}
+
+/**
+ * Prepare every node that feeds the output in the plan's dependency order.
+ * The order check is deliberate: compiling a node whose input has not been
+ * prepared yet would silently fall back to recursive discovery and stop using
+ * the plan, so that case returns its own diagnostic instead.
+ */
+function compileOutputInOrder(
+  graph: SoundGraph, routing: GraphRouting, order: readonly { readonly id: Id }[],
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample,
+): Result<Signal> {
+  if (graph.output === null) return failure("INVALID_GRAPH", "The graph has no output.");
+  const needed = neededNodeIds(routing, graph.output.nodeId);
+  const cache = new Map<Id, Signal>();
+  for (const step of order) {
+    if (!needed.has(step.id)) continue;
+    for (const connection of routing.incoming(step.id)) {
+      if (!cache.has(connection.from.nodeId)) {
+        return failure(
+          "INVALID_GRAPH",
+          `Execution plan order prepares ${step.id} before its input ${connection.from.nodeId}.`,
+        );
+      }
+    }
+    const compiled = compileNode(graph, routing, step.id, resolve, resolveSample, new Set(), cache);
+    if (!compiled.ok) return compiled;
+  }
+  const output = cache.get(graph.output.nodeId);
+  if (output === undefined) {
+    return failure("INVALID_GRAPH", "The execution plan did not prepare the output node.");
+  }
+  return { ok: true, value: output };
+}
+
+function compileOutput(
+  graph: RenderRequest["graph"], resolve?: ResolveOscillator, resolveSample?: ResolveSample,
+  order?: readonly { readonly id: Id }[],
+): Result<Signal> {
+  if (graph.output === null) return failure("INVALID_GRAPH", "The graph has no output.");
+  const routing = buildGraphRouting(graph);
+  if (order !== undefined) return compileOutputInOrder(graph, routing, order, resolve, resolveSample);
+  return compileNode(graph, routing, graph.output.nodeId, resolve, resolveSample, new Set(), new Map());
+}
+
+function requestError(
+  { graph, durationSeconds, channels }: Pick<RenderRequest, "graph" | "durationSeconds" | "channels">,
+): ContractError | undefined {
   if (!Number.isFinite(durationSeconds) || durationSeconds < minDuration || durationSeconds > maxDuration) {
-    return failure("INVALID_GRAPH", "Render duration is outside the supported range.");
+    return { code: "INVALID_GRAPH", message: "Render duration is outside the supported range." };
   }
   if ((channels !== 1 && channels !== 2) || graph.output === null || graph.output.portId !== "audioOut") {
-    return failure("UNSUPPORTED_CAPABILITY", "A mono or stereo audio output is required.");
+    return { code: "UNSUPPORTED_CAPABILITY", message: "A mono or stereo audio output is required." };
   }
-  const signal = compileNode(graph, graph.output.nodeId, resolve, resolveSample, new Set(), new Map());
+  return undefined;
+}
+
+function previewRequestError(request: PreviewRequest): ContractError | undefined {
+  if (!Number.isFinite(request.gain) || request.gain < 0 || request.gain > 1) {
+    return { code: "INVALID_GRAPH", message: "Preview gain is outside the supported range." };
+  }
+  return requestError(request.render);
+}
+
+/**
+ * The same request checks the legacy backend applies before it compiles a
+ * graph. The editor's plan adapter runs this first so direct preview/render
+ * keep the legacy error codes and priority, while duration analysis keeps its
+ * own planning diagnostics.
+ */
+export function validateRenderRequest(request: RenderRequest): Result<void> {
+  const error = requestError(request);
+  return error === undefined ? { ok: true, value: undefined } : { ok: false, error };
+}
+
+export function validatePreviewRequest(request: PreviewRequest): Result<void> {
+  const error = previewRequestError(request);
+  return error === undefined ? { ok: true, value: undefined } : { ok: false, error };
+}
+
+function settings(
+  { graph, durationSeconds, channels }: RenderRequest,
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample, order?: readonly { readonly id: Id }[],
+): Result<CompiledSignal> {
+  const error = requestError({ graph, durationSeconds, channels });
+  if (error !== undefined) return { ok: false, error };
+  const signal = compileOutput(graph, resolve, resolveSample, order);
   if (!signal.ok) return signal;
   return { ok: true, value: { duration: durationSeconds, signal: signal.value } };
+}
+
+function planSettings(request: PlanRenderRequest, resolve?: ResolveOscillator, resolveSample?: ResolveSample): Result<CompiledSignal> {
+  return settings(
+    {
+      graph: request.plan.snapshot,
+      durationSeconds: request.durationSeconds,
+      sampleRateHz: request.sampleRateHz,
+      channels: request.channels,
+    },
+    resolve,
+    resolveSample,
+    request.plan.order,
+  );
 }
 
 export type GraphDuration =
@@ -518,7 +763,7 @@ interface EndInfo {
 }
 
 function signalEndInfo(signal: Signal): EndInfo {
-  if (signal.kind === "voice" || signal.kind === "noise" || signal.kind === "filter" || signal.kind === "lfo") {
+  if (signal.kind === "voice" || signal.kind === "fm" || signal.kind === "noise" || signal.kind === "filter" || signal.kind === "lfo") {
     return { seconds: null, latency: 0 };
   }
   if (signal.kind === "drive") return signalEndInfo(signal.input);
@@ -535,6 +780,12 @@ function signalEndInfo(signal: Signal): EndInfo {
     const input = signalEndInfo(signal.input);
     if (input.seconds === null || input.seconds === 0) return input;
     return { seconds: input.seconds + signal.tailSeconds, latency: input.latency };
+  }
+  if (signal.kind === "modal") {
+    if (signal.gain === 0) return { seconds: 0, latency: 0 };
+    const input = signalEndInfo(signal.input);
+    if (input.seconds === null || input.seconds === 0) return input;
+    return { seconds: input.seconds + signal.decaySeconds, latency: input.latency };
   }
   if (signal.kind === "compressor" || signal.kind === "limiter") {
     // Silence stays silent through a dynamics stage; audible input arrives
@@ -596,18 +847,31 @@ function signalEnd(signal: Signal): number | null {
   return signalEndInfo(signal).seconds;
 }
 
-export function analyzeGraphDuration(
+function graphDuration(
   graph: RenderRequest["graph"], resolve?: ResolveOscillator, resolveSample?: ResolveSample,
+  order?: readonly { readonly id: Id }[],
 ): Result<GraphDuration> {
   if (graph.output === null) return failure("INVALID_GRAPH", "The graph has no output.");
   if (graph.output.portId !== "audioOut") return failure("UNSUPPORTED_CAPABILITY", "A mono audio output is required.");
-  const signal = compileNode(graph, graph.output.nodeId, resolve, resolveSample, new Set(), new Map());
+  const signal = compileOutput(graph, resolve, resolveSample, order);
   if (!signal.ok) return signal;
   const seconds = signalEnd(signal.value);
   return {
     ok: true,
     value: seconds === null ? { kind: "continuous" } : { kind: "finite", seconds: Math.round(seconds * 1e6) / 1e6 },
   };
+}
+
+export function analyzeGraphDuration(
+  graph: RenderRequest["graph"], resolve?: ResolveOscillator, resolveSample?: ResolveSample,
+): Result<GraphDuration> {
+  return graphDuration(graph, resolve, resolveSample);
+}
+
+export function analyzePlanDuration(
+  plan: ExecutionPlanView, resolve?: ResolveOscillator, resolveSample?: ResolveSample,
+): Result<GraphDuration> {
+  return graphDuration(plan.snapshot, resolve, resolveSample, plan.order);
 }
 
 /**
@@ -617,15 +881,16 @@ export function analyzeGraphDuration(
  * to a whole sample at the given rate, which makes the dialog value and the
  * rendered frame count the same number.
  */
-export function analyzeExportDuration(
-  graph: RenderRequest["graph"], resolve: ResolveOscillator | undefined, sampleRateHz: number, resolveSample?: ResolveSample,
+function exportDuration(
+  graph: RenderRequest["graph"], resolve: ResolveOscillator | undefined, sampleRateHz: number,
+  resolveSample?: ResolveSample, order?: readonly { readonly id: Id }[],
 ): Result<GraphDuration> {
   if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
     return failure("INVALID_GRAPH", "The export duration needs a positive sample rate.");
   }
   if (graph.output === null) return failure("INVALID_GRAPH", "The graph has no output.");
   if (graph.output.portId !== "audioOut") return failure("UNSUPPORTED_CAPABILITY", "A mono audio output is required.");
-  const signal = compileNode(graph, graph.output.nodeId, resolve, resolveSample, new Set(), new Map());
+  const signal = compileOutput(graph, resolve, resolveSample, order);
   if (!signal.ok) return signal;
   const end = signalEndInfo(signal.value);
   if (end.seconds === null) return { ok: true, value: { kind: "continuous" } };
@@ -635,12 +900,33 @@ export function analyzeExportDuration(
   return { ok: true, value: { kind: "finite", seconds: Math.round((frames / sampleRateHz) * 1e6) / 1e6 } };
 }
 
+export function analyzeExportDuration(
+  graph: RenderRequest["graph"], resolve: ResolveOscillator | undefined, sampleRateHz: number, resolveSample?: ResolveSample,
+): Result<GraphDuration> {
+  return exportDuration(graph, resolve, sampleRateHz, resolveSample);
+}
+
+export function analyzePlanExportDuration(
+  plan: ExecutionPlanView, resolve: ResolveOscillator | undefined, sampleRateHz: number, resolveSample?: ResolveSample,
+): Result<GraphDuration> {
+  return exportDuration(plan.snapshot, resolve, sampleRateHz, resolveSample, plan.order);
+}
+
 function scheduleParameter(parameter: AudioParam, base: number, envelope: Envelope | undefined, start: number) {
   parameter.setValueAtTime(base, start);
   if (envelope === undefined) return;
   const [first, ...tail] = envelope;
   parameter.setValueAtTime(first.value, start + first.timeSeconds);
   for (const point of tail) parameter.linearRampToValueAtTime(point.value, start + point.timeSeconds);
+}
+
+/** Scale every value of an envelope, keeping its timing. */
+function scaleEnvelope(envelope: Envelope | undefined, factor: number): Envelope | undefined {
+  if (envelope === undefined) return undefined;
+  return envelope.map(point => ({
+    timeSeconds: point.timeSeconds,
+    value: point.value * factor,
+  })) as unknown as Envelope;
 }
 
 /**
@@ -681,6 +967,42 @@ function buildSignal(
       lane.connect(sum);
     }
     return { ok: true, value: sum };
+  }
+  if (signal.kind === "fm") {
+    // A sine carrier whose frequency is the sum of its own automation and the
+    // modulator's scaled output. Depth 0 means no modulation at all: build only
+    // the carrier so its samples match a same-frequency sine node exactly,
+    // rather than relying on a zero-valued modulation input.
+    const carrier = audio.createOscillator();
+    carrier.type = "sine";
+    scheduleParameter(carrier.frequency, signal.frequency, signal.frequencyEnvelope, start);
+    if (signal.depth === 0) {
+      nodes.push(carrier);
+      sources.push(carrier);
+      built.set(signal, carrier);
+      return { ok: true, value: carrier };
+    }
+    const modulator = audio.createOscillator();
+    modulator.type = "sine";
+    const modGain = audio.createGain();
+    scheduleParameter(
+      modulator.frequency, signal.frequency * signal.ratio,
+      scaleEnvelope(signal.frequencyEnvelope, signal.ratio), start,
+    );
+    // Depth is a modulation index, so deviation in Hz is depth × modulator
+    // frequency = depth × ratio × carrier frequency. Scaling the carrier
+    // envelope keeps the index constant while the carrier sweeps.
+    const deviation = signal.depth * signal.ratio;
+    scheduleParameter(
+      modGain.gain, deviation * signal.frequency,
+      scaleEnvelope(signal.frequencyEnvelope, deviation), start,
+    );
+    modulator.connect(modGain);
+    modGain.connect(carrier.frequency);
+    nodes.push(carrier, modulator, modGain);
+    sources.push(carrier, modulator);
+    built.set(signal, carrier);
+    return { ok: true, value: carrier };
   }
   if (signal.kind === "gain") {
     const gain = audio.createGain();
@@ -780,6 +1102,20 @@ function buildSignal(
     input.value.connect(dryGain);
     dryGain.connect(sum);
     return { ok: true, value: sum };
+  }
+  if (signal.kind === "modal") {
+    const convolver = audio.createConvolver();
+    convolver.normalize = false;
+    convolver.buffer = modalImpulse(audio, signal.frequency, signal.decaySeconds);
+    const level = audio.createGain();
+    level.gain.setValueAtTime(signal.gain, start);
+    nodes.push(convolver, level);
+    built.set(signal, level);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    if (!input.ok) return input;
+    input.value.connect(convolver);
+    convolver.connect(level);
+    return { ok: true, value: level };
   }
   if (signal.kind === "compressor") {
     const compressor = audio.createDynamicsCompressor();
@@ -927,24 +1263,36 @@ function scheduleSignal(audio: BaseAudioContext, compiled: CompiledSignal, start
   }
 }
 
-export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample?: ResolveSample): Pick<Renderer, "startPreview"> {
+function createPreviewApi(
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+): { startPreview(request: PreviewRequest, signal?: AbortSignal, order?: readonly { readonly id: Id }[]): Promise<Result<PreviewSession>> } {
   let context: AudioContext | undefined;
   let active: PreviewSession | undefined;
   let generation = 0;
 
+  const audioContext = () => {
+    const current = contextHost?.context;
+    if (current !== undefined && current.state !== "closed") return current;
+    const created = new AudioContext();
+    if (contextHost !== undefined) contextHost.context = created;
+    else context = created;
+    return created;
+  };
+
   return {
-    async startPreview(request, signal) {
+    async startPreview(request, signal, order) {
       if (!Number.isFinite(request.gain) || request.gain < 0 || request.gain > 1) {
         return failure("INVALID_GRAPH", "Preview gain is outside the supported range.");
       }
-      const valid = settings(request.render, resolve, resolveSample);
+      const valid = settings(request.render, resolve, resolveSample, order);
       if (!valid.ok) return valid;
       if (signal?.aborted) return failure("CANCELLED", "Playback was cancelled.");
       const run = ++generation;
       active?.stop();
 
       try {
-        const audio = context ??= new AudioContext();
+        const audio = audioContext();
         if (audio.state !== "running") await audio.resume();
         if (signal?.aborted || run !== generation) return failure("CANCELLED", "Playback was cancelled.");
 
@@ -986,6 +1334,11 @@ export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample
         }
         active = session;
         signal?.addEventListener("abort", session.stop, { once: true });
+        try {
+          observe?.({ output, session, sampleRate: audio.sampleRate });
+        } catch {
+          // Monitoring is optional. A broken observer must not break playback.
+        }
         return { ok: true, value: session };
       } catch (error) {
         return failure("INTERNAL", error instanceof Error ? error.message : "Web Audio is unavailable.");
@@ -994,23 +1347,28 @@ export function createWebAudioPreview(resolve?: ResolveOscillator, resolveSample
   };
 }
 
-export function createWebAudioRenderer(storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample): Renderer {
+function createRendererApi(
+  storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+) {
+  const preview = createPreviewApi(resolve, resolveSample, observe, contextHost);
   return {
-    ...createWebAudioPreview(resolve, resolveSample),
-    backendId: "webaudio",
-    async render(request, context) {
+    preview,
+    async render(
+      request: RenderRequest, order: readonly { readonly id: Id }[] | undefined, context?: RenderContext,
+    ): Promise<Result<RenderResult>> {
       const signal = context?.signal;
       if (signal?.aborted) return failure("CANCELLED", "Render was cancelled.");
-      const valid = settings(request, resolve, resolveSample);
+      const valid = settings(request, resolve, resolveSample, order);
       if (!valid.ok) return valid;
       const { sampleRateHz, graph, durationSeconds, channels } = request;
       if (sampleRateHz !== 44100 && sampleRateHz !== 48000) {
         return failure("UNSUPPORTED_CAPABILITY", "WAV rendering supports 44.1 kHz and 48 kHz.");
       }
       // The renderer renders exactly the length the caller asks for. Deciding how
-// much room a tail needs belongs to the caller, which reads
-// analyzeExportDuration and passes the result here; a direct SDK call then gets
-// the frames it requested.
+      // much room a tail needs belongs to the caller, which reads
+      // analyzeExportDuration and passes the result here; a direct SDK call then
+      // gets the frames it requested.
       const frames = Math.round(durationSeconds * sampleRateHz);
 
       try {
@@ -1033,6 +1391,76 @@ export function createWebAudioRenderer(storeWav: (wav: Blob) => Id, resolve?: Re
       } catch (error) {
         return failure("INTERNAL", error instanceof Error ? error.message : "Web Audio could not render.");
       }
+    },
+  };
+}
+
+export function createWebAudioPreview(
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+): Pick<Renderer, "startPreview"> {
+  const api = createPreviewApi(resolve, resolveSample, observe, contextHost);
+  return { startPreview: (request, signal) => api.startPreview(request, signal) };
+}
+
+export function createPlanWebAudioPreview(
+  resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+): Pick<PlanRenderer, "startPreview"> {
+  const api = createPreviewApi(resolve, resolveSample, observe, contextHost);
+  return {
+    startPreview(request, signal) {
+      return api.startPreview({
+        render: {
+          graph: request.render.plan.snapshot,
+          durationSeconds: request.render.durationSeconds,
+          sampleRateHz: request.render.sampleRateHz,
+          channels: request.render.channels,
+        },
+        gain: request.gain,
+      }, signal, request.render.plan.order);
+    },
+  };
+}
+
+export function createWebAudioRenderer(
+  storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+): Renderer {
+  const api = createRendererApi(storeWav, resolve, resolveSample, observe, contextHost);
+  return {
+    backendId: "webaudio",
+    startPreview: (request, signal) => api.preview.startPreview(request, signal),
+    render: (request, context) => api.render(request, undefined, context),
+  };
+}
+
+/** Internal entry: same DSP, but nodes are prepared in the execution plan order. */
+export function createPlanWebAudioRenderer(
+  storeWav: (wav: Blob) => Id, resolve?: ResolveOscillator, resolveSample?: ResolveSample, observe?: ObservePreview,
+  contextHost?: PreviewContextHost,
+): PlanRenderer {
+  const api = createRendererApi(storeWav, resolve, resolveSample, observe, contextHost);
+  return {
+    backendId: "webaudio-plan",
+    startPreview(request, signal) {
+      return api.preview.startPreview({
+        render: {
+          graph: request.render.plan.snapshot,
+          durationSeconds: request.render.durationSeconds,
+          sampleRateHz: request.render.sampleRateHz,
+          channels: request.render.channels,
+        },
+        gain: request.gain,
+      }, signal, request.render.plan.order);
+    },
+    render(request, context) {
+      return api.render({
+        graph: request.plan.snapshot,
+        durationSeconds: request.durationSeconds,
+        sampleRateHz: request.sampleRateHz,
+        channels: request.channels,
+      }, request.plan.order, context);
     },
   };
 }

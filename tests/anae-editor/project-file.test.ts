@@ -17,6 +17,54 @@ const graph: SoundGraph = {
 };
 const layout = { osc: { x: 45, y: 110 }, $output: { x: 1010, y: 110 } };
 
+test('keeps 0.1.0 and 0.2.0 graph semantics across save and reopen', () => {
+  const legacy = {
+    ...graph,
+    schemaVersion: '0.1.0' as const,
+    nodes: graph.nodes.map(node => {
+      const copy = { ...node };
+      delete copy.locked;
+      return copy;
+    }),
+  };
+  const legacyText = serializeProject(legacy, layout, { osc: '旧振荡器' });
+  const legacyParsed = parseProject(legacyText, definitions);
+  assert.ok(legacyParsed.ok);
+  assert.equal(legacyParsed.project.fileVersion, 1);
+  assert.equal(legacyParsed.project.graph.schemaVersion, '0.1.0');
+  assert.deepEqual(legacyParsed.project.graph.nodes, legacy.nodes);
+  assert.deepEqual(legacyParsed.project.nodeNames, { osc: '旧振荡器' });
+  const legacyAgain = parseProject(serializeProject(legacyParsed.project.graph, legacyParsed.project.layout, legacyParsed.project.nodeNames), definitions);
+  assert.ok(legacyAgain.ok);
+  assert.deepEqual(legacyAgain.project.graph, legacyParsed.project.graph);
+
+  const currentText = serializeProject(graph, layout, { osc: '主振荡器' });
+  const current = parseProject(currentText, definitions);
+  assert.ok(current.ok);
+  assert.equal(current.project.graph.schemaVersion, '0.2.0');
+  assert.equal(current.project.graph.nodes[0]?.locked, true);
+  const currentAgain = parseProject(serializeProject(current.project.graph, current.project.layout, current.project.nodeNames), definitions);
+  assert.ok(currentAgain.ok);
+  assert.deepEqual(currentAgain.project.graph, current.project.graph);
+});
+
+test('rejects a legacy project with a bad connection or unknown graph schema', () => {
+  const badConnection = {
+    ...graph,
+    connections: [{ id: 'bad', from: { nodeId: 'osc', portId: 'audioOut' }, to: { nodeId: 'osc', portId: 'missingIn' } }],
+  };
+  const bad = parseProject(JSON.stringify({ fileVersion: 1, graph: badConnection, layout }), definitions);
+  assert.equal(bad.ok, false);
+  assert.match(!bad.ok ? bad.error : '', /bad|missingIn/);
+  const unknownGraph = parseProject(JSON.stringify({
+    fileVersion: 1,
+    graph: { ...graph, schemaVersion: '0.3.0' },
+    layout,
+  }), definitions);
+  assert.equal(unknownGraph.ok, false);
+  assert.match(!unknownGraph.ok ? unknownGraph.error : '', /Unsupported|0\.3/);
+});
+
 test('round trips a project with graph, layout and lock state', () => {
   const parsed = parseProject(serializeProject(graph, layout), definitions);
   assert.ok(parsed.ok);

@@ -27,17 +27,32 @@ $env:PYTHONPATH = (Resolve-Path .venv/clap-runtime).Path
 
 - `baseline` 生成 1.0 秒和 0.2 秒两组受控 WAV。三类声音为线性下降扫频、440 Hz 纯音和 42 号种子的白噪声。相同组统一每端 8 毫秒淡化和 RMS 0.08。文件在 `runs/baseline/wav`，加 `--prepare-only` 可以只生成和试听样本。
 - `repeatpad` 将短音重复填充，`pad` 只补零。每组分别用两种方式评分，结果写到 `runs/baseline/scores.json`，其中包含模型版本、输入哈希、矩阵、排名、重复推理误差、文本重排误差和耗时。 [CLAP 预处理配置](https://huggingface.co/laion/clap-htsat-unfused/blob/8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a/preprocessor_config.json)
-- `score` 支持直接测 Engine Lab 下载的文件。输入为 48 kHz、16 位、单声道 PCM WAV，最多 10 秒。多个 `--wav` 或 `--text` 依序生成矩阵的行与列。
+- `score` 支持直接测编辑器或实验入口下载的文件。输入为 48 kHz、16 位、单声道 PCM WAV，最多 10 秒。多个 `--wav` 或 `--text` 依序生成矩阵的行与列。
 
 ```powershell
-& $clapPython benchmarks/clap/score.py score --wav .\engine-lab-tone-r1.wav --text "An electronic tone that sweeps from a high pitch to a low pitch." --text "A steady pure sine tone at a constant pitch."
+& $clapPython benchmarks/clap/score.py score --wav .\tone.wav --text "An electronic tone that sweeps from a high pitch to a low pitch." --text "A steady pure sine tone at a constant pitch."
 ```
 
 ## M1-04 · 激光音参数搜索
 
-在已运行的 Engine Lab 开发服务器上，用 Chromium 无界面运行实际 SoundGraph 编辑及 Web Audio 渲染。Python 检查 WAV 格式、时长、峰值和 RMS，再用已加载的 CLAP 评分。搜索固定增益为 0.2，从当前最高分的配置附近提出下一组。种子 42 的两次测试均在 24 次评分内，从 0.430240 到 0.529440。随附最优音频、分数和复跑记录。[结果摘要](m1-04-result/summary.json) · [逐轮日志](m1-04-result/iterations.jsonl) · [初始 WAV](m1-04-result/initial.wav) · [最优 WAV](m1-04-result/best.wav)
+`index.html` 是独立的 CLAP 渲染页。它只加载 Core、SDK、Web Audio 渲染器和 `laser-sound.ts`，在页面里暴露 `renderLaserCandidate`，不包含编辑器画布。Chromium 调用 `render-laser.mjs`，后者逐行接收参数并把 WAV 写回 Python 调用端。
 
-复用上面的 Python 环境。启动 `npm run dev` 后，将 `--playwright-module` 指向可用的 Playwright 或 Playwright Core 模块路径，`--chrome` 指向本地 Chrome 或 Chromium。实测使用 Playwright 1.62.1 和 Chrome 158.0.8127.88，以独立浏览器会话运行。
+在已运行的 CLAP 渲染页上，用 Chromium 无界面运行实际 SoundGraph 编辑及 Web Audio 渲染。Python 检查 WAV 格式、时长、峰值和 RMS，再用已加载的 CLAP 评分。搜索固定增益为 0.2，从当前最高分的配置附近提出下一组。种子 42 的两次测试均在 24 次评分内，从 0.430240 到 0.529440。随附最优音频、分数和复跑记录。[结果摘要](m1-04-result/summary.json) · [逐轮日志](m1-04-result/iterations.jsonl) · [初始 WAV](m1-04-result/initial.wav) · [最优 WAV](m1-04-result/best.wav)
+
+复用上面的 Python 环境。先启动渲染页：
+
+```powershell
+npm run dev:clap
+```
+
+编辑器和 CLAP 使用不同的 Vite 依赖缓存（`node_modules/.vite-editor` 与 `node_modules/.vite-clap`）。两个开发服务器同时运行时，后启动的进程需要 `--bypass-lock`，例如：
+
+```powershell
+npm run dev
+npm run dev:clap -- --bypass-lock
+```
+
+把 `--playwright-module` 指向可用的 Playwright 或 Playwright Core 模块路径，`--chrome` 指向本地 Chrome 或 Chromium。实测使用 Playwright 1.62.1 和 Chrome 158.0.8127.88，以独立浏览器会话运行。默认 `--lab-url` 是 `http://127.0.0.1:5174/`。
 
 ```powershell
 & $clapPython benchmarks/clap/laser_search.py --output benchmarks/clap/runs/replay --seed 42 --budget 24 --playwright-module $playwrightModule --chrome $chromePath
@@ -57,7 +72,7 @@ $env:PYTHONPATH = (Resolve-Path .venv/clap-runtime).Path
 python -m http.server 5175 --bind 127.0.0.1 --directory benchmarks/clap/m1-05-result/listen
 ```
 
-在浏览器打开 `http://127.0.0.1:5175/`。若需复跑实验，在已启动 Engine Lab 和上一节准备的 Python 环境中，以新的输出目录运行：
+在浏览器打开 `http://127.0.0.1:5175/`。若需复跑实验，在已启动 CLAP 渲染页和上一节准备的 Python 环境中，以新的输出目录运行：
 
 ```powershell
 & $clapPython benchmarks/clap/compare_initialization.py --output benchmarks/clap/runs/comparison-replay --playwright-module $playwrightModule --chrome $chromePath

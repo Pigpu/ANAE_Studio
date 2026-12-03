@@ -10,11 +10,12 @@ test('defaults to two mixer inputs when the count is missing or not finite', () 
   assert.equal(mixerInputCount({ inputs: Number.POSITIVE_INFINITY }), mixerDefaultInputs);
 });
 
-test('clamps the mixer input count to one through eight whole inputs', () => {
-  assert.equal(mixerInputCount({ inputs: 0 }), 1);
-  assert.equal(mixerInputCount({ inputs: 3.7 }), 3);
-  assert.equal(mixerInputCount({ inputs: 9 }), mixerMaxInputs);
+test('keeps valid whole counts and falls back for fractional or out-of-range values', () => {
+  assert.equal(mixerInputCount({ inputs: 0 }), mixerDefaultInputs);
+  assert.equal(mixerInputCount({ inputs: 3.7 }), mixerDefaultInputs);
+  assert.equal(mixerInputCount({ inputs: 9 }), mixerDefaultInputs);
   assert.equal(mixerInputCount({ inputs: 8 }), 8);
+  assert.equal(mixerInputCount({ inputs: 1 }), 1);
 });
 
 test('lists the ports hidden after a reduction', () => {

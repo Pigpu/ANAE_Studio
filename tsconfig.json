@@ -17,10 +17,10 @@
     "noEmit": true
   },
   "include": [
-    "vite.config.ts",
-    "apps/engine-lab/src",
     "packages/*/src",
     "tests/engine-lab",
+    "tests/fixtures",
+    "benchmarks/clap",
     "vite.anae-editor.config.ts",
     "apps/anae-editor/src",
     "tests/anae-editor"

@@ -12,6 +12,7 @@ SCHEMA_010_PATH = ROOT / "docs" / "contracts" / "anae-0.1.0.schema.json"
 SCHEMA_PATH = ROOT / "docs" / "contracts" / "anae-0.2.0.schema.json"
 EXAMPLE_010_PATH = ROOT / "docs" / "contracts" / "examples" / "tone-session.json"
 EXAMPLE_PATH = ROOT / "docs" / "contracts" / "examples" / "tone-session-0.2.0.json"
+SUBGRAPH_FIXTURE_PATH = ROOT / "tests" / "fixtures" / "plan-render" / "subgraph-expanded-0.2.0.json"
 
 
 def read_json(path):
@@ -100,6 +101,16 @@ class DraftContractTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 self.assertFalse(validator_for("SoundGraph").is_valid(EXAMPLE["initialGraph"] | changes))
+
+    def test_expanded_subgraph_fixtures_are_valid_0_2_0_data(self):
+        fixture = read_json(SUBGRAPH_FIXTURE_PATH)
+        validator_for("SoundGraph").validate(fixture["directGraph"])
+        validator_for("SoundGraph").validate(fixture["mixerGraph"])
+        validator_for("EngineCommand").validate(fixture["command"])
+
+        bad_id = copy.deepcopy(fixture["directGraph"])
+        bad_id["nodes"][0]["id"] = "pulse-a::osc"
+        self.assertFalse(validator_for("SoundGraph").is_valid(bad_id))
 
     def test_shape_accepts_empty_editable_project(self):
         graph = EXAMPLE["initialGraph"] | {

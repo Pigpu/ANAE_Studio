@@ -38,3 +38,14 @@ test('provides names, hints and ID prefixes for the new oscillators', () => {
   assert.equal(moduleIdPrefix('anae.sawtooth'), 'saw');
   assert.deepEqual(groupModules([]), []);
 });
+
+test('places the FM synth in sources and the modal resonator in processing', () => {
+  assert.equal(moduleName('anae.fm'), 'FM 合成器');
+  assert.equal(moduleDisplayFor('anae.fm').category, '声源');
+  assert.equal(moduleIdPrefix('anae.fm'), 'fm');
+  assert.equal(moduleName('anae.modal-resonator'), '模态共振');
+  assert.equal(moduleDisplayFor('anae.modal-resonator').category, '信号处理');
+  assert.equal(moduleIdPrefix('anae.modal-resonator'), 'modal');
+  const groups = groupModules([definition('anae.fm'), definition('anae.modal-resonator')]);
+  assert.deepEqual(groups.map(group => group.title), ['声源', '信号处理']);
+});

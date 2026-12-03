@@ -3,11 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "vue-tsc --noEmit && vite build",
-    "test": "node --test tests/engine-lab/core.test.ts tests/engine-lab/local-command.test.ts tests/engine-lab/laser-sound.test.ts tests/engine-lab/module-discovery.test.ts tests/engine-lab/wav.test.ts",
+    "dev": "vite --config vite.anae-editor.config.ts --host 127.0.0.1",
+    "build": "vue-tsc --noEmit && vite build --config vite.anae-editor.config.ts",
+    "test": "node --test tests/engine-lab/*.test.ts packages/soundgraph/src/index.test.mts packages/anae-core/src/index.test.mts tests/anae-editor/*.test.ts",
     "dev:editor": "vite --config vite.anae-editor.config.ts --host 127.0.0.1",
-    "build:editor": "vue-tsc --noEmit && vite build --config vite.anae-editor.config.ts"
+    "build:editor": "vue-tsc --noEmit && vite build --config vite.anae-editor.config.ts",
+    "dev:clap": "vite --config benchmarks/clap/vite.config.ts --host 127.0.0.1 --port 5174 --strictPort",
+    "build:clap": "vite build --config benchmarks/clap/vite.config.ts"
   },
   "dependencies": {
     "@audio/encode-mp3": "2.0.1",

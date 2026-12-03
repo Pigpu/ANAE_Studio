@@ -26,6 +26,8 @@ export interface AnaeCore {
 
 export interface AnaeCoreOptions {
   allowNodeLock?: boolean;
+  /** Only a trusted host may lock, unlock or add an already locked layer. */
+  allowLayerLock?: boolean;
 }
 
 function failure(code: ContractError["code"], message: string): Result<never> {
@@ -56,6 +58,7 @@ export function createAnaeCore(
   const definitions = structuredClone(modules);
   const legacyWrites = initialGraph.schemaVersion === "0.1.0";
   const allowNodeLock = options.allowNodeLock === true;
+  const allowLayerLock = options.allowLayerLock === true;
   let graph = migrateGraph(initialGraph);
   const initial = validateSoundGraph(graph, definitions);
   if (!initial.ok) return initial;
@@ -102,8 +105,9 @@ export function createAnaeCore(
         const endpoint = (v: any) => v && typeof v === "object" && !Array.isArray(v) && typeof v.nodeId === "string" && typeof v.portId === "string";
         const record = (v: any) => v && typeof v === "object" && !Array.isArray(v);
         const only = (v: any, keys: string[]) => Object.keys(v).every(k => keys.includes(k));
-        const operationKeys: Record<string, string[]> = { "node.add": ["type", "node"], "node.remove": ["type", "nodeId"], "node.lock.set": ["type", "nodeId", "locked"], "connection.add": ["type", "connection"], "connection.remove": ["type", "connectionId"], "output.set": ["type", "output"], "parameter.set": ["type", "nodeId", "parameterId", "value"], "envelope.set": ["type", "nodeId", "parameterId", "points"], "timeline.add": ["type", "event"], "timeline.remove": ["type", "eventId"] };
+        const operationKeys: Record<string, string[]> = { "node.add": ["type", "node"], "node.remove": ["type", "nodeId"], "node.lock.set": ["type", "nodeId", "locked"], "connection.add": ["type", "connection"], "connection.remove": ["type", "connectionId"], "output.set": ["type", "output"], "parameter.set": ["type", "nodeId", "parameterId", "value"], "envelope.set": ["type", "nodeId", "parameterId", "points"], "layer.add": ["type", "layer"], "layer.lock.set": ["type", "layerId", "locked"], "timeline.add": ["type", "event"], "timeline.remove": ["type", "eventId"] };
         if (operationKeys[operation.type] && !only(obj, operationKeys[operation.type]!)) return failure("INVALID_GRAPH", "Unexpected operation field.");
+        if (obj.layer && !only(obj.layer, ["id", "name", "locked"])) return failure("INVALID_GRAPH", "Unexpected layer field.");
         if (obj.node && !only(obj.node, ["id", "moduleId", "moduleVersion", "layerId", "parameters", "envelopes", "locked"])) return failure("INVALID_GRAPH", "Unexpected node field.");
         if (obj.connection && (!only(obj.connection, ["id", "from", "to"]) || (record(obj.connection.from) && !only(obj.connection.from, ["nodeId", "portId"])) || (record(obj.connection.to) && !only(obj.connection.to, ["nodeId", "portId"])))) return failure("INVALID_GRAPH", "Unexpected connection field.");
         if (record(obj.output) && !only(obj.output, ["nodeId", "portId"])) return failure("INVALID_GRAPH", "Unexpected output field.");
@@ -133,6 +137,23 @@ export function createAnaeCore(
             break;
           }
           case "timeline.remove": if (typeof obj.eventId !== "string") return failure("INVALID_GRAPH", "Invalid timeline event ID."); break;
+          case "layer.add": {
+            const layer = obj.layer;
+            if (!record(layer) || typeof layer.id !== "string" || layer.id.length === 0
+              || typeof layer.name !== "string" || typeof layer.locked !== "boolean") {
+              return failure("INVALID_GRAPH", "Invalid layer.");
+            }
+            if (legacyCommand) return failure("INVALID_SCHEMA", "Layers require schemaVersion 0.2.0.");
+            if (layer.locked === true && !allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
+            break;
+          }
+          case "layer.lock.set":
+            if (typeof obj.layerId !== "string" || obj.layerId.length === 0 || typeof obj.locked !== "boolean") {
+              return failure("INVALID_GRAPH", "Invalid layer lock.");
+            }
+            if (legacyCommand) return failure("INVALID_SCHEMA", "Layer locks require schemaVersion 0.2.0.");
+            if (!allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
+            break;
           default: return failure("UNSUPPORTED_CAPABILITY", "Unsupported graph operation.");
         }
         if (operation.type === "node.lock.set" && !allowNodeLock) {
@@ -155,14 +176,32 @@ export function createAnaeCore(
       let connections = [...graph.connections];
       let output = graph.output;
       let timeline = [...graph.timeline];
-      const layerLocked = (id: string | undefined) => { const node = nodes.find(n => n.id === id); return node !== undefined && graph.layers.some(l => l.id === node.layerId && l.locked); };
+      let layers = [...graph.layers];
+      const lockedAtCommandStart = new Set(graph.layers.filter(layer => layer.locked).map(layer => layer.id));
+      const lockedDuringCommand = new Set(lockedAtCommandStart);
+      const layerLocked = (id: string | undefined) => {
+        const node = nodes.find(n => n.id === id);
+        if (node === undefined) return false;
+        return lockedDuringCommand.has(node.layerId ?? "") || layers.some(l => l.id === node.layerId && l.locked);
+      };
       const nodeLocked = (id: string | undefined) => nodes.some(node => node.id === id && node.locked === true);
       const blocked = (id: string | undefined) => layerLocked(id) || nodeLocked(id);
       const lockMessage = (id: string) => layerLocked(id) ? `The layer containing ${id} is locked.` : `The node ${id} is locked.`;
       for (const edit of edits) {
         if (edit.type === "node.add") {
-          if (graph.layers.some(l => l.id === edit.node.layerId && l.locked)) return failure("LOCKED_SCOPE", "The node layer is locked.");
+          if (lockedDuringCommand.has(edit.node.layerId ?? "") || layers.some(l => l.id === edit.node.layerId && l.locked)) return failure("LOCKED_SCOPE", "The node layer is locked.");
           nodes.push(edit.node);
+        } else if (edit.type === "layer.add") {
+          if (layers.some(layer => layer.id === edit.layer.id)) return failure("INVALID_GRAPH", `Layer ${edit.layer.id} already exists.`);
+          if (edit.layer.locked && !allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
+          if (edit.layer.locked) lockedDuringCommand.add(edit.layer.id);
+          layers.push(edit.layer);
+        } else if (edit.type === "layer.lock.set") {
+          if (!allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
+          const index = layers.findIndex(layer => layer.id === edit.layerId);
+          if (index < 0) return failure("NOT_FOUND", `Layer ${edit.layerId} was not found.`);
+          if (edit.locked) lockedDuringCommand.add(edit.layerId);
+          layers[index] = { ...layers[index]!, locked: edit.locked };
         } else if (edit.type === "node.lock.set") {
           const index = nodes.findIndex(node => node.id === edit.nodeId);
           const node = nodes[index];
@@ -216,7 +255,7 @@ export function createAnaeCore(
           timeline = timeline.filter(item => item.id !== edit.eventId);
         }
       }
-      const next = { ...graph, nodes, connections, output, timeline, revision: graph.revision + 1 };
+      const next = { ...graph, nodes, connections, output, timeline, layers, revision: graph.revision + 1 };
       const validation = validateSoundGraph(next, definitions);
       if (!validation.ok) return validation;
 

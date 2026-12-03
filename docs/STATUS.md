@@ -1,20 +1,23 @@
 # 项目状态
 
-最近更新于 2026-12-02。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。已复验素材误绑、时间线撤销、带素材工程跨会话重开，以及采样素材历史的锁定保护。下一项是 [M2-24 峰值表、波形与频谱](development/tasks/m2-24-audio-monitoring.md)。
+最近更新于 2026-12-03。候选输入校验及无素材子图工程的打开、独立调参、撤销、锁定、导出和重开已复验。试用工程可以导入素材，但保存重开会丢失素材绑定，需优先修复。下一轮修保存保护、准备正式工程格式评审，再做声音变体试用。图、命令和事件公共契约为 0.2.0，插件清单和 Plugin API 为 0.1.0。 [当前任务表](development/tasks/README.md#当前顺序)
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
-| 产品与架构 | 正式定位已统一。模块职责、依赖、Domain Pack、插件和 DAW 接入有文字方案。 | [PROJECT](PROJECT.md) · [ARCHITECTURE](ARCHITECTURE.md) |
+| 产品与架构 | 使用 ANAE 品牌，优先游戏音效。SoundGraph 升级完成源码审计与草案，待人工评审。当前产品实现仍以现有浏览器工作流为准。 | [PROJECT](PROJECT.md) · [架构审计](development/soundgraph-upgrade.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
 | 公共契约 | 0.2.0 图、命令和事件契约已评审并实施。保留 0.1.0 Schema、示例和迁移。SDK 的离线渲染时长恢复为按请求渲染，导出所需的额外长度改由调用方读取 `analyzeExportDuration` 决定。端口类型 `control` 与环路校验沿用现有契约，M2-19 未改动 Schema。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) |
-| 本地检查 | 219 项 TypeScript 测试、10 项契约测试、契约类型检查和两套构建通过。浏览器复验了素材绑定历史、工程重开、锁定拒绝和 WAV 逐字节一致。 | [进度与结果](PROGRESS.md) |
-| 引擎与实验页 | 可以查看节点、连线和节点详情。支持本地短指令、低音量试听、参数化激光音和 WAV 下载。 | [启动方法](../README.md#try-the-engine-lab) |
-| Studio、Mock 与 Agent | 正式 Studio、Mock、Agent 和完整运行时事件流待实现。 | [并行任务](development/tasks/README.md) |
+| 本地检查 | 315 项 TypeScript 测试（本轮新增候选校验 1 项、试用引擎 3 项）、11 项契约、11 项 CLAP 测试、契约类型检查和编辑器与 CLAP 构建通过。Chrome 实测试用入口打开候选、调音高、撤销／重做、锁定、保存重开和 WAV 对照；坏候选保留当前工程，普通／带素材旧工程导出与基线一致。 | [进度与结果](PROGRESS.md) |
+| 声源与共振节点 | 新增可调载波频率、调制比和调制指数的 `anae.fm`，以及可调共振频率、T60 和增益的 `anae.modal-resonator`。FM 深度为零与同频正弦逐字节一致；模态改为能量归一化后，低电平同频样例零触顶，两档短激励保留主峰和尾音。 | [M2-29](development/tasks/m2-29-fm-synth.md) · [M2-30](development/tasks/m2-30-modal-resonator.md) · [M2-30b](development/tasks/m2-30b-modal-resonator-headroom.md) |
+| 执行计划与编辑器入口 | Web Audio 新增计划入口，按依赖顺序准备输出信号，旧路径保留；默认编辑器试听、独听、时长和导出使用计划路径，可用 `?render=legacy` 回退。无输出时直接试听／渲染的错误码和消息已与旧路径一致，断开输出仍可编辑。 | [M2-43](development/tasks/m2-43-render-plan-adapter.md) · [M2-44](development/tasks/m2-44-editor-compiled-render-entry.md) · [M2-44b](development/tasks/m2-44b-render-output-diagnostic.md) |
+| 默认入口 | ANAE 编辑器是默认开发和构建入口，支持项目编辑、试听监测、WAV／MP3 导出与带素材工程重开。Engine Lab 已删除，引擎回归直接调用公共包，CLAP 使用独立渲染页。 | [README](../README.md) · [CLAP 渲染页](../benchmarks/clap/README.md) |
+| 子图、公开参数与运行时 | 零输入能量脉冲子图展开为合法 0.2.0 标识，可经 Mixer 或直连输出；公开参数支持默认值、部分编辑、锁定和撤销。`?trial=subgraph` 已复验无素材工程的播放控制和保存重开。试用工程的素材保存待修；正式格式、默认入口和通用 Runtime 待评审／实现。 | [M2-47](development/tasks/m2-47-editor-subgraph-trial.md) · [M2-47b](development/tasks/m2-47b-trial-save-guard.md) · [M2-27](development/tasks/m2-27-macro-parameters.md) · [SoundGraph 规范草案](contracts/soundgraph.md) |
 | 运行模式与导入 | 编辑器可导入 WAV 和 MP3，版本 2 工程可在新会话恢复素材。撤销和重做可恢复素材绑定，受锁定保护的素材保持原样。Agent 模式切换和云端听评待实现。 | [工程素材保存](development/tasks/m2-23-portable-project-assets.md) · [采样编辑历史](development/tasks/m2-22c-sample-binding-history.md) |
 | 插件与外部软件 | 已验证可信本地振荡器模块的注册、发现与渲染。WAV 分轨导入和 FL Studio 兼容性待验证。 | [ADR 0002](adr/0002-plugins-domains-and-adapters.md) |
-| GitHub | 2026-12-02 的整合检查点包含 M2-23 和 M2-22c 锁定修复，发布分支为 `feat/m2-editor-checkpoints`。换设备时以该功能分支为基线。 | [远端功能分支](https://github.com/cks-aoba/AudioForge/tree/feat/m2-editor-checkpoints) · [贡献指南](../CONTRIBUTING.md) |
+| 开源发布 | 本仓库基线没有跟踪根目录许可证文件。代码和声音资产的开源许可待发布前确认。 | [发布路线](ROADMAP.md#m6--开源发布) |
+| GitHub | 审计以功能分支 `feat/m2-editor-checkpoints` 的 `f778259` 为基线。该存档包含 M2-25 和随附的返修记录。 | [存档提交](https://github.com/cks-aoba/AudioForge/commit/f77825920f6f1f5546c84781dbcd7bc15f226722) |
 
-本地分支 `feat/sk-010-modules` 已提交至 M1-05。M2-01 待人工验收后提交。A 先完成整体原型并验收，B 之后按 M3-01 开始 Studio 前端。[编号任务索引](development/tasks/README.md)
+Developer A 先完成 SoundGraph 升级与 Core 稳定性验收，然后进入 ANAE Agent 主开发。Developer B 可提前准备 Mock 和交互原型。 [编号任务索引](development/tasks/README.md)
 
 2026-11-30：用户确认 M2-01 已通过人工验收。M2-02 的接线和直连渲染已实施，浏览器 WAV 对照通过；边界测试和人工听感验收尚未完成，详见 [任务卡](development/tasks/m2-02-graph-wiring.md#2026-11-30--实施与验证记录)。当前目录缺少可用 Git 元数据。
 

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createAnaeCore } from '../../packages/anae-core/src/index.ts';
 import { createPreviewEngine } from '../../packages/sdk/src/index.ts';
 import { createWebAudioRenderer } from '../../packages/renderer-webaudio/src/index.ts';
-import { modules, toneGraph } from '../../apps/engine-lab/src/example.ts';
+import { toneModules as modules, toneGraph } from '../fixtures/tone-graph.ts';
 import type { EngineCommand, GraphOperation, SoundGraph } from '../../packages/contracts/src/index.ts';
 
 test('SDK keeps repeated gain nodes independent and renderer follows the saved output chain', async () => {
@@ -35,3 +35,4 @@ test('SDK keeps repeated gain nodes independent and renderer follows the saved o
     assert.equal(broken.ok, false); if (!broken.ok) assert.equal(broken.error.code, 'UNSUPPORTED_CAPABILITY');
   } finally { globalThis.OfflineAudioContext = original; }
 });
+

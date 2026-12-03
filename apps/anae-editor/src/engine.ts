@@ -1,8 +1,15 @@
 import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
 import { createPluginRegistry } from "../../../packages/plugin-sdk/src/index.ts";
-import { analyzeExportDuration, analyzeGraphDuration, createWebAudioRenderer, type GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
+import {
+  analyzeExportDuration, analyzeGraphDuration, analyzePlanDuration, analyzePlanExportDuration,
+  createPlanWebAudioRenderer, createWebAudioRenderer, validatePreviewRequest, validateRenderRequest,
+  type GraphDuration, type PlanRenderer, type PreviewContextHost, type PreviewObservation,
+} from "../../../packages/renderer-webaudio/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
-import type { NodeDefinition, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
+import {
+  buildExecutionPlan, expandSubgraphs, type ExecutionPlan, type SubgraphDefinition,
+} from "../../../packages/soundgraph/src/index.ts";
+import type { NodeDefinition, PreviewSession, Renderer, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { mixerDefaultInputs, mixerMaxInputs } from "./mixer-inputs.ts";
 import type { SampleAsset } from "./samples.ts";
 import { waveformPlugin } from "./oscillator-plugin.ts";
@@ -11,6 +18,11 @@ const mixerInputs = Array.from({ length: mixerMaxInputs }, (_, index) => ({ id: 
 
 const baseDefinitions: NodeDefinition[] = [
   { id: "anae.sine", version: "0.1.0", description: "Sine oscillator", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "frequency", description: "Frequency", unit: "Hz", minimum: 20, maximum: 8000, default: 440, automatable: true }] },
+  { id: "anae.fm", version: "0.1.0", description: "Two-operator FM: sine carrier and modulator", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Carrier frequency", unit: "Hz", minimum: 20, maximum: 8000, default: 440, automatable: true },
+    { id: "ratio", description: "Modulator-to-carrier frequency ratio", unit: "ratio", minimum: 0.25, maximum: 12, default: 2, automatable: false },
+    { id: "depth", description: "FM depth as modulation index (0 = pure sine)", unit: "ratio", minimum: 0, maximum: 10, default: 2, automatable: false },
+  ] },
   { id: "anae.white-noise", version: "0.1.0", description: "Seeded white noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
   { id: "anae.pink-noise", version: "0.1.0", description: "Seeded pink noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
   { id: "anae.lowpass", version: "0.1.0", description: "Low-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
@@ -49,6 +61,11 @@ const baseDefinitions: NodeDefinition[] = [
     { id: "tailSeconds", description: "Reverb tail", unit: "s", minimum: 0.2, maximum: 3, default: 1, automatable: false },
     { id: "wet", description: "Wet mix", unit: "ratio", minimum: 0, maximum: 1, default: 0.3, automatable: false },
   ] },
+  { id: "anae.modal-resonator", version: "0.1.0", description: "Modal resonator: short excitation into a metallic ring", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "frequency", description: "Fundamental resonance frequency", unit: "Hz", minimum: 40, maximum: 2000, default: 440, automatable: false },
+    { id: "decay", description: "Decay time to -60 dB (T60)", unit: "s", minimum: 0.05, maximum: 1.2, default: 0.6, automatable: false },
+    { id: "gain", description: "Output gain", unit: "linear", minimum: 0, maximum: 1, default: 0.8, automatable: false },
+  ] },
   { id: "anae.compressor", version: "0.1.0", description: "Downward compressor", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
     { id: "threshold", description: "Threshold (dBFS)", unit: "dB", minimum: -60, maximum: 0, default: -24, automatable: false },
     { id: "ratio", description: "Ratio", unit: "ratio", minimum: 1, maximum: 20, default: 4, automatable: false },
@@ -73,7 +90,138 @@ if (!registered.ok) throw new Error(registered.error.message);
 const definitions = registry.definitions();
 const files = new Map<string, Blob>();
 let currentBindings = new Map<string, SampleAsset>();
-type EditorEngine = ReturnType<typeof createPreviewEngine>;
+let observedPreview: PreviewObservation | undefined;
+const previewContextHost: PreviewContextHost = {};
+export type EditorEngine = ReturnType<typeof createPreviewEngine>;
+
+export type EditorRenderPath = "plan" | "legacy";
+export const defaultEditorRenderPath: EditorRenderPath = "plan";
+
+/**
+ * The normal entry uses the plan path. `?render=legacy` is an explicit,
+ * reproducible fallback for comparing or bypassing a plan-path problem; it is
+ * not an automatic fallback, so plan failures stay visible.
+ */
+export function preferredEditorRenderPath(): EditorRenderPath {
+  if (typeof location !== "undefined") {
+    const requested = new URLSearchParams(location.search).get("render");
+    if (requested === "legacy") return "legacy";
+  }
+  return defaultEditorRenderPath;
+}
+export interface EditorPlanTrace {
+  readonly purpose: "preview" | "render" | "duration" | "export-duration";
+  readonly order: readonly string[];
+}
+let activeRenderPath: EditorRenderPath = defaultEditorRenderPath;
+let lastPlanTrace: EditorPlanTrace | undefined;
+let trialCatalog: readonly SubgraphDefinition[] = [];
+let trialActive = false;
+
+/** The base DSP definitions, without any trial subgraph definitions. */
+export function baseNodeDefinitions(): readonly NodeDefinition[] {
+  return definitions;
+}
+export function isTrialEditor(): boolean {
+  return trialActive;
+}
+export function currentTrialCatalog(): readonly SubgraphDefinition[] {
+  return trialCatalog;
+}
+
+function trialCallDefinitions(catalog: readonly SubgraphDefinition[]): NodeDefinition[] {
+  return catalog.map(definition => {
+    const output = definition.outputs[0];
+    if (output === undefined) throw new Error(`Subgraph ${definition.id} has no output.`);
+    return {
+      id: definition.id,
+      version: definition.version,
+      description: definition.description,
+      inputs: [],
+      outputs: [{ id: output.id, kind: output.kind }],
+      parameters: definition.parameters.map(parameter => ({
+        id: parameter.id,
+        description: parameter.description,
+        unit: parameter.unit,
+        minimum: parameter.minimum,
+        maximum: parameter.maximum,
+        default: parameter.default,
+        automatable: false,
+      })),
+    };
+  });
+}
+
+function expandTrialGraph(graph: SoundGraph, catalog: readonly SubgraphDefinition[]): Result<SoundGraph> {
+  return expandSubgraphs(plainGraph(graph), catalog, definitions);
+}
+
+function recordPlan(purpose: EditorPlanTrace["purpose"], plan: ExecutionPlan): void {
+  lastPlanTrace = { purpose, order: plan.order.map(node => node.id) };
+}
+
+/** The editor graph is a Vue proxy; the planner needs a plain structured-clone value. */
+function plainGraph(graph: SoundGraph): SoundGraph {
+  return JSON.parse(JSON.stringify(graph)) as SoundGraph;
+}
+
+/** The last plan actually consumed by preview, render or duration analysis. */
+export function currentPlanTrace(): EditorPlanTrace | undefined {
+  return lastPlanTrace;
+}
+export function currentEditorRenderPath(): EditorRenderPath {
+  return activeRenderPath;
+}
+
+function buildPlanRenderer(
+  storeWav: (wav: Blob) => string, bindings: ReadonlyMap<string, SampleAsset>,
+  prepare?: (graph: SoundGraph) => Result<SoundGraph>,
+): Renderer {
+  const prepareGraph = prepare ?? ((graph: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(graph) }));
+  const planned: PlanRenderer = createPlanWebAudioRenderer(
+    storeWav,
+    registry.resolveRenderer,
+    sampleResolver(bindings),
+    observation => { observedPreview = observation; },
+    previewContextHost,
+  );
+  return {
+    backendId: planned.backendId,
+    async render(request, context) {
+      const valid = validateRenderRequest(request);
+      if (!valid.ok) return valid;
+      const prepared = prepareGraph(request.graph);
+      if (!prepared.ok) return prepared;
+      const plan = buildExecutionPlan(prepared.value, definitions);
+      if (!plan.ok) return plan;
+      recordPlan("render", plan.value);
+      return planned.render({
+        plan: plan.value,
+        durationSeconds: request.durationSeconds,
+        sampleRateHz: request.sampleRateHz,
+        channels: request.channels,
+      }, context);
+    },
+    async startPreview(request, signal) {
+      const valid = validatePreviewRequest(request);
+      if (!valid.ok) return valid;
+      const prepared = prepareGraph(request.render.graph);
+      if (!prepared.ok) return prepared;
+      const plan = buildExecutionPlan(prepared.value, definitions);
+      if (!plan.ok) return plan;
+      recordPlan("preview", plan.value);
+      return planned.startPreview({
+        render: {
+          plan: plan.value,
+          durationSeconds: request.render.durationSeconds,
+          sampleRateHz: request.render.sampleRateHz,
+          channels: request.render.channels,
+        },
+        gain: request.gain,
+      }, signal);
+    },
+  };
+}
 
 /**
  * Resolve samples by node identity. The numeric handle alone is not evidence of
@@ -91,27 +239,82 @@ function sampleResolver(bindings: ReadonlyMap<string, SampleAsset>) {
 
 const initial: SoundGraph = { schemaVersion: "0.2.0", graphId: "anae-editor", revision: 0, seed: 42, layers: [{ id: "main", name: "Main", locked: false }], nodes: [{ id: "osc", moduleId: "anae.sine", moduleVersion: "0.1.0", layerId: "main", parameters: { frequency: 440 } }], connections: [], timeline: [], output: { nodeId: "osc", portId: "audioOut" } };
 
-function buildEngine(graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset>): Result<EditorEngine> {
-  const core = createAnaeCore(graph, definitions, { allowNodeLock: true });
+function buildEngine(
+  graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset>, path: EditorRenderPath,
+  trial?: readonly SubgraphDefinition[],
+): Result<EditorEngine> {
+  const coreDefinitions = trial === undefined
+    ? definitions
+    : [...definitions, ...trialCallDefinitions(trial)];
+  const core = createAnaeCore(graph, coreDefinitions, { allowNodeLock: true, allowLayerLock: true });
   if (!core.ok) return core;
-  const renderer = createWebAudioRenderer(
-    blob => { const id = crypto.randomUUID(); files.set(id, blob); return id; },
-    registry.resolveRenderer,
-    sampleResolver(bindings),
-  );
+  const storeWav = (blob: Blob) => { const id = crypto.randomUUID(); files.set(id, blob); return id; };
+  const usePlan = path === "plan" || trial !== undefined;
+  const renderer = usePlan
+    ? buildPlanRenderer(storeWav, bindings, trial === undefined ? undefined : graph => expandTrialGraph(graph, trial))
+    : createWebAudioRenderer(
+      storeWav,
+      registry.resolveRenderer,
+      sampleResolver(bindings),
+      observation => { observedPreview = observation; },
+      previewContextHost,
+    );
+  activeRenderPath = usePlan ? "plan" : "legacy";
+  lastPlanTrace = undefined;
   return { ok: true, value: createPreviewEngine(core.value, renderer) };
 }
 
-const built = buildEngine(initial, currentBindings);
+const initialPath = preferredEditorRenderPath();
+const built = buildEngine(initial, currentBindings, initialPath);
 if (!built.ok) throw new Error(built.error.message);
 export let engine = built.value;
-export function openEngine(graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset> = new Map()): Result<EditorEngine> {
+export function openEngine(
+  graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset> = new Map(),
+  path: EditorRenderPath = preferredEditorRenderPath(),
+): Result<EditorEngine> {
   const active = new Map(bindings);
-  const next = buildEngine(graph, active);
+  const next = buildEngine(graph, active, path);
   if (!next.ok) return next;
   currentBindings = active;
+  trialActive = false;
+  trialCatalog = [];
   engine = next.value;
   return next;
+}
+
+/**
+ * Trial entry: the edited graph keeps subgraph call nodes, while rendering and
+ * duration analysis expand the current revision through the plan path.
+ */
+export function openTrialEngine(
+  graph: SoundGraph, catalog: readonly SubgraphDefinition[], bindings: ReadonlyMap<string, SampleAsset> = new Map(),
+): Result<EditorEngine> {
+  const active = new Map(bindings);
+  const next = buildEngine(graph, active, "plan", catalog);
+  if (!next.ok) return next;
+  currentBindings = active;
+  trialCatalog = catalog;
+  trialActive = true;
+  engine = next.value;
+  return next;
+}
+export function closePreviewContext(): void {
+  const context = previewContextHost.context;
+  delete previewContextHost.context;
+  if (context !== undefined && context.state !== "closed") {
+    void context.close().catch(() => { /* the context may already be closing */ });
+  }
+}
+export function takePreviewObservation(session: PreviewSession): PreviewObservation | undefined {
+  const observation = observedPreview;
+  if (observation?.session !== session) return undefined;
+  observedPreview = undefined;
+  return observation;
+}
+/** A preview-only engine for a temporary graph snapshot, such as a solo layer. */
+export function previewEngineFor(graph: SoundGraph): Result<EditorEngine> {
+  const snapshot = JSON.parse(JSON.stringify(graph)) as SoundGraph;
+  return buildEngine(snapshot, currentBindings, activeRenderPath, trialActive ? trialCatalog : undefined);
 }
 export function bindSampleNode(nodeId: string, asset: SampleAsset): void {
   currentBindings.set(nodeId, asset);
@@ -131,9 +334,29 @@ export function currentSampleBindings(): ReadonlyMap<string, SampleAsset> {
 }
 export function takeWav(id: string) { const blob = files.get(id); files.delete(id); return blob; }
 export function analyzeDuration(graph: SoundGraph): Result<GraphDuration> {
-  return analyzeGraphDuration(graph, registry.resolveRenderer, sampleResolver(currentBindings));
+  if (activeRenderPath === "legacy" && !trialActive) {
+    return analyzeGraphDuration(graph, registry.resolveRenderer, sampleResolver(currentBindings));
+  }
+  const prepared = trialActive
+    ? expandTrialGraph(graph, trialCatalog)
+    : { ok: true as const, value: plainGraph(graph) };
+  if (!prepared.ok) return prepared;
+  const plan = buildExecutionPlan(prepared.value, definitions);
+  if (!plan.ok) return plan;
+  recordPlan("duration", plan.value);
+  return analyzePlanDuration(plan.value, registry.resolveRenderer, sampleResolver(currentBindings));
 }
 /** Audible end plus the room the closing fade needs, settled onto whole samples. */
 export function analyzeExport(graph: SoundGraph, sampleRateHz: number): Result<GraphDuration> {
-  return analyzeExportDuration(graph, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
+  if (activeRenderPath === "legacy" && !trialActive) {
+    return analyzeExportDuration(graph, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
+  }
+  const prepared = trialActive
+    ? expandTrialGraph(graph, trialCatalog)
+    : { ok: true as const, value: plainGraph(graph) };
+  if (!prepared.ok) return prepared;
+  const plan = buildExecutionPlan(prepared.value, definitions);
+  if (!plan.ok) return plan;
+  recordPlan("export-duration", plan.value);
+  return analyzePlanExportDuration(plan.value, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
 }

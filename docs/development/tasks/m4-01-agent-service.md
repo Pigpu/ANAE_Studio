@@ -1,7 +1,7 @@
 # M4-01 · Agent 后端与模型适配
 
 - **负责人** A。
-- **前置** [M2-31](m2-31-manual-prototype-acceptance.md)。
+- **前置** [SoundGraph 升级和 Core 稳定性验收](../soundgraph-upgrade.md) 与 [M2-31](m2-31-manual-prototype-acceptance.md)。
 - **状态** 已规划。
 
 ## 执行交接
