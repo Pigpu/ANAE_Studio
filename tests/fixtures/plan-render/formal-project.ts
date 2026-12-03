@@ -1,0 +1,1 @@
+export * from '../../../apps/anae-editor/src/formal-project.ts';

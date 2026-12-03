@@ -1,0 +1,282 @@
+import type {
+  Connection, Endpoint, GraphOperation, Id, NodeDefinition, NodeInstance, Result, SoundGraph, Version,
+} from "../../../packages/contracts/src/index.ts";
+import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
+import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
+import { parseProposal, parseToolCalls, type AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
+
+/**
+ * Local draft path for M4-02: a provider proposal is validated against the
+ * explicit tool whitelist and the public SDK module catalog, then applied to a
+ * copy. The source engine is only read, never written.
+ */
+
+export interface DraftEngine {
+  readGraph(graphId: Id): Promise<Result<SoundGraph>>;
+  listModules(): Promise<Result<readonly NodeDefinition[]>>;
+  describeModule(id: Id, version: Version): Promise<Result<NodeDefinition>>;
+}
+
+/** Shared with the backend adapter; kept as an alias for existing imports. */
+export type DraftToolCall = AgentToolCall;
+
+export interface DraftResult {
+  readonly source: SoundGraph;
+  readonly draft: SoundGraph;
+  readonly operations: readonly GraphOperation[];
+  readonly calls: readonly DraftToolCall[];
+  readonly summary: string;
+}
+
+export const DRAFT_INSTRUCTION = "在输出前加一个增益，把音量调低";
+
+export interface DraftBaseline {
+  readonly graphId: string;
+  readonly revision: number;
+}
+
+/** Why a pending draft can no longer be applied, or null when it still can. */
+export function draftStaleReason(current: DraftBaseline, baseline: DraftBaseline): string | null {
+  if (current.graphId !== baseline.graphId) {
+    return `工程已切换（${baseline.graphId} → ${current.graphId}），草稿已丢弃。`;
+  }
+  if (current.revision !== baseline.revision) {
+    return `工程已修改（修订 ${baseline.revision} → ${current.revision}），请重新生成草稿。`;
+  }
+  return null;
+}
+
+function failure(code: "INVALID_GRAPH" | "UNKNOWN_MODULE" | "NOT_FOUND" | "LOCKED_SCOPE" | "UNSUPPORTED_CAPABILITY", message: string): Result<never> {
+  return { ok: false, error: { code, message } };
+}
+
+function layerOf(graph: SoundGraph, nodeId: Id | undefined): Id {
+  const node = graph.nodes.find(item => item.id === nodeId);
+  return node?.layerId ?? graph.layers[0]?.id ?? "main";
+}
+
+function layerLocked(graph: SoundGraph, layerId: Id): boolean {
+  return graph.layers.some(layer => layer.id === layerId && layer.locked);
+}
+
+/**
+ * The mock model. It understands exactly one sentence and derives the insertion
+ * point from the current output, the same information a real model would get.
+ */
+export function mockToolCallsFor(instruction: string, graph: SoundGraph): Result<readonly DraftToolCall[]> {
+  const normalized = instruction.trim();
+  if (normalized !== DRAFT_INSTRUCTION && normalized !== "add a gain before the output and lower the volume") {
+    return failure("UNSUPPORTED_CAPABILITY", `模拟模型只认识「${DRAFT_INSTRUCTION}」。`);
+  }
+  if (graph.output === null) return failure("INVALID_GRAPH", "工程没有输出，无法在输出前插入增益。");
+  const output = graph.output;
+  const layerId = layerOf(graph, output.nodeId);
+  return {
+    ok: true,
+    value: [
+      {
+        tool: "add-node", nodeId: "agent-gain", moduleId: "anae.gain", moduleVersion: "0.1.0",
+        layerId, parameters: { gain: 0.25 },
+      },
+      {
+        tool: "connect", connectionId: `${output.nodeId}-agent-gain`,
+        from: { nodeId: output.nodeId, portId: output.portId },
+        to: { nodeId: "agent-gain", portId: "audioIn" },
+      },
+      { tool: "set-output", output: { nodeId: "agent-gain", portId: "audioOut" } },
+    ],
+  };
+}
+
+function moduleFor(modules: readonly NodeDefinition[], id: Id, version: Version): NodeDefinition | undefined {
+  return modules.find(item => item.id === id && item.version === version);
+}
+
+function buildNode(
+  call: Extract<DraftToolCall, { tool: "add-node" }>, path: string, graph: SoundGraph,
+  modules: readonly NodeDefinition[], description: NodeDefinition,
+): Result<NodeInstance> {
+  const parameters: Record<Id, number> = Object.fromEntries(
+    description.parameters.map(parameter => [parameter.id, parameter.default]),
+  );
+  for (const [key, value] of Object.entries(call.parameters ?? {})) {
+    const declared = description.parameters.find(parameter => parameter.id === key);
+    if (declared === undefined) {
+      return failure("INVALID_GRAPH", `${path}.parameters.${key} is not declared by ${description.id}@${description.version}`);
+    }
+    if (!Number.isFinite(value) || value < declared.minimum || value > declared.maximum) {
+      return failure("INVALID_GRAPH", `${path}.parameters.${key} is outside ${declared.minimum}..${declared.maximum}`);
+    }
+    parameters[key] = value;
+  }
+  const layerId = call.layerId ?? layerOf(graph, graph.output?.nodeId);
+  if (layerLocked(graph, layerId)) {
+    return failure("LOCKED_SCOPE", `${path}.layerId ${layerId} is locked`);
+  }
+  if (modules.every(item => !(item.id === description.id && item.version === description.version))) {
+    return failure("UNKNOWN_MODULE", `${path}.moduleId ${description.id}@${description.version} is not registered`);
+  }
+  return {
+    ok: true,
+    value: { id: call.nodeId, moduleId: call.moduleId, moduleVersion: call.moduleVersion, layerId, parameters },
+  };
+}
+
+function resolvePorts(
+  node: NodeInstance, modules: readonly NodeDefinition[],
+): Result<{ inputs: readonly { id: Id; kind: string }[]; outputs: readonly { id: Id; kind: string }[] }> {
+  const description = moduleFor(modules, node.moduleId, node.moduleVersion);
+  if (description === undefined) {
+    return failure("UNKNOWN_MODULE", `Module ${node.moduleId}@${node.moduleVersion} is not registered`);
+  }
+  const inputs = effectiveInputPorts(node, description);
+  if (!inputs.ok) return inputs;
+  return { ok: true, value: { inputs: inputs.value, outputs: description.outputs } };
+}
+
+/**
+ * Validate the tool calls and build the draft on a copy. The source graph is
+ * read once and never handed to the write path.
+ */
+export async function buildDraft(
+  engine: DraftEngine, graphId: Id, calls: readonly DraftToolCall[],
+): Promise<Result<DraftResult>> {
+  // Re-validate at the boundary: callers may hand over parsed JSON from an
+  // external reply, and a missing endpoint must become an error, not a throw.
+  const parsedCalls = parseToolCalls(calls);
+  if (!parsedCalls.ok) return parsedCalls;
+  const safeCalls = parsedCalls.value;
+  const source = await engine.readGraph(graphId);
+  if (!source.ok) return source;
+  const modules = await engine.listModules();
+  if (!modules.ok) return modules;
+
+  const nodes = new Map<Id, NodeInstance>(source.value.nodes.map(node => [node.id, node]));
+  const connections: Connection[] = [...source.value.connections];
+  let output = source.value.output;
+  const addedNodes: Id[] = [];
+  const addedConnections: Id[] = [];
+  const operations: GraphOperation[] = [];
+
+  for (let index = 0; index < safeCalls.length; index += 1) {
+    const call = safeCalls[index]!;
+    const path = `calls[${index}]`;
+    switch (call.tool) {
+      case "add-node": {
+        if (nodes.has(call.nodeId)) {
+          return failure("INVALID_GRAPH", `${path}.nodeId ${call.nodeId} already exists`);
+        }
+        const described = await engine.describeModule(call.moduleId, call.moduleVersion);
+        if (!described.ok) {
+          return failure("UNKNOWN_MODULE", `${path}.moduleId ${call.moduleId}@${call.moduleVersion} is not registered`);
+        }
+        const node = buildNode(call, path, source.value, modules.value, described.value);
+        if (!node.ok) return node;
+        nodes.set(call.nodeId, node.value);
+        addedNodes.push(call.nodeId);
+        operations.push({ type: "node.add", node: node.value });
+        break;
+      }
+      case "connect": {
+        const from = nodes.get(call.from.nodeId);
+        if (from === undefined) return failure("NOT_FOUND", `${path}.from.nodeId ${call.from.nodeId} does not exist`);
+        const to = nodes.get(call.to.nodeId);
+        if (to === undefined) return failure("NOT_FOUND", `${path}.to.nodeId ${call.to.nodeId} does not exist`);
+        if (from.locked === true || to.locked === true) {
+          return failure("LOCKED_SCOPE", `${path} touches a locked node`);
+        }
+        if (layerLocked(source.value, layerOf(source.value, from.id)) || layerLocked(source.value, layerOf(source.value, to.id))) {
+          return failure("LOCKED_SCOPE", `${path} touches a locked layer`);
+        }
+        const fromPorts = resolvePorts(from, modules.value);
+        if (!fromPorts.ok) return fromPorts;
+        const toPorts = resolvePorts(to, modules.value);
+        if (!toPorts.ok) return toPorts;
+        const outputPort = fromPorts.value.outputs.find(port => port.id === call.from.portId);
+        if (outputPort === undefined) {
+          return failure("INVALID_GRAPH", `${path}.from.portId ${call.from.portId} is not an output of ${from.moduleId}`);
+        }
+        const inputPort = toPorts.value.inputs.find(port => port.id === call.to.portId);
+        if (inputPort === undefined) {
+          return failure("INVALID_GRAPH", `${path}.to.portId ${call.to.portId} is not an input of ${to.moduleId}`);
+        }
+        if (outputPort.kind !== inputPort.kind) {
+          return failure("INVALID_GRAPH", `${path} connects ${outputPort.kind} to ${inputPort.kind}`);
+        }
+        if (connections.some(connection => connection.to.nodeId === call.to.nodeId && connection.to.portId === call.to.portId)) {
+          return failure("INVALID_GRAPH", `${path}.to ${call.to.nodeId}.${call.to.portId} is already connected`);
+        }
+        if (connections.some(connection => connection.id === call.connectionId)) {
+          return failure("INVALID_GRAPH", `${path}.connectionId ${call.connectionId} already exists`);
+        }
+        const connection: Connection = { id: call.connectionId, from: { ...call.from }, to: { ...call.to } };
+        connections.push(connection);
+        addedConnections.push(call.connectionId);
+        operations.push({ type: "connection.add", connection });
+        break;
+      }
+      case "set-output": {
+        const nextOutput = call.output;
+        if (nextOutput !== null) {
+          const node = nodes.get(nextOutput.nodeId);
+          if (node === undefined) return failure("NOT_FOUND", `${path}.output.nodeId ${nextOutput.nodeId} does not exist`);
+          const ports = resolvePorts(node, modules.value);
+          if (!ports.ok) return ports;
+          const port = ports.value.outputs.find(candidate => candidate.id === nextOutput.portId);
+          if (port === undefined || port.kind !== "audio") {
+            return failure("INVALID_GRAPH", `${path}.output.portId ${nextOutput.portId} is not an audio output of ${node.moduleId}`);
+          }
+        }
+        output = nextOutput;
+        operations.push({ type: "output.set", output: nextOutput });
+        break;
+      }
+      default:
+        return failure(
+          "UNSUPPORTED_CAPABILITY",
+          `${path}.tool ${String((call as { tool?: unknown }).tool)} is not an approved tool`,
+        );
+    }
+  }
+
+  if (operations.length === 0) return failure("INVALID_GRAPH", "草稿没有任何修改。");
+  // Reuse Core on a copy so the draft is validated by the same command path as
+  // a normal edit, while the source engine stays untouched.
+  const draftCore = createAnaeCore(
+    JSON.parse(JSON.stringify(source.value)) as SoundGraph,
+    modules.value,
+    { allowNodeLock: true, allowLayerLock: true },
+  );
+  if (!draftCore.ok) return draftCore;
+  const applied = draftCore.value.apply({
+    schemaVersion: "0.2.0",
+    type: "graph.apply",
+    commandId: "agent-draft",
+    graphId,
+    expectedRevision: source.value.revision,
+    operations: operations as [GraphOperation, ...GraphOperation[]],
+  });
+  if (!applied.ok) return applied;
+  const summary = [
+    `在 ${source.value.output?.nodeId ?? "输出"} 前加入增益 ${addedNodes.join("、") || "（无）"}`,
+    addedConnections.length === 0 ? "" : `连线 ${addedConnections.join("、")}`,
+    output === null ? "输出已断开" : `输出改为 ${output.nodeId}.${output.portId}`,
+  ].filter(part => part.length > 0).join("；");
+  return {
+    ok: true,
+    value: { source: source.value, draft: applied.value, operations, calls: safeCalls, summary },
+  };
+}
+
+/**
+ * Entry point for an external reply: validate the proposal envelope and tool
+ * whitelist first, then build the draft. A malformed or unknown tool never
+ * reaches `buildDraft`'s graph logic.
+ */
+export async function buildDraftFromProposal(
+  engine: DraftEngine, graphId: Id, proposal: unknown,
+): Promise<Result<DraftResult>> {
+  const parsed = parseProposal(proposal);
+  if (!parsed.ok) return parsed;
+  return buildDraft(engine, graphId, parsed.value.tools);
+}

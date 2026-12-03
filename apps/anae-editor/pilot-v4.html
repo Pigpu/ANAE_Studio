@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ANAE · v4 隔离试运行</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #10171b; color: #e6efec; font-family: Inter, "Microsoft YaHei", sans-serif; }
+      main { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+      h1 { font-size: 22px; margin: 0; }
+      .warning { padding: 12px 14px; border: 1px solid #8c6b35; border-radius: 6px; color: #f0d39a; background: #241f16; }
+      .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+      button { padding: 8px 12px; border: 1px solid #4c6560; border-radius: 5px; background: #24322f; color: #eaf5ef; cursor: pointer; }
+      button.primary { background: #a8e3c8; color: #102b20; border-color: #a8e3c8; font-weight: 700; }
+      input[type=number] { width: 110px; padding: 5px 7px; background: #172225; color: #eaf5ef; border: 1px solid #40595a; border-radius: 4px; }
+      section { padding: 14px; border: 1px solid #314347; border-radius: 7px; background: #182327; }
+      .node { display: grid; grid-template-columns: 160px 1fr; gap: 8px 14px; padding: 10px 0; border-bottom: 1px solid #2b3c40; }
+      .node:last-child { border-bottom: 0; }
+      .muted { color: #96aaa6; font-size: 13px; }
+      #status { min-height: 24px; color: #b8e0cf; white-space: pre-wrap; }
+      #calls { display: grid; gap: 10px; }
+      .sample { color: #b8d8ff; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>ANAE · v4 子图／采样隔离试运行</h1>
+      <div class="warning">
+        隔离试运行入口，不是默认编辑器，也不是已批准的正式格式。只在开发服务器手动打开；关闭页面即丢弃会话。
+      </div>
+      <div class="toolbar">
+        <input id="file" type="file" accept=".json,.soundgraph">
+        <button id="play" class="primary">试听</button>
+        <button id="stop">停止</button>
+        <button id="export">导出 48 kHz WAV</button>
+        <button id="save">另存为 v4</button>
+      </div>
+      <div id="status">请选择一份 v4 试运行工程。</div>
+      <section>
+        <div class="muted">子图调用</div>
+        <div id="calls"></div>
+      </section>
+      <section>
+        <div class="muted">主画布</div>
+        <div id="host"></div>
+      </section>
+    </main>
+    <script type="module" src="/src/pilot-v4.ts"></script>
+  </body>
+</html>

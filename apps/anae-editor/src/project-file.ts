@@ -36,6 +36,17 @@ export type ProjectResult =
   | { ok: true; project: ProjectFile }
   | { ok: false; error: string };
 
+export interface ProjectMetadata {
+  readonly layout: ProjectLayout;
+  readonly nodeNames: NodeNames;
+  readonly sampleBindings: SampleBindings;
+  readonly assets: readonly ProjectAsset[];
+}
+
+export type ProjectMetadataResult =
+  | { ok: true; metadata: ProjectMetadata }
+  | { ok: false; error: string };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -151,6 +162,59 @@ function validateGraphShape(value: Record<string, unknown>): string | null {
   return null;
 }
 
+function parseLayout(value: unknown): ProjectLayout | string {
+  if (!isRecord(value)) return "工程文件缺少布局。";
+  const layout: ProjectLayout = {};
+  for (const [id, point] of Object.entries(value)) {
+    if (id.length === 0 || !isPoint(point)) return `节点 ${id} 的布局坐标无效。`;
+    layout[id] = { x: point.x, y: point.y };
+  }
+  return layout;
+}
+
+function parseNodeNames(value: unknown, graph: SoundGraph): NodeNames | string {
+  const nodeNames: NodeNames = {};
+  if (value === undefined) return nodeNames;
+  if (!isRecord(value)) return "nodeNames 结构无效。";
+  for (const [id, name] of Object.entries(value)) {
+    if (typeof name !== "string") return `节点 ${id} 的名称无效。`;
+    const trimmed = name.trim();
+    if (trimmed.length > 0 && graph.nodes.some(node => node.id === id)) nodeNames[id] = trimmed;
+  }
+  return nodeNames;
+}
+
+function parseSampleBindings(value: unknown, graph: SoundGraph): SampleBindings | string {
+  const sampleBindings: SampleBindings = {};
+  if (value === undefined) return sampleBindings;
+  if (!isRecord(value)) return "sampleBindings 结构无效。";
+  for (const [id, binding] of Object.entries(value)) {
+    if (!graph.nodes.some(node => node.id === id)) continue;
+    if (!isSampleBinding(binding)) return `节点 ${id} 的素材绑定无效。`;
+    sampleBindings[id] = {
+      assetId: binding.assetId,
+      name: binding.name.trim(),
+      sampleRate: binding.sampleRate,
+      durationSeconds: binding.durationSeconds,
+      channels: binding.channels,
+    };
+  }
+  return sampleBindings;
+}
+
+/** Shared project-wrapper metadata rules used by v1/v2 and the v4 proof reader. */
+export function parseProjectMetadata(value: Record<string, unknown>, graph: SoundGraph): ProjectMetadataResult {
+  const layout = parseLayout(value.layout);
+  if (typeof layout === "string") return { ok: false, error: layout };
+  const nodeNames = parseNodeNames(value.nodeNames, graph);
+  if (typeof nodeNames === "string") return { ok: false, error: nodeNames };
+  const sampleBindings = parseSampleBindings(value.sampleBindings, graph);
+  if (typeof sampleBindings === "string") return { ok: false, error: sampleBindings };
+  const assets = value.assets === undefined ? [] : parseAssets(value.assets);
+  if (typeof assets === "string") return { ok: false, error: assets };
+  return { ok: true, metadata: { layout, nodeNames, sampleBindings, assets } };
+}
+
 export function serializeProject(
   graph: SoundGraph, layout: ProjectLayout, nodeNames: NodeNames = {}, sampleBindings: SampleBindings = {},
   assets: readonly ProjectAsset[] = [],
@@ -183,13 +247,8 @@ export function parseProject(text: string, definitions: readonly NodeDefinition[
     return { ok: false, error: `不支持的工程文件版本：${String(value.fileVersion)}。` };
   }
   if (!isRecord(value.graph)) return { ok: false, error: "工程文件缺少 SoundGraph。" };
-  if (!isRecord(value.layout)) return { ok: false, error: "工程文件缺少布局。" };
-
-  const layout: ProjectLayout = {};
-  for (const [id, point] of Object.entries(value.layout)) {
-    if (id.length === 0 || !isPoint(point)) return { ok: false, error: `节点 ${id} 的布局坐标无效。` };
-    layout[id] = { x: point.x, y: point.y };
-  }
+  const layout = parseLayout(value.layout);
+  if (typeof layout === "string") return { ok: false, error: layout };
 
   const graph = value.graph as unknown as SoundGraph;
   const shapeError = validateGraphShape(value.graph);
@@ -202,30 +261,10 @@ export function parseProject(text: string, definitions: readonly NodeDefinition[
   }
   if (!validation.ok) return { ok: false, error: `${validation.error.code} · ${validation.error.message}` };
 
-  const nodeNames: NodeNames = {};
-  if (value.nodeNames !== undefined) {
-    if (!isRecord(value.nodeNames)) return { ok: false, error: "nodeNames 结构无效。" };
-    for (const [id, name] of Object.entries(value.nodeNames)) {
-      if (typeof name !== "string") return { ok: false, error: `节点 ${id} 的名称无效。` };
-      const trimmed = name.trim();
-      if (trimmed.length > 0 && graph.nodes.some(node => node.id === id)) nodeNames[id] = trimmed;
-    }
-  }
-  const sampleBindings: SampleBindings = {};
-  if (value.sampleBindings !== undefined) {
-    if (!isRecord(value.sampleBindings)) return { ok: false, error: "sampleBindings 结构无效。" };
-    for (const [id, binding] of Object.entries(value.sampleBindings)) {
-      if (!graph.nodes.some(node => node.id === id)) continue;
-      if (!isSampleBinding(binding)) return { ok: false, error: `节点 ${id} 的素材绑定无效。` };
-      sampleBindings[id] = {
-        assetId: binding.assetId,
-        name: binding.name.trim(),
-        sampleRate: binding.sampleRate,
-        durationSeconds: binding.durationSeconds,
-        channels: binding.channels,
-      };
-    }
-  }
+  const nodeNames = parseNodeNames(value.nodeNames, graph);
+  if (typeof nodeNames === "string") return { ok: false, error: nodeNames };
+  const sampleBindings = parseSampleBindings(value.sampleBindings, graph);
+  if (typeof sampleBindings === "string") return { ok: false, error: sampleBindings };
   const assets = value.assets === undefined ? [] : parseAssets(value.assets);
   if (typeof assets === "string") return { ok: false, error: assets };
   return {

@@ -1,0 +1,219 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "anae-editor",
+    "revision": 36,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      },
+      {
+        "id": "layer-dc751d1d-6769-4560-9f6f-53f69e8701c5",
+        "name": "Noise",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "white-f253a59b-fd8b-4410-9d4a-dff9a13cefc9",
+        "moduleId": "anae.white-noise",
+        "moduleVersion": "0.1.0",
+        "layerId": "layer-dc751d1d-6769-4560-9f6f-53f69e8701c5",
+        "parameters": {}
+      },
+      {
+        "id": "lp-43df6f31-fc48-49a2-abc6-e912326b74a6",
+        "moduleId": "anae.lowpass",
+        "moduleVersion": "0.1.0",
+        "layerId": "layer-dc751d1d-6769-4560-9f6f-53f69e8701c5",
+        "parameters": {
+          "frequency": 1200,
+          "resonance": 1
+        }
+      },
+      {
+        "id": "gain-a402849a-4a7a-4d43-9966-4227f7b074a8",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "layer-dc751d1d-6769-4560-9f6f-53f69e8701c5",
+        "parameters": {
+          "gain": 0.18
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.18
+            },
+            {
+              "timeSeconds": 0.25,
+              "value": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "fm-bf0331f7-1976-4e88-964d-a29ce9653954",
+        "moduleId": "anae.fm",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220,
+          "ratio": 2,
+          "depth": 0.5
+        }
+      },
+      {
+        "id": "gain-3d659ff1-b911-4333-9be4-2228fdd7907b",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.35
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.35
+            },
+            {
+              "timeSeconds": 0.25,
+              "value": 0
+            }
+          ]
+        },
+        "locked": false
+      },
+      {
+        "id": "mix-8f52a918-004a-48ed-8cc5-ebbe421595df",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "inputs": 2
+        }
+      },
+      {
+        "id": "pan-fa3d44f9-82d5-4bba-b5d8-ca06810bc553",
+        "moduleId": "anae.pan",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "pan": 0.2
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "cf7b9028-bc7e-44dd-a99b-987632322f49",
+        "from": {
+          "nodeId": "fm-bf0331f7-1976-4e88-964d-a29ce9653954",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "gain-3d659ff1-b911-4333-9be4-2228fdd7907b",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "e671af5a-9444-4a2c-b2ac-8d1e220b68f8",
+        "from": {
+          "nodeId": "gain-3d659ff1-b911-4333-9be4-2228fdd7907b",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix-8f52a918-004a-48ed-8cc5-ebbe421595df",
+          "portId": "in1"
+        }
+      },
+      {
+        "id": "7199d5ca-8f68-4b84-940d-77bf430742a7",
+        "from": {
+          "nodeId": "white-f253a59b-fd8b-4410-9d4a-dff9a13cefc9",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "lp-43df6f31-fc48-49a2-abc6-e912326b74a6",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "f8f30039-22fc-49fe-beac-de344fa9fa34",
+        "from": {
+          "nodeId": "lp-43df6f31-fc48-49a2-abc6-e912326b74a6",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "gain-a402849a-4a7a-4d43-9966-4227f7b074a8",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "47d1b324-c818-43a5-ad23-12756d61c33d",
+        "from": {
+          "nodeId": "gain-a402849a-4a7a-4d43-9966-4227f7b074a8",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix-8f52a918-004a-48ed-8cc5-ebbe421595df",
+          "portId": "in2"
+        }
+      },
+      {
+        "id": "1bb92572-73f9-4148-97cb-1c470455032d",
+        "from": {
+          "nodeId": "mix-8f52a918-004a-48ed-8cc5-ebbe421595df",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "pan-fa3d44f9-82d5-4bba-b5d8-ca06810bc553",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "pan-fa3d44f9-82d5-4bba-b5d8-ca06810bc553",
+      "portId": "audioOut"
+    }
+  },
+  "layout": {
+    "$output": {
+      "x": 1310,
+      "y": 110
+    },
+    "white-f253a59b-fd8b-4410-9d4a-dff9a13cefc9": {
+      "x": 19,
+      "y": 299
+    },
+    "lp-43df6f31-fc48-49a2-abc6-e912326b74a6": {
+      "x": 279,
+      "y": 299
+    },
+    "gain-a402849a-4a7a-4d43-9966-4227f7b074a8": {
+      "x": 539,
+      "y": 299
+    },
+    "fm-bf0331f7-1976-4e88-964d-a29ce9653954": {
+      "x": 39,
+      "y": 39
+    },
+    "gain-3d659ff1-b911-4333-9be4-2228fdd7907b": {
+      "x": 299,
+      "y": 39
+    },
+    "mix-8f52a918-004a-48ed-8cc5-ebbe421595df": {
+      "x": 779,
+      "y": 159
+    },
+    "pan-fa3d44f9-82d5-4bba-b5d8-ca06810bc553": {
+      "x": 1019,
+      "y": 159
+    }
+  }
+}

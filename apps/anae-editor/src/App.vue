@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { Endpoint, Envelope, GraphOperation, Layer, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
 import {
   analyzeDuration, analyzeExport, baseNodeDefinitions, bindSampleNode, closePreviewContext, currentSampleBindings,
@@ -9,6 +9,12 @@ import {
 import {
   isCandidateProjectText, parseCandidateProject, serializeCandidateProject,
 } from "./subgraph-project.ts";
+import { trialPasteBlocker, trialSaveBlocker } from "./trial-save.ts";
+import {
+  generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
+} from "./variants.ts";
+import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
+import { DRAFT_INSTRUCTION, buildDraft, draftStaleReason, mockToolCallsFor } from "./agent-draft.ts";
 import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
 import {
@@ -48,9 +54,32 @@ const trialDefinitions = ref<readonly SubgraphDefinition[]>([]);
 const trialEntryRequested = ref(
   typeof location !== "undefined" && new URLSearchParams(location.search).get("trial") === "subgraph",
 );
+const definitionOpen = ref(false);
+const definitionText = ref('');
+const variantsOpen = ref(false);
+const variantSeed = ref(12345);
+const variantCandidates = ref<readonly VariantCandidate[]>([]);
+const variantError = ref('');
+const variantParentSession = ref<number>();
+const variantAdoptionInFlight = ref(false);
 const activeLayerId = ref('main');
 const soloLayerId = ref<string>();
 const newLayerName = ref('');
+const agentOpen = ref(false);
+const agentBusy = ref(false);
+const agentApplying = ref(false);
+const agentPreviewing = ref(false);
+const agentError = ref('');
+const agentNotice = ref('');
+const agentDraft = ref<{
+  readonly summary: string;
+  readonly operations: readonly GraphOperation[];
+  readonly draft: SoundGraph;
+  readonly baseGraphId: string;
+  readonly baseRevision: number;
+  readonly instruction: string;
+}>();
+let agentPreviewSession: PreviewSession | undefined;
 const layers = computed<readonly Layer[]>(() => graph.value?.layers ?? []);
 const activeLayer = computed(() => layers.value.find(layer => layer.id === activeLayerId.value));
 const activeLayerLabel = computed(() => activeLayer.value?.name ?? '未选择');
@@ -71,6 +100,7 @@ const message = ref("从模块列表拖到画布，或点击模块后点击画�
 const canvas = ref<HTMLElement>();
 const viewport = ref<HTMLElement>();
 const fileInput = ref<HTMLInputElement>();
+const definitionInput = ref<HTMLInputElement>();
 const sampleInput = ref<HTMLInputElement>();
 const rebindInput = ref<HTMLInputElement>();
 const pendingRebindId = ref<string>();
@@ -97,6 +127,7 @@ const durationError = ref('');
 const exportSnapshot = ref<SoundGraph>();
 const exportRevision = ref<number>();
 const projectSession = ref(0);
+const workspaceInspector = ref<HTMLElement>();
 const pan = ref<Point>({ x: 0, y: 0 });
 const zoom = ref(1);
 const gridSize = 20;
@@ -384,7 +415,9 @@ function parameterStep(node: NodeInstance, parameter: NodeDefinition['parameters
   return 0.01;
 }
 const moduleGroups = computed(() => groupModules(
-  trialMode.value ? modules.value : modules.value.filter(module => !module.id.startsWith('anae.subgraph.')),
+  trialMode.value
+    ? modules.value.filter(module => module.id !== 'anae.sample-player')
+    : modules.value.filter(module => !module.id.startsWith('anae.subgraph.')),
 ));
 function defaultLabel(id: string) {
   if (id === '$output') return '输出';
@@ -462,8 +495,16 @@ async function apply(current: SoundGraph, operations: [GraphOperation, ...GraphO
   message.value = '修改已保存。';
   return true;
 }
-function commit(operations: [GraphOperation, ...GraphOperation[]], label: string, afterApply?: () => void): Promise<boolean> {
+function commit(
+  operations: [GraphOperation, ...GraphOperation[]], label: string, afterApply?: () => void,
+  guard?: (current: SoundGraph) => string | null,
+): Promise<boolean> {
   return queueEdit(async current => {
+    const blocked = guard?.(current);
+    if (blocked !== null && blocked !== undefined) {
+      message.value = blocked;
+      return false;
+    }
     const positionsBefore = snapshotPositions();
     const namesBefore = snapshotNames();
     const bindingsBefore = snapshotBindings();
@@ -482,6 +523,115 @@ function commit(operations: [GraphOperation, ...GraphOperation[]], label: string
     redoStack.value = [];
     return true;
   });
+}
+function stopAgentPreview() {
+  agentPreviewSession?.stop();
+  agentPreviewSession = undefined;
+  agentPreviewing.value = false;
+}
+function clearAgentDraft() {
+  const hadDraft = agentDraft.value !== undefined;
+  stopAgentPreview();
+  agentDraft.value = undefined;
+  agentError.value = '';
+  agentNotice.value = hadDraft ? '工程已切换，未应用的 Agent 草稿已丢弃。' : '';
+  agentBusy.value = false;
+  agentApplying.value = false;
+}
+async function openAgentDraft() {
+  agentOpen.value = true;
+  agentError.value = '';
+  agentNotice.value = '';
+  await nextTick();
+  workspaceInspector.value?.scrollTo({ top: 0 });
+}
+async function generateAgentDraft() {
+  if (agentBusy.value || graph.value === undefined) return;
+  const current = graph.value;
+  agentBusy.value = true;
+  agentError.value = '';
+  agentNotice.value = '';
+  stopAgentPreview();
+  try {
+    const calls = mockToolCallsFor(DRAFT_INSTRUCTION, current);
+    if (!calls.ok) { agentError.value = `${calls.error.code} · ${calls.error.message}`; return; }
+    const built = await buildDraft(engine, current.graphId, calls.value);
+    if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
+    agentDraft.value = {
+      summary: built.value.summary,
+      operations: built.value.operations,
+      draft: built.value.draft,
+      baseGraphId: built.value.source.graphId,
+      baseRevision: built.value.source.revision,
+      instruction: DRAFT_INSTRUCTION,
+    };
+    agentNotice.value = `草稿已生成，基于修订 ${built.value.source.revision}；来源为模拟建议，原工程未改变。`;
+  } finally {
+    agentBusy.value = false;
+  }
+}
+async function toggleAgentPreview() {
+  if (agentDraft.value === undefined) return;
+  if (agentPreviewing.value) {
+    stopAgentPreview();
+    agentNotice.value = '已停止试听草稿。';
+    return;
+  }
+  const built = previewEngineFor(agentDraft.value.draft);
+  if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
+  const started = await built.value.startPreview({
+    render: { graph: agentDraft.value.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2 },
+    gain: 1,
+  });
+  if (!started.ok) { agentError.value = `${started.error.code} · ${started.error.message}`; return; }
+  const session = started.value;
+  agentPreviewSession = session;
+  agentPreviewing.value = true;
+  agentNotice.value = '正在试听草稿，原工程未改变。';
+  void session.finished.then(() => {
+    if (agentPreviewSession === session) {
+      agentPreviewSession = undefined;
+      agentPreviewing.value = false;
+    }
+  });
+}
+async function applyAgentDraft() {
+  const pending = agentDraft.value;
+  const current = graph.value;
+  if (pending === undefined || current === undefined || agentApplying.value) return;
+  const stale = draftStaleReason(
+    { graphId: current.graphId, revision: current.revision },
+    { graphId: pending.baseGraphId, revision: pending.baseRevision },
+  );
+  if (stale !== null) {
+    const switched = current.graphId !== pending.baseGraphId;
+    if (switched) clearAgentDraft();
+    agentError.value = stale;
+    return;
+  }
+  agentApplying.value = true;
+  agentBusy.value = true;
+  agentError.value = '';
+  stopAgentPreview();
+  try {
+    const ok = await commit(
+      pending.operations as [GraphOperation, ...GraphOperation[]],
+      '应用 Agent 草稿',
+      () => { agentDraft.value = undefined; agentNotice.value = '已应用草稿；可用 Ctrl+Z 撤销。'; },
+      graph => (graph.revision !== pending.baseRevision ? '工程已修改，草稿已过期。' : null),
+    );
+    if (!ok) agentError.value = message.value;
+  } finally {
+    agentApplying.value = false;
+    agentBusy.value = false;
+  }
+}
+function discardAgentDraft() {
+  if (agentDraft.value === undefined) return;
+  stopAgentPreview();
+  agentDraft.value = undefined;
+  agentError.value = '';
+  agentNotice.value = '已丢弃草稿，工程未改变。';
 }
 function snapshotNames(): NodeNames { return { ...nodeNames.value }; }
 function restoreNames(names: NodeNames) { nodeNames.value = { ...names }; }
@@ -545,6 +695,13 @@ function copySelection() {
 async function pasteSelection() {
   const snapshot = clipboard.value;
   if (!snapshot || !graph.value) return;
+  if (trialMode.value) {
+    const blocker = trialPasteBlocker(snapshot);
+    if (blocker !== null) {
+      message.value = `${blocker}。`;
+      return;
+    }
+  }
   const lockedLayers = new Set(graph.value.layers.filter(layer => layer.locked).map(layer => layer.id));
   if (snapshot.nodes.some(node => node.layerId !== undefined && lockedLayers.has(node.layerId))) {
     message.value = '粘贴已取消：选区包含锁定声层中的节点。';
@@ -681,6 +838,10 @@ function startRenameFromMenu() {
   const id = contextMenu.value?.nodeId;
   closeContextMenu();
   if (id === undefined) return;
+  if (trialMode.value) {
+    message.value = '试用格式不保存节点名称，暂不支持重命名。';
+    return;
+  }
   renaming.value = { nodeId: id, name: nodeNames.value[id] ?? '' };
 }
 function copyFromMenu() {
@@ -704,6 +865,10 @@ function applyRename() {
   const current = renaming.value;
   if (!current) return;
   renaming.value = undefined;
+  if (trialMode.value) {
+    message.value = '试用格式不保存节点名称，未改名。';
+    return;
+  }
   if (!graph.value?.nodes.some(node => node.id === current.nodeId)) return;
   const name = current.name.trim();
   const before = snapshotNames();
@@ -773,6 +938,10 @@ function onWheel(event: WheelEvent) {
 }
 async function addModule(moduleId: string, point: Point) {
   const def = modules.value.find(m => m.id === moduleId); if (!def) return;
+  if (trialMode.value && moduleId === 'anae.sample-player') {
+    message.value = '试用格式不支持素材节点，未添加采样播放器。';
+    return;
+  }
   const id = `${moduleIdPrefix(def.id)}-${crypto.randomUUID()}`;
   positions.value[id] = { x: point.x - 110, y: point.y - 40 };
   const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: activeLayerId.value, parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleName(def.id)}`);
@@ -945,12 +1114,13 @@ function renderError(text: string) {
   return any ? `请至少将一个声音输出连接到${label(any[1]!)}。` : text;
 }
 function stop() { ++playGeneration; controller?.abort(); controller = undefined; session?.stop(); session = undefined; playing.value = false; stopMonitor("idle"); message.value = '试听已停止。'; }
-async function play() {
-  if (!graph.value) return; stop(); const run = playGeneration; const abort = new AbortController(); controller = abort; playing.value = true;
+async function play(previewGraph?: SoundGraph) {
+  const source = previewGraph ?? graph.value;
+  if (!source) return; stop(); const run = playGeneration; const abort = new AbortController(); controller = abort; playing.value = true;
   await queue; if (abort.signal.aborted) return;
   const preview = soloLayerId.value === undefined
-    ? { ok: true as const, value: graph.value }
-    : soloPreviewGraph(graph.value, soloLayerId.value);
+    ? { ok: true as const, value: source }
+    : soloPreviewGraph(source, soloLayerId.value);
   if (!preview.ok) {
     playing.value = false; controller = undefined; stopMonitor("idle");
     message.value = `无法独奏：${preview.error.message}`;
@@ -961,7 +1131,7 @@ async function play() {
     ? Math.min(2, Math.max(0.5, analysis.value.seconds))
     : 0.5;
   let previewEngine = engine;
-  if (soloLayerId.value !== undefined) {
+  if (soloLayerId.value !== undefined || previewGraph !== undefined) {
     const built = previewEngineFor(preview.value);
     if (!built.ok) {
       playing.value = false; controller = undefined; stopMonitor("idle");
@@ -1086,6 +1256,15 @@ function downloadBlob(blob: Blob, name: string) {
 function saveProject() {
   if (!graph.value) return;
   if (trialMode.value) {
+    const blocker = trialSaveBlocker({
+      graph: graph.value,
+      sampleBindings: sampleBindings.value,
+      nodeNames: nodeNames.value,
+    });
+    if (blocker !== null) {
+      message.value = `未保存：${blocker}。画布和未保存的编辑仍保留。`;
+      return;
+    }
     const serialized = serializeCandidateProject(graph.value, positions.value, trialDefinitions.value);
     if (!serialized.ok) {
       message.value = `试用工程保存失败：${serialized.error.code} · ${serialized.error.message}`;
@@ -1143,7 +1322,205 @@ function chooseTrialFile() {
   message.value = '打开带子图调用节点的候选工程；正式默认入口不变。';
   fileInput.value?.click();
 }
-function chooseSample() { sampleInput.value?.click(); }
+function clearVariantState() {
+  variantsOpen.value = false;
+  variantCandidates.value = [];
+  variantError.value = '';
+  variantParentSession.value = undefined;
+  variantAdoptionInFlight.value = false;
+}
+function exportSelectedSubgraph() {
+  if (!trialMode.value || !graph.value) {
+    message.value = '子图封装先在试用入口提供。';
+    return;
+  }
+  if (selectedIds.value.length === 0) {
+    message.value = '请先在画布上框选要封装的节点。';
+    return;
+  }
+  const result = definitionFromSelection(graph.value, selectedIds.value, modules.value, {
+    version: '0.1.0', existingDefinitions: trialDefinitions.value,
+  });
+  if (!result.ok) {
+    message.value = `无法封装：${result.error.message}`;
+    return;
+  }
+  const { id } = result.value;
+  downloadBlob(new Blob([JSON.stringify(result.value, null, 2)], { type: 'application/json' }), `${id}@0.1.0.subgraph.json`);
+  message.value = `已导出子图定义 ${id}@0.1.0，原画布未修改。`;
+}
+function openDefinitionDialog() {
+  if (!trialMode.value) {
+    message.value = '子图定义导入先在试用入口提供。';
+    return;
+  }
+  definitionText.value = '';
+  definitionOpen.value = true;
+}
+function chooseDefinitionFile() { definitionInput.value?.click(); }
+async function importDefinitionFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !graph.value) return;
+  let text: string;
+  try {
+    text = await file.text();
+  } catch (error) {
+    message.value = `无法导入子图：读取文件 ${file.name} 失败（${error instanceof Error ? error.message : String(error)}），当前工程保留。`;
+    return;
+  }
+  await importDefinitionText(text, file.name);
+}
+async function importPastedDefinition() {
+  await importDefinitionText(definitionText.value, '粘贴内容');
+}
+async function importDefinitionText(text: string, source = '子图定义') {
+  if (!graph.value) return;
+  try {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      message.value = `无法导入子图：${source} 不是有效的 JSON，当前工程保留。`;
+      return;
+    }
+    const valid = validateImportedDefinition(parsed, trialDefinitions.value, modules.value);
+    if (!valid.ok) {
+      message.value = `无法导入子图：${valid.error.message}`;
+      return;
+    }
+    const previousCatalog = trialDefinitions.value;
+    const nextCatalog = [...previousCatalog, valid.value];
+    const plain = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
+    const reopened = openTrialEngine(plain, nextCatalog);
+    if (!reopened.ok) {
+      message.value = `无法导入子图：${reopened.error.code} · ${reopened.error.message}`;
+      return;
+    }
+    trialDefinitions.value = nextCatalog;
+    const listed = await engine.listModules();
+    if (listed.ok) modules.value = listed.value;
+    await refresh();
+    const center = visibleWorldCenter();
+    const existingCalls = graph.value?.nodes.filter(node => node.moduleId.startsWith('anae.subgraph.')).length ?? 0;
+    const rowOffset = Math.min(existingCalls, 6) * 170;
+    const parameters = Object.fromEntries(valid.value.parameters.map(parameter => [parameter.id, parameter.default]));
+    const ids = [0, 1].map(() => `call-${crypto.randomUUID()}`);
+    const operations = ids.map((id, index) => ({
+      type: 'node.add' as const,
+      node: {
+        id, moduleId: valid.value.id, moduleVersion: valid.value.version,
+        layerId: activeLayerId.value, parameters,
+      },
+    }));
+    const placed = await commit(operations as [GraphOperation, ...GraphOperation[]], `放置用户子图 ${valid.value.id}`, () => {
+      ids.forEach((id, index) => { positions.value[id] = { x: center.x - 130 + index * 300, y: center.y - 80 + rowOffset }; });
+      setSelection(ids);
+    });
+    if (!placed) {
+      const rolledBack = openTrialEngine(JSON.parse(JSON.stringify(graph.value)) as SoundGraph, previousCatalog);
+      if (rolledBack.ok) {
+        trialDefinitions.value = previousCatalog;
+        await refresh();
+        const modulesResult = await engine.listModules();
+        if (modulesResult.ok) modules.value = modulesResult.value;
+      }
+      message.value = '无法放置子图实例：导入已回退，原工程保留。';
+      return;
+    }
+    definitionOpen.value = false;
+    definitionText.value = '';
+    message.value = `已导入 ${valid.value.id}@${valid.value.version} 并放置两份实例。`;
+  } catch (error) {
+    message.value = `无法导入子图：处理 ${source} 时出错（${error instanceof Error ? error.message : String(error)}），当前工程保留。`;
+  }
+}
+function openVariants() {
+  if (!trialMode.value) {
+    message.value = '声音变体先在子图试用入口提供。';
+    return;
+  }
+  variantsOpen.value = true;
+  variantCandidates.value = [];
+  variantError.value = '';
+  variantParentSession.value = undefined;
+}
+function generateVariantSet() {
+  if (!graph.value) return;
+  const result = generateVariants(graph.value, modules.value, Number(variantSeed.value), 3);
+  if (!result.ok) {
+    variantCandidates.value = [];
+    variantError.value = result.error.message;
+    return;
+  }
+  variantCandidates.value = result.value;
+  variantError.value = '';
+  variantParentSession.value = projectSession.value;
+}
+function variantSummary(candidate: VariantCandidate): string {
+  if (!graph.value) return '';
+  return candidate.changes.map(change => {
+    const node = graph.value!.nodes.find(item => item.id === change.nodeId);
+    const parameter = node ? parameterLabel(node, change.parameterId) : change.parameterId;
+    return `${label(change.nodeId)} ${parameter} ${change.value}`;
+  }).join(' · ');
+}
+async function previewVariant(candidate: VariantCandidate) {
+  if (!graph.value) return;
+  const preview = variantGraph(graph.value, candidate);
+  if (!preview.ok) {
+    variantError.value = '候选已过期，请重新生成。';
+    return;
+  }
+  await play(preview.value);
+}
+async function adoptVariant(candidate: VariantCandidate) {
+  if (!graph.value || variantAdoptionInFlight.value) return;
+  const parentSession = variantParentSession.value;
+  const blockedNow = variantAdoptionBlocker(candidate, graph.value, projectSession.value, parentSession);
+  if (blockedNow !== null) {
+    variantError.value = blockedNow;
+    return;
+  }
+  variantAdoptionInFlight.value = true;
+  let guardMessage: string | null = null;
+  try {
+    stop();
+    const operations = variantOperations(candidate) as [GraphOperation, ...GraphOperation[]];
+    const ok = await commit(
+      operations,
+      `采纳声音变体 ${candidate.index + 1}`,
+      undefined,
+      current => {
+        guardMessage = variantAdoptionBlocker(candidate, current, projectSession.value, parentSession);
+        return guardMessage;
+      },
+    );
+    if (!ok) {
+      variantError.value = guardMessage ?? '采纳失败，请重试。';
+      return;
+    }
+    clearVariantState();
+    message.value = `已采纳候选 ${candidate.index + 1}，可用 Ctrl+Z 一次撤销。`;
+  } finally {
+    variantAdoptionInFlight.value = false;
+  }
+}
+function closeVariants() {
+  stop();
+  variantsOpen.value = false;
+  variantCandidates.value = [];
+  variantError.value = '';
+  message.value = '已关闭声音变体；原工程未修改。';
+}
+function chooseSample() {
+  if (trialMode.value) {
+    message.value = '试用格式不支持素材，未打开导入。';
+    return;
+  }
+  sampleInput.value?.click();
+}
 function rememberSampleBinding(nodeId: string, asset: SampleAsset) {
   sampleBindings.value = { ...sampleBindings.value, [nodeId]: bindingFor(asset) };
   bindSampleNode(nodeId, asset);
@@ -1160,6 +1537,10 @@ async function importSampleFile(event: Event) {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  if (trialMode.value) {
+    message.value = '试用格式不支持素材，未导入；可继续使用子图参数并保存候选。';
+    return;
+  }
   const result = await importSample(file);
   if (!result.ok) {
     message.value = `无法导入素材：${result.error}`;
@@ -1180,6 +1561,10 @@ async function importSampleFile(event: Event) {
   message.value = `已导入 ${asset.name}：${asset.durationSeconds.toFixed(2)} 秒、${asset.sampleRate / 1000} kHz、${asset.channels.length} 声道。`;
 }
 function chooseRebind(nodeId: string) {
+  if (trialMode.value) {
+    message.value = '试用格式不支持素材绑定，未打开重绑。';
+    return;
+  }
   pendingRebindId.value = nodeId;
   rebindInput.value?.click();
 }
@@ -1190,6 +1575,10 @@ async function rebindSampleFile(event: Event) {
   const nodeId = pendingRebindId.value;
   pendingRebindId.value = undefined;
   if (!file || nodeId === undefined) return;
+  if (trialMode.value) {
+    message.value = '试用格式不支持素材绑定，未重绑。';
+    return;
+  }
   if (!graph.value?.nodes.some(node => node.id === nodeId)) {
     message.value = '无法绑定素材：节点已不存在。';
     return;
@@ -1221,6 +1610,10 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   const parsed = parseCandidateProject(text, baseNodeDefinitions());
   if (!parsed.ok) {
     message.value = `无法打开试用工程：${parsed.error.code} · ${parsed.error.message}`;
+    return false;
+  }
+  if (parsed.value.source.graph.nodes.some(node => node.moduleId === 'anae.sample-player')) {
+    message.value = '无法打开试用工程：候选格式不支持素材采样节点。';
     return false;
   }
   const opened = openTrialEngine(parsed.value.source.graph, parsed.value.definitions);
@@ -1256,6 +1649,8 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   projectSession.value += 1;
   trialMode.value = true;
   trialDefinitions.value = parsed.value.definitions;
+  clearVariantState();
+  clearAgentDraft();
   message.value = `已在子图试用入口打开 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
   return true;
 }
@@ -1319,6 +1714,7 @@ async function openFile(event: Event) {
   trialMode.value = false;
   trialDefinitions.value = [];
   trialEntryRequested.value = false;
+  clearVariantState();
   stop();
   closePreviewContext();
   graphId.value = openedGraph.graphId;
@@ -1343,6 +1739,7 @@ async function openFile(event: Event) {
   cancel();
   exportOpen.value = false;
   projectSession.value += 1;
+  clearAgentDraft();
   message.value = `已打开 ${file.name}，修订 ${graph.value?.revision ?? '—'}。`;
 }
 function closeExport(event: PointerEvent) {
@@ -1358,12 +1755,22 @@ watch(() => graph.value?.revision, () => {
 });
 watch(() => graph.value, () => pruneSelection());
 onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
-onBeforeUnmount(() => { stop(); closePreviewContext(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
+onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button class="sample-button" @click="chooseSample">导入素材</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"></div></header>
-  <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="layer-panel"><div class="section-label">声层</div><p class="layer-hint">新节点放入「{{ activeLayerLabel }}」。</p><ul class="layer-list"><li v-for="layer in layers" :key="layer.id" :data-layer-id="layer.id" :data-layer-locked="layer.locked" :class="{ active: layer.id === activeLayerId, solo: layer.id === soloLayerId }"><button type="button" class="layer-pick" :aria-pressed="layer.id === activeLayerId" @click="activeLayerId = layer.id"><strong>{{ layer.name }}</strong><small>{{ layerNodeCount(layer.id) }} 个节点</small></button><button type="button" class="layer-solo" :class="{ active: layer.id === soloLayerId }" :aria-pressed="layer.id === soloLayerId" @click="toggleSolo(layer.id)">{{ layer.id === soloLayerId ? '独奏中' : '独奏' }}</button><button type="button" class="layer-lock" :class="{ active: layer.locked }" :aria-pressed="layer.locked" @click="toggleLayerLock(layer)">{{ layer.locked ? '解锁' : '锁定' }}</button></li></ul><div class="layer-add"><input v-model="newLayerName" type="text" maxlength="40" placeholder="新声层名称" aria-label="新声层名称" @keydown.enter.prevent="addLayer"><button type="button" @click="addLayer">添加声层</button></div><p class="layer-note">独奏只改变试听，不修改工程、修订或导出。</p></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><button class="agent-draft-button" @click="openAgentDraft">Agent 草稿</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
+  <main class="editor-workbench">
+  <aside class="node-library">
+    <h2 id="node-library-title">添加模块</h2>
+    <p>拖到画布，或点击模块后点击空白处。</p>
+    <div class="node-library-list" role="region" aria-labelledby="node-library-title" tabindex="0">
+      <div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div>
+    </div>
+    <div class="node-library-tools" role="region" aria-label="声层与操作提示" tabindex="0">
+      <div class="layer-panel"><div class="section-label">声层</div><p class="layer-hint">新节点放入「{{ activeLayerLabel }}」。</p><ul class="layer-list"><li v-for="layer in layers" :key="layer.id" :data-layer-id="layer.id" :data-layer-locked="layer.locked" :class="{ active: layer.id === activeLayerId, solo: layer.id === soloLayerId }"><button type="button" class="layer-pick" :aria-pressed="layer.id === activeLayerId" @click="activeLayerId = layer.id"><strong>{{ layer.name }}</strong><small>{{ layerNodeCount(layer.id) }} 个节点</small></button><button type="button" class="layer-solo" :class="{ active: layer.id === soloLayerId }" :aria-pressed="layer.id === soloLayerId" @click="toggleSolo(layer.id)">{{ layer.id === soloLayerId ? '独奏中' : '独奏' }}</button><button type="button" class="layer-lock" :class="{ active: layer.locked }" :aria-pressed="layer.locked" @click="toggleLayerLock(layer)">{{ layer.locked ? '解锁' : '锁定' }}</button></li></ul><div class="layer-add"><input v-model="newLayerName" type="text" maxlength="40" placeholder="新声层名称" aria-label="新声层名称" @keydown.enter.prevent="addLayer"><button type="button" @click="addLayer">添加声层</button></div><p class="layer-note">独奏只改变试听，不修改工程、修订或导出。</p></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div>
+    </div>
+  </aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
   <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
     <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
@@ -1404,7 +1811,25 @@ onBeforeUnmount(() => { stop(); closePreviewContext(); window.removeEventListene
       </template>
     </article>
     <article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
-  </div></div><AudioMonitor :state="monitorState" :frame="monitorFrame" /><p class="status" role="status">{{ message }}</p><div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
+  </div></div>
+  <p class="status" role="status">{{ message }}</p>
+  <div ref="workspaceInspector" class="workspace-inspector" role="region" aria-label="试听与工程信息" tabindex="0">
+  <section v-if="agentOpen" class="agent-panel" aria-label="Agent 草稿">
+    <div class="agent-head"><strong>Agent 草稿</strong><span class="agent-source">来源：模拟建议（未配置真实 API）</span></div>
+    <p class="agent-instruction">指令：{{ agentDraft?.instruction ?? '在输出前加一个增益，把音量调低' }}</p>
+    <p v-if="agentError" class="agent-error" role="alert">{{ agentError }}</p>
+    <p v-else-if="agentNotice" class="agent-note">{{ agentNotice }}</p>
+    <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
+    <div class="agent-actions">
+      <button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">生成建议草稿</button>
+      <button type="button" class="agent-preview" :disabled="agentDraft === undefined" @click="toggleAgentPreview">{{ agentPreviewing ? '停止试听' : '试听草稿' }}</button>
+      <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy" @click="applyAgentDraft">应用</button>
+      <button type="button" class="agent-discard" :disabled="agentDraft === undefined" @click="discardAgentDraft">丢弃</button>
+      <button type="button" class="agent-close" @click="agentOpen = false">收起</button>
+    </div>
+  </section>
+  <AudioMonitor :state="monitorState" :frame="monitorFrame" />
+  <div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
   <div class="timeline-panel">
     <strong>工程时间线</strong>
     <span v-if="!timelineEvents.length" class="timeline-empty">暂无事件。门控节点靠开门与关门事件决定何时发声。</span>
@@ -1415,6 +1840,7 @@ onBeforeUnmount(() => { stop(); closePreviewContext(); window.removeEventListene
       <button type="button" @click="addTimelineEvent">添加事件</button>
     </div>
     <span v-else class="timeline-empty">添加一个门控节点后即可安排开门与关门。</span>
+  </div>
   </div></section></main>
   <footer><span>ANAE · AUDIO EDITOR</span><span>工程保存在当前页面会话中，可导出 .soundgraph 文件</span></footer>
   <div v-if="audioExportOpen" class="modal-backdrop" @pointerdown.self="!exporting && (audioExportOpen = false)">
@@ -1432,6 +1858,32 @@ onBeforeUnmount(() => { stop(); closePreviewContext(); window.removeEventListene
       <label v-if="audioFormat === 'mp3'" class="modal-field">码率<select v-model.number="audioBitrate" :disabled="exporting"><option :value="128">128 kbps</option><option :value="192">192 kbps</option></select></label>
       <div class="modal-actions"><button type="button" class="confirm" :disabled="exporting || durationMode === 'error' || durationMode === 'silent'" @click="exportAudio">{{ exporting ? '导出中…' : '导出' }}</button><button type="button" :disabled="exporting" @click="audioExportOpen = false">关闭</button></div>
       <p class="export-status" role="status">{{ exportStatus }}</p>
+    </section>
+  </div>
+  <div v-if="definitionOpen" class="modal-backdrop" @pointerdown.self="definitionOpen = false">
+    <section class="modal definition-modal" role="dialog" aria-modal="true" aria-label="导入子图定义">
+      <h2>导入子图定义</h2>
+      <p class="modal-hint">首版只接受零输入、单音频输出、同一层、两个公开数值参数的纯 DSP 定义。导入后会放置两份实例。</p>
+      <textarea v-model="definitionText" rows="12" style="width:100%;box-sizing:border-box;background:#111b1e;color:#e7efec;border:1px solid #40595a;border-radius:5px;padding:10px;font-family:ui-monospace,monospace" aria-label="子图定义 JSON"></textarea>
+      <div class="modal-actions"><button type="button" class="confirm" @click="importPastedDefinition">导入并放置两份实例</button><button type="button" @click="chooseDefinitionFile">选择定义文件</button><button type="button" @click="definitionOpen = false">取消</button></div>
+    </section>
+  </div>
+  <div v-if="variantsOpen" class="modal-backdrop" @pointerdown.self="closeVariants">
+    <section class="modal variant-modal" role="dialog" aria-modal="true" aria-label="声音变体">
+      <h2>声音变体（试用）</h2>
+      <p class="modal-hint">只变化未锁定子图实例的公开数值参数；同一工程和种子生成同一组候选。试听不会修改原工程。</p>
+      <label class="modal-field">种子<input v-model.number="variantSeed" type="number" min="0" max="4294967295" step="1"></label>
+      <div class="modal-actions"><button type="button" class="confirm" @click="generateVariantSet">生成候选</button><button type="button" @click="closeVariants">丢弃并关闭</button></div>
+      <p v-if="variantError" class="duration-error" role="alert">{{ variantError }}</p>
+      <ul v-if="variantCandidates.length" class="variant-list">
+        <li v-for="candidate in variantCandidates" :key="candidate.id">
+          <strong>候选 {{ candidate.index + 1 }}</strong>
+          <small>{{ variantSummary(candidate) }}</small>
+          <button type="button" @click="previewVariant(candidate)">试听</button>
+          <button type="button" class="confirm" :disabled="variantAdoptionInFlight" @click="adoptVariant(candidate)">采纳</button>
+        </li>
+      </ul>
+      <p v-if="variantCandidates.length" class="modal-hint">父工程修订 {{ graph?.revision ?? '—' }}；手工编辑后旧候选会被拒绝。</p>
     </section>
   </div>
   <aside v-if="detailsOpen && detailsNode" class="details-panel" aria-label="节点详情" @pointerdown.stop>

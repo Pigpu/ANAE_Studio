@@ -1,0 +1,353 @@
+{
+  "format": "anae-subgraph-candidate",
+  "fileVersion": 3,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "m2-50-target",
+    "revision": 7,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "pan-a",
+        "moduleId": "anae.pan",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "pan": -1
+        }
+      },
+      {
+        "id": "pan-b",
+        "moduleId": "anae.pan",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "pan": 1
+        }
+      },
+      {
+        "id": "mix",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "inputs": 2
+        }
+      },
+      {
+        "id": "call-6aab84ea-e772-44e2-ba6b-d8296ecfeb6b",
+        "moduleId": "anae.subgraph.user-071f0ae0f9d58dcd",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 320,
+          "ratio": 2
+        }
+      },
+      {
+        "id": "call-bffc65f9-c247-4b06-8741-93d42e479227",
+        "moduleId": "anae.subgraph.user-071f0ae0f9d58dcd",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220,
+          "ratio": 2
+        }
+      },
+      {
+        "id": "call-c663c3f7-3386-4e90-a37d-2f18c36ccab9",
+        "moduleId": "anae.subgraph.user-e2da34c12fe749a0",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 430,
+          "ratio": 2
+        }
+      },
+      {
+        "id": "call-f7b1f9f4-2465-4f6d-a4d0-03432e1bec86",
+        "moduleId": "anae.subgraph.user-e2da34c12fe749a0",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 330,
+          "ratio": 2
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "a-mix",
+        "from": {
+          "nodeId": "pan-a",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in1"
+        }
+      },
+      {
+        "id": "b-mix",
+        "from": {
+          "nodeId": "pan-b",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in2"
+        }
+      },
+      {
+        "id": "0710e96a-3742-4cb2-8e33-ddfeecb65fd1",
+        "from": {
+          "nodeId": "call-6aab84ea-e772-44e2-ba6b-d8296ecfeb6b",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "pan-a",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "9ed05d7d-ef4b-4f5f-a2fc-2e45d0805b65",
+        "from": {
+          "nodeId": "call-c663c3f7-3386-4e90-a37d-2f18c36ccab9",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "pan-b",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "mix",
+      "portId": "audioOut"
+    }
+  },
+  "layout": {
+    "pan-a": {
+      "x": 40,
+      "y": 120
+    },
+    "pan-b": {
+      "x": 40,
+      "y": 340
+    },
+    "mix": {
+      "x": 360,
+      "y": 220
+    },
+    "$output": {
+      "x": 700,
+      "y": 220
+    },
+    "call-6aab84ea-e772-44e2-ba6b-d8296ecfeb6b": {
+      "x": 1007.5,
+      "y": 299
+    },
+    "call-bffc65f9-c247-4b06-8741-93d42e479227": {
+      "x": 1307.5,
+      "y": 299
+    },
+    "call-c663c3f7-3386-4e90-a37d-2f18c36ccab9": {
+      "x": 1007.5,
+      "y": 639
+    },
+    "call-f7b1f9f4-2465-4f6d-a4d0-03432e1bec86": {
+      "x": 1307.5,
+      "y": 639
+    }
+  },
+  "subgraphDefinitions": [
+    {
+      "schemaVersion": "0.1.0",
+      "id": "anae.subgraph.user-071f0ae0f9d58dcd",
+      "version": "0.1.0",
+      "description": "由 2 个节点封装的用户子图",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audioOut",
+          "kind": "audio"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "fm",
+          "moduleId": "anae.fm",
+          "moduleVersion": "0.1.0",
+          "layerId": "main",
+          "parameters": {
+            "frequency": 220,
+            "ratio": 2,
+            "depth": 0.5
+          }
+        },
+        {
+          "id": "amp",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "main",
+          "parameters": {
+            "gain": 0.4
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "fm-amp",
+          "from": {
+            "nodeId": "fm",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        }
+      ],
+      "parameters": [
+        {
+          "id": "frequency",
+          "description": "fm.frequency",
+          "unit": "Hz",
+          "minimum": 20,
+          "maximum": 8000,
+          "default": 220,
+          "automatable": true,
+          "targets": [
+            {
+              "nodeId": "fm",
+              "parameterId": "frequency",
+              "kind": "parameter",
+              "offset": 0,
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "id": "ratio",
+          "description": "fm.ratio",
+          "unit": "ratio",
+          "minimum": 0.25,
+          "maximum": 12,
+          "default": 2,
+          "automatable": true,
+          "targets": [
+            {
+              "nodeId": "fm",
+              "parameterId": "ratio",
+              "kind": "parameter",
+              "offset": 0,
+              "scale": 1
+            }
+          ]
+        }
+      ],
+      "output": {
+        "nodeId": "amp",
+        "portId": "audioOut"
+      }
+    },
+    {
+      "schemaVersion": "0.1.0",
+      "id": "anae.subgraph.user-e2da34c12fe749a0",
+      "version": "0.1.0",
+      "description": "由 2 个节点封装的用户子图",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audioOut",
+          "kind": "audio"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "fm",
+          "moduleId": "anae.fm",
+          "moduleVersion": "0.1.0",
+          "layerId": "main",
+          "parameters": {
+            "frequency": 330,
+            "ratio": 2,
+            "depth": 0.5
+          }
+        },
+        {
+          "id": "amp",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "main",
+          "parameters": {
+            "gain": 0.4
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "fm-amp",
+          "from": {
+            "nodeId": "fm",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        }
+      ],
+      "parameters": [
+        {
+          "id": "frequency",
+          "description": "fm.frequency",
+          "unit": "Hz",
+          "minimum": 20,
+          "maximum": 8000,
+          "default": 330,
+          "automatable": true,
+          "targets": [
+            {
+              "nodeId": "fm",
+              "parameterId": "frequency",
+              "kind": "parameter",
+              "offset": 0,
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "id": "ratio",
+          "description": "fm.ratio",
+          "unit": "ratio",
+          "minimum": 0.25,
+          "maximum": 12,
+          "default": 2,
+          "automatable": true,
+          "targets": [
+            {
+              "nodeId": "fm",
+              "parameterId": "ratio",
+              "kind": "parameter",
+              "offset": 0,
+              "scale": 1
+            }
+          ]
+        }
+      ],
+      "output": {
+        "nodeId": "amp",
+        "portId": "audioOut"
+      }
+    }
+  ]
+}

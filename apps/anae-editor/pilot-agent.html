@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ANAE · Agent 本地草稿样例</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #10171b; color: #e6efec; font-family: Inter, "Microsoft YaHei", sans-serif; }
+      main { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+      h1 { font-size: 22px; margin: 0; }
+      .warning { padding: 12px 14px; border: 1px solid #8c6b35; border-radius: 6px; color: #f0d39a; background: #241f16; }
+      .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      button { padding: 8px 12px; border: 1px solid #4c6560; border-radius: 5px; background: #24322f; color: #eaf5ef; cursor: pointer; }
+      button.primary { background: #a8e3c8; color: #102b20; border-color: #a8e3c8; font-weight: 700; }
+      input[type=text] { width: 260px; padding: 6px 8px; background: #172225; color: #eaf5ef; border: 1px solid #40595a; border-radius: 4px; }
+      section { padding: 14px; border: 1px solid #314347; border-radius: 7px; background: #182327; }
+      .muted { color: #96aaa6; font-size: 13px; }
+      #status { min-height: 24px; color: #b8e0cf; white-space: pre-wrap; }
+      pre { margin: 6px 0 0; white-space: pre-wrap; font-size: 12px; color: #cfe3dc; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>ANAE · Agent 本地草稿样例（外部回复 → 隔离草稿）</h1>
+      <div class="warning">
+        本地样例入口，不是编辑器功能，也不是正式 Agent 后端。回复来自模拟响应或本地测试服务；草稿建在工程副本上，原始工程只读。只在开发服务器手动打开。
+      </div>
+      <div class="toolbar">
+        <button id="build" class="primary">生成草稿并渲染对照</button>
+        <button id="build-bad">用未知工具演示拒绝</button>
+        <button id="export-original">导出原图 WAV</button>
+        <button id="export-draft">导出草稿 WAV</button>
+      </div>
+      <div class="toolbar">
+        <label class="muted" for="api-base">后端地址（留空使用内置模拟响应）</label>
+        <input id="api-base" type="text" placeholder="http://127.0.0.1:8788">
+      </div>
+      <div id="status">点击「生成草稿并渲染对照」。</div>
+      <section>
+        <div class="muted">指令</div>
+        <pre id="instruction"></pre>
+      </section>
+      <section>
+        <div class="muted">外部回复来源与解析后的工具调用</div>
+        <pre id="calls"></pre>
+      </section>
+      <section>
+        <div class="muted">原工程（只读）</div>
+        <pre id="source"></pre>
+      </section>
+      <section>
+        <div class="muted">草稿（副本）</div>
+        <pre id="draft"></pre>
+      </section>
+      <section>
+        <div class="muted">WAV 对照</div>
+        <pre id="metrics"></pre>
+      </section>
+    </main>
+    <script type="module" src="/src/pilot-agent.ts"></script>
+  </body>
+</html>

@@ -23,6 +23,8 @@ npm run dev
 
 Once the server is running, open the [ANAE editor on port 5173](http://127.0.0.1:5173/). If port 5173 is already in use, startup reports the conflict.
 
+For the editor deployment and smoke-test steps, see the [Developer B handoff](docs/development/developer-b-handoff.md#from-main-deploy). For the model service, see the [Agent backend guide](services/README.md).
+
 Add modules from the left palette, connect their ports, adjust parameters, then click `试听`. The output monitor shows left and right peaks, a fixed-scale waveform, and a logarithmic spectrum. `导出` saves a `.soundgraph` project or renders a WAV or MP3 file. `导入素材` adds a WAV or MP3 sample player.
 
 The editor also supports undo and redo, node and layer locks, timeline gate events, stereo panning, effects, portable projects with embedded assets, and browser import of version 1 and version 2 project files.

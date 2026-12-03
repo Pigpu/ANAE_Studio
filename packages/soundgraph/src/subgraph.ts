@@ -54,6 +54,11 @@ export function isSubgraphModuleId(id: Id): boolean {
   return id.startsWith(subgraphPrefix);
 }
 
+/** Reuse the package's definition validation for the trial authoring UI. */
+export function validateSubgraphDefinition(definition: SubgraphDefinition): Result<void> {
+  return validateDefinition(definition);
+}
+
 function sanitizeIdPart(value: Id, maximum: number): string {
   const safe = value.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "");
   return (safe.length === 0 ? "x" : safe).slice(0, maximum);
@@ -297,6 +302,13 @@ export function expandSubgraphs(
         sameId
           ? `Subgraph ${node.moduleId}@${node.moduleVersion} is not available.`
           : `Unknown subgraph ${node.moduleId}.`,
+      );
+    }
+    const sampleNode = definition.nodes.find(local => local.moduleId === "anae.sample-player");
+    if (sampleNode !== undefined) {
+      return failure(
+        "INVALID_GRAPH",
+        `Subgraph definition ${definition.id}@${definition.version} local node ${sampleNode.id} is an anae.sample-player; call ${node.id} cannot be expanded because the first subgraph scope does not support sample nodes inside a definition.`,
       );
     }
     calls.push({ node, definition });

@@ -130,3 +130,157 @@
 .layer-note{font-size:10px;color:#7f938c;line-height:1.45;margin-top:7px}
 .details-layer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;font-size:12px;color:#a8bcb3}
 .details-layer select{min-width:150px;padding:6px;border:1px solid #5b7269;border-radius:4px;background:#111b1e;color:#e8f2ee}
+.agent-panel{margin:12px 0;padding:12px 14px;border:1px solid #4c6560;border-radius:8px;background:#182327;display:grid;gap:8px}
+.agent-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.agent-source{color:#96aaa6;font-size:12px}
+.agent-instruction{margin:0;color:#cfe3dc;font-size:13px}
+.agent-summary{margin:0;color:#b8e0cf}
+.agent-error{margin:0;color:#f0a0a0}
+.agent-note{margin:0;color:#b8e0cf}
+.agent-actions{display:flex;gap:8px;flex-wrap:wrap}
+.agent-actions button{padding:6px 10px;border:1px solid #4c6560;border-radius:5px;background:#24322f;color:#eaf5ef;cursor:pointer}
+.agent-actions button.agent-apply{background:#a8e3c8;color:#102b20;border-color:#a8e3c8;font-weight:700}
+.agent-actions button:disabled{opacity:.5;cursor:default}
+
+/* Keep the patch in view while the library and inspectors scroll. */
+.app {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: clip;
+}
+
+.app > header,
+.app > footer {
+  flex: 0 0 auto;
+}
+
+.editor-workbench {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.node-library {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 16px 12px 12px 16px;
+}
+
+.node-library h2 {
+  margin-top: 0;
+}
+
+.node-library-list,
+.node-library-tools,
+.workspace-inspector {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #657d75 #192125;
+  scrollbar-gutter: stable;
+}
+
+.node-library-list {
+  flex: 1 1 auto;
+  padding: 0 4px 4px 0;
+}
+
+.node-library-list > .module-group:first-child {
+  margin-top: 10px;
+}
+
+.node-library-tools {
+  flex: 0 0 auto;
+  max-height: 34%;
+  padding-right: 4px;
+  margin-top: 8px;
+}
+
+.node-library-tools .layer-panel {
+  margin-top: 0;
+  padding-top: 10px;
+}
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 20px;
+}
+
+.workspace-head {
+  flex: 0 0 auto;
+}
+
+.workspace .canvas-scroll {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  margin-top: 8px;
+}
+
+.workspace > .status {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-inspector {
+  flex: 0 1 auto;
+  max-height: min(28%, 190px);
+  padding-right: 4px;
+}
+
+.workspace-inspector > :first-child {
+  margin-top: 4px;
+}
+
+@media (max-width: 700px) {
+  .app > header {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .actions button {
+    padding: 6px 8px;
+  }
+
+  .editor-workbench {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 32%) minmax(0, 1fr);
+  }
+
+  .node-library {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid #303a40;
+  }
+
+  .node-library h2 {
+    margin-bottom: 3px;
+  }
+
+  .node-library-tools {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    max-height: none;
+    margin-top: 0;
+  }
+
+  .workspace {
+    padding: 8px 12px;
+  }
+
+  .app > footer {
+    gap: 10px;
+    padding: 6px 12px;
+  }
+}

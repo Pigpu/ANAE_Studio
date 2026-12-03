@@ -451,6 +451,23 @@ test("expanded IDs stay legal and stable for long call and local IDs", () => {
   assert.notEqual(subgraphNodeId(callId, `${localId}-other`), nodeId);
 });
 
+test("rejects a sample player inside a used subgraph definition with call and local node paths", () => {
+  const sampleDefinition: SubgraphDefinition = {
+    ...energyPulseDefinition,
+    parameters: energyPulseDefinition.parameters.filter(parameter => parameter.id !== 'pitchHz'),
+    nodes: energyPulseDefinition.nodes.map(node => node.id === 'osc'
+      ? { ...node, moduleId: 'anae.sample-player', parameters: { sampleId: 1 } }
+      : node),
+  };
+  const expanded = expandSubgraphs(subgraphHostGraph(), [sampleDefinition], planDefinitions);
+  assert.equal(expanded.ok, false);
+  if (expanded.ok) return;
+  assert.equal(expanded.error.code, 'INVALID_GRAPH');
+  assert.match(expanded.error.message, /anae\.subgraph\.energy-pulse@0\.1\.0/);
+  assert.match(expanded.error.message, /local node osc/);
+  assert.match(expanded.error.message, /call pulse-a/);
+});
+
 test("expands public subgraph parameters into internal values for one instance only", () => {
   const host = {
     ...subgraphHostGraph(),

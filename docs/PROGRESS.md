@@ -1,10 +1,203 @@
 # 进度
 
+## 2026-12-04 · 编辑器部署体验交接与 Agent 验收
+
+- 模块列表可单独滚动，画布固定在工作区。构建版 Chrome 在 1440 × 900 把列表滚到底并把混音器拖上画布，画布位置和尺寸保持一致；640 × 800 验证模块点击放置。 [M2-33c](development/tasks/m2-33c-fixed-canvas-and-node-library.md)
+- M4-01 本地 HTTP 服务复验通过，成功和取消都有事件记录。真实文本服务适配已进入源码，当前缺后端凭据，未向真实模型发请求。
+- M4-02 复验未知工具拒绝、模拟和本地 HTTP 测试服务均可生成隔离草稿并导出真实 WAV。M4-03 在默认画布复验生成、试听、应用和撤销；应用只增加一次修订，一次撤销后的 WAV 与应用前逐字节相同。手工改动、切换工程、连续点击与锁定用例通过。
+- 独立发布副本 377 项 TypeScript、11 项 Python 契约、11 项 CLAP、类型检查和两套构建通过。Developer B 从 main 体验现有编辑器；正式 v4 入口继续按 ADR 0005 单独评审。 [部署和复验](development/developer-b-handoff.md#from-main-deploy)
+
+## 2026-12-04 · 真实 Provider 接入、外部回复校验与编辑器应用草稿
+
+- M4-01 新增最小 Agent 后端：`services/agent-runtime` 的 OpenAI 兼容 Provider 与任务服务，`services/api` 的 HTTP 入口（任务、事件、取消、健康检查，没有写图路由）。端点、模型、密钥只从后端环境变量读取，缺配置时入口以退出码 1 停止并说明缺哪一项。离线覆盖缺配置、401、超时、取消、迟到回复和坏返回；本地脚本化测试服务跑通一次 HTTP 往返（5 条事件、3 个工具建议、耗时 121 ms）与一次取消。**真实模型调用未进行**：环境没有任何 `ANAE_AGENT_*` 凭据，连通状态待验。 [任务卡](development/tasks/m4-01-agent-service.md#2026-12-04--真实文本-api-接入凭据未配置) · [记录](../work/m4-01/offline-service-events.json)
+- M4-02 修掉独立复验发现的两处问题：未知工具带 `output` 会被当成改输出，缺端点的连线会抛异常。新增共享的 `packages/agent-tools` 白名单解析器，`add-node`、`connect`、`set-output` 之外的工具有显式拒绝分支，缺字段返回带 `tools[i]` 路径的错误；`buildDraft` 入口再校验一次，外部 JSON 不会走到解引用。浏览器分别用内置模拟回复和本地 HTTP 测试服务生成草稿：两种来源得到同一草稿，原图峰值 32768、草稿 8192，均为 24,000 帧，原工程未变；未知工具被拒且工程不动。 [任务卡](development/tasks/m4-02-agent-tool-calling.md#2026-12-04--外部回复转草稿修复两项验收问题) · [结果](../work/m4-02/m4-02-result.json)
+- M4-03 在正常编辑器加入最小 Agent 草稿入口：生成、试听、应用、丢弃。应用走现有 `commit`，一次 `graph.apply`、一个修订、进入撤销栈。浏览器实测应用后修订 0→1、47,974 个采样改变，一次撤销后 WAV 与撤销前逐字节相同；手工改参、切换工程、连续点击和锁定都给出明确结果且不误提交。草稿来源标注为模拟建议，真实 Provider 待凭据。 [任务卡](development/tasks/m4-03-draft-and-commit.md#2026-12-04--手动应用草稿本地验证) · [结果](../work/m4-03/m4-03-result.json)
+- 当前工作区 377 项 TypeScript 测试（本轮新增 15 项：后端 13、草稿 2）、11 项 Python 契约、契约类型检查和编辑器构建通过。分支 `feat/m2-editor-checkpoints`，本机仍无 `git` 可执行文件；`.git/index` 比对得到 70 个已跟踪文件有改动、0 个缺失，本轮新增 `services/`、`packages/agent-tools/` 与编辑器 Agent 草稿文件。没有提交或推送。
+- 下一项是 Tech Leader 独立复验。M4-01 的真实调用需要项目负责人授权的凭据；真实建议接入草稿与界面后，同一套浏览器脚本可直接复跑。契约层面的三条建议（请求携带工程摘要、建议内容的事件通道、`TIMEOUT` 错误码）仍需评审。
+
+## 2026-12-04 · Agent 取消、真实草稿 WAV 与 v4 回归独立验收
+
+- M4-01b 通过。独立重录六条场景：提交前取消／超时零次写入，提交中按实际结果发出唯一终态，成功先有提交事件，失败不改图。缺节点的新增命令在调用引擎前被拒绝。 [事件记录](../work/tech-leader-m4-api-gate/agent/events.json)
+- M4-02 的本地草稿通过。独立 Chrome 生成草稿并从页面下载原图和草稿两个 48 kHz 双声道 WAV，均为 24,000 帧，峰值由 32768 降至 8192。原工程保持修订 0、一个节点、零连线、原输出。另发现当前试验构建器会把带 `output` 的未知工具误当成改输出，缺端点的连线会抛异常。接真实响应前在 M4-02 补工具白名单和运行时结构校验。 [浏览器状态](../work/tech-leader-m4-api-gate/m4-02/m4-02-result.json) · [WAV 对照](../work/tech-leader-m4-api-gate/wav-review.json) · [异常工具复现](../work/tech-leader-m4-api-gate/agent/tool-boundary.json)
+- M2-52 兼容复验通过。旧工程打开与 WAV 对照通过，v4 隔离页另存重开通过，正常画布仍明确拒绝 v4 并保留工程。正常画布接入仍待审。 [浏览器回归](../work/tech-leader-m4-api-gate/m2-52/m2-52-result.json)
+- 362 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和两套构建通过。音频验收为文件及峰值对照，主观听感待确认。
+- 下一轮先接真实文本 API，再验证真实建议转化为隔离草稿，最后验收用户确认应用及撤销。此路径使用现有图与 SDK，v4 格式审批独立推进。 [任务表](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · v4 接入复核、Agent 取消边界与本地草稿
+
+- M2-52 的审批仍未齐：ADR 0005 还是提议，仓库里没有项目负责人确认格式或 Developer B 完成 Studio 兼容性审阅的记录，因此正常画布的 v4 打开与另存没有接线，本项不计为通过。按验收材料重跑了浏览器回归：正常画布仍拒绝 v4 且当前工程保留，v1 导出与参考 WAV 逐字节相同，v2 编辑、默认另存版本 2、重开后值保留，v4 隔离页改参另存重开与参考 WAV 逐字节相同。 [任务卡](development/tasks/m2-52-formal-project-editor-entry.md#2026-12-03--本轮复核审批仍未齐) · [结果](../work/m2-52/m2-52-result.json)
+- M4-01b 修掉了「任务已结束但工程仍改变」。原因是取消或超时在 `engine.apply` 进行中先写了终态，提交完成后 `run()` 看到终态直接返回。现在任务分 `planning`、`committing`、`ended` 三段：提交前取消或超时不会调用引擎，提交中取消或超时记为 deferred，终态按真实提交结果产生，成功必带 `graph.committed`。缺 `node` 的 `node.add` 等错误在调用引擎前就以 `INVALID_SCHEMA` 拒绝。六条场景写入 `work/m4-01b/events.json`，定向 16 项通过。 [任务卡](development/tasks/m4-01b-agent-commit-boundary.md#2026-12-03--返修与验证记录)
+- M4-02 跑通了本地草稿。模拟模型把「在输出前加一个增益，把音量调低」变成三个工具调用，构建器用公共 SDK 查询 25 个模块、校验端口与参数，在工程副本上生成草稿。浏览器实测原图 24,000 帧、峰值 32768，草稿同样 24,000 帧、峰值 8192（比值 0.250），源工程修订 0、1 个节点、0 条连线保持不变。非法端口、越界参数、未注册模块、重复连线和锁定拒绝由 7 项定向测试覆盖。 [任务卡](development/tasks/m4-02-agent-tool-calling.md#2026-12-03--本地草稿验证记录) · [结果](../work/m4-02/m4-02-result.json)
+- 当前工作区 362 项 TypeScript 测试（新增 16 项）、11 项 Python 契约、契约类型检查和编辑器构建通过。`tests/agent` 本轮加入 `tsconfig.json` 的 include，编辑器构建会检查这组测试。分支 `feat/m2-editor-checkpoints`，本机仍没有可用的 `git` 可执行文件；用 `.git/index` 解析与工作区比对得到 69 个已跟踪文件有改动、0 个缺失，本轮新增 `agent-draft.ts`、`pilot-agent.html`、`pilot-agent.ts` 和 `tests/agent/` 四个文件。没有提交或推送。
+- 下一项是 Tech Leader 统一复验。M2-52 继续等审批；M4-01b 的契约建议（超时错误码、结构化返回、提交中的取消语义）需要契约负责人评审后再进正式后端。
+
+## 2026-12-03 · Core 收尾与 Agent 离线独立验收
+
+- M2-50c 通过。独立 Chrome 复跑不同输出的两份定义导入、四实例调参、拒绝坏定义、撤销和保存重开。两份定义 ID 不同，四类错误给出字段路径，重开保留定义、输出和调过的 316 Hz。旧四实例参考与三次重复导出逐字节一致。新混音保存前后有 10/48,000 个 16 位声道样本相差 1，同一修订连续导出也出现 6、8 个样本相差 1。该工程只在格式、帧数和工程语义相同的前提下接受这类差值，保留逐字节结果。其余可稳定复现的基线保留逐字节要求。浮点差异成因尚未独立定位。 [浏览器与 WAV](../work/tech-leader-m2-50c-52/m2-50c/m2-50c-result.json)
+- M2-52 在当前版本的独立浏览器回归通过：正常画布仍拒绝 v4，原项目保留；普通 v1 WAV 与参考一致，v2 编辑、素材、保存重开和导出一致，隔离页 v4 改参并重开 WAV 一致。正式画布的打开及另存依旧待 ADR 0005 评审。 [回归结果](../work/tech-leader-m2-50c-52/m2-52/m2-52-result.json)
+- M4-01 的七个离线测试和五条事件录制独立复跑通过。追加把提交暂停在写入前再触发取消或超时，随后放行：事件已经出现取消或失败，工程却从修订 0 变为 1，且无提交事件。缺节点字段的新增命令也通过初步校验。新用例转 M4-01b。 [事件记录](../work/tech-leader-m2-50c-52/agent/events.json) · [竞态复现](../work/tech-leader-m2-50c-52/agent-commit-race.json)
+- 346 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查及编辑器与 CLAP 构建通过。主观听感待项目负责人确认。下一轮按 M2-52、M4-01b、M4-02 推进，Agent 项限本地测试。 [任务表](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · M2-50c、M2-52、M4-01 本地自测
+
+- M2-50c 修复了子图输出身份和坏定义提示。同一选区的两份定义输出分别在增益后和增益前，编号从 `anae.subgraph.user-2cd00fd6e9904801`（输出 `amp`，峰值 13107）变为 `anae.subgraph.user-dc2e24579cd1ea96`（输出 `fm`，峰值 32768），两份都能导入同一工程。四实例工程调参后另存重开，调过的 316 保留，WAV 与保存前最大差 1 LSB；已有四实例工程导出与仓库参考 WAV 逐字节相同（`12c38179…`）。`nodes:[null]`、坏端点、坏参数映射、坏连线都给出带路径的提示，画布、修订、定义和历史保持不变。 [任务卡](development/tasks/m2-50c-subgraph-output-identity.md#2026-12-03--实施与验证记录)
+- M2-50c 顺带发现一个测量口径问题：这个四声部混音工程同一修订连续导出会出现最多 1 LSB 的差异，未改动的四实例工程连续三次导出则逐字节相同。是否把 ±1 LSB 作为这类工程的 WAV 对照口径，留给统一复验确认。
+- M2-52 审批状态没有变化，正常画布的 v4 打开和另存仍未接线。本轮补做不改入口的本地复验：正常画布打开 v4 提示「不支持的工程文件版本：4」且修订、卡片不变；v1 与参考 WAV 逐字节相同；v2 带素材工程可编辑、默认另存仍是版本 2、重开值保留；v4 隔离页打开、改参、另存、重开与参考 WAV 逐字节相同。 [任务卡](development/tasks/m2-52-formal-project-editor-entry.md#2026-12-03--待审批下的本地复验记录)
+- M4-01 在测试和示例范围跑通本地替身。一条文本任务按 `agent.started` → `agent.plan` → `graph.committed` → `agent.succeeded` 完成，超时、取消、取消后迟到响应和坏结构都只产生一次终态，失败场景的图与修订不变。新增 7 项测试和离线录制脚本，实际事件流写入 `work/m4-01/events.json`。记录了 4 个契约缺口（超时码、结构化返回、取消边界、历史缺口），都没有改公共契约。 [任务卡](development/tasks/m4-01-agent-service.md#2026-12-03--本地验证记录)
+- 当前工作区 346 项 TypeScript 测试、11 项 Python 契约、契约类型检查和编辑器构建通过。分支 `feat/m2-editor-checkpoints`，本机没有可用的 `git` 可执行文件，状态用 `.git/index` 解析后与工作区逐文件比对得到：68 个已跟踪文件有改动、0 个缺失、`.git` 外新增文件包含本轮与 M2-35 至 M2-52 的源码和文档。没有提交或推送。
+- 下一项是 Tech Leader 统一复验；M2-52 继续等待项目负责人确认格式和 Developer B 的 Studio 兼容性审阅。
+
+## 2026-12-03 · 多定义、可移植交接与 v4 接入材料独立验收
+
+- M2-50b 的原复现通过。220／330 Hz 两份定义使用不同 ID，同一试用画布可导入四实例、分别调参，重开 WAV 与保存前及参考文件逐字节相同。缺整项 `nodes` 的文件明确提示。另发现仅改变同一选区的输出，子图仍共用 ID；直出与经过增益的真实 WAV 峰值分别为 1.0 和 0.4。文件中 `nodes: [null]` 仍会抛出未处理异常。两项转 M2-50c。 [浏览器主流程](../work/tech-leader-m2-52-review/result.json) · [边界](../work/tech-leader-m2-52-edge/edge-result.json) · [WAV](../work/tech-leader-m2-52-review/wav-review.json)
+- M2-51b 技术复验通过。隔离源码副本未带历史 `work/`，从仓库夹具重跑 14 项定向测试、335 项全套、11 项契约、类型检查和构建。真正的 Chrome Web Audio 导出 v1 两层工程及 v4 试验工程，与仓库 WAV 逐字节相同。Developer B 审阅待完成。 [干净副本 WAV](../work/tech-leader-m2-52-review/clean-handoff.json)
+- M2-52 验收材料通过审阅。实际用默认画布打开 v4，提示「不支持的工程文件版本：4」，当前工程未切换。正常画布的 v4 打开和另存有待项目负责人确认格式及 Developer B 审阅。调整验收文档，让隔离验证指向仓库内的复跑指南。 [验收材料](development/v4-editor-acceptance.md)
+- 当前工作区的 335 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和两套构建均通过。音频结论基于实际 WAV，主观听感待人工确认。下一轮 M2-50c、M2-52、M4-01 本地验证。 [任务表](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · M2-50b、M2-51b、M2-52 统一自测
+
+- 335 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建全部通过。
+- M2-50b：内容寻址 ID 区分不同导出，四实例共工程、分别调参、保存重开 WAV 一致；坏 JSON 有具体诊断。
+- M2-51b：仓库夹具和真实后端脚本落地；无 `work/` 干净副本的定向、全套、契约、类型检查和构建通过，真实 WAV 与夹具一致。
+- M2-52：验收矩阵和接入步骤已交付；正常画布 v4 打开／另存未接线，等待格式批准和 Studio 审阅。
+- 公共 SoundGraph 0.2.0、SDK 和默认入口未改；M2-52 的接线明确标记待审批。
+- 证据：[M2-50b](development/tasks/m2-50b-subgraph-export-identity.md#2026-12-03--实施与验证记录) · [M2-51b](development/tasks/m2-51b-portable-sdk-handoff.md#2026-12-03--可移植交接记录) · [M2-52](development/tasks/m2-52-formal-project-editor-entry.md#2026-12-03--验收材料记录) · [v4 验收材料](development/v4-editor-acceptance.md)
+
+## 2026-12-03 · M2-50b 多份自制子图共存
+
+- 自定义子图改用内容寻址 ID（源图、参数、包络和内部连线），不同声音得到不同 ID；导入、保存和重开保持原 ID／版本。
+- 文件与粘贴共用完整结构校验；缺 `nodes`、坏 JSON、重复 ID／版本、采样、事件、跨层和参数不足都给出明确提示，当前画布、定义目录和修订保留。
+- 从 220／330 Hz 两个源工程各导出一份定义，在同一目标工程导入四实例；分别改 A 后左 221→316 Hz、右 326→432 Hz，保存重开 WAV 逐字节一致（`12c38179…`）。
+- 封装测试 5 项、全套 335 项、契约 11 项和编辑器构建通过。[任务卡](development/tasks/m2-50b-subgraph-export-identity.md#2026-12-03--实施与验证记录) · [测量](../work/m2-50b/measurements.json)
+
+## 2026-12-03 · M2-51b 可移植 SDK 交接
+
+- 新增 `tests/fixtures/handoff/`：手动工程、v4 子图＋采样工程、两份不同子图定义、多定义工程及对应 WAV；全部由本仓库生成，README 记录 SHA-256 和来源。
+- 交接文档移除 9 个 `work/` 链接；新增浏览器真实后端脚本 `real-render.mjs` 和 Developer B 验收步骤。
+- 复制不含 `work/` 的仓库、链接 `node_modules` 后：定向 14 项、全套 335 项、契约 11 项、类型检查和编辑器构建通过；真实 Web Audio 导出 `875de0c8…` 和 `3f5aa9dd…`，与夹具逐字节相同。
+- [任务卡](development/tasks/m2-51b-portable-sdk-handoff.md#2026-12-03--可移植交接记录) · [交接文档](development/core-sdk-handoff.md) · [夹具说明](../tests/fixtures/handoff/README.md)
+
+## 2026-12-03 · M2-52 v4 正常编辑器接入验收材料
+
+- 新增 [`v4-editor-acceptance.md`](development/v4-editor-acceptance.md)：识别方式、入口、14 项验收矩阵、正常画布接入步骤、Studio／第三方影响和回退。
+- 当前 v4 读取器、坏字段、未知版本、子图内采样拒绝、顶层采样、名称、布局、v1/v2/v3 回归均有证据；隔离页 v4 改参、另存和新配置重开 WAV 已通过。
+- **正常编辑器画布的 v4 打开和另存未接线**，因为 ADR 0005 仍为提议、项目负责人未确认格式、Developer B 未完成 Studio 兼容性审阅；该项明确标记待审批，不能算已验收。
+- [任务卡](development/tasks/m2-52-formal-project-editor-entry.md#2026-12-03--验收材料记录)
+
+## 2026-12-03 · 工程试运行、子图复用和 SDK 独立验收
+
+- M2-49 隔离试运行通过。子图内采样的定向用例通过，坏绑定被拒且当前项目保留。Chrome 实测 v4 两个子图与顶层采样共存，只改 A 后右声道 24,000 个样本一致，新 Chrome 配置重开 WAV 逐字节一致。v1、v2、v3 与各自的旧 WAV 基线一致，正式生产构建未包含隔离页。 [浏览器](../work/tech-leader-m2-49-51/verified/pilot/pilot-result.json) · [新配置](../work/tech-leader-m2-49-51/verified/fresh/fresh-result.json) · [旧工程](../work/tech-leader-m2-49-51/legacy/legacy-result.json)
+- M2-50 单定义主流程通过。实际从画布封装，在第二工程放两份、连线、调其中一份并导出。另一声道 24,000 个样本一致，保存重开 WAV 逐字节相同。用两份不同源工程分别导出 220、330 Hz 的子图，却得到同一 ID 和版本，第二份导入被拒。文件导入缺字段的 JSON 会抛异常，页面没有新提示。两项由 M2-50b 返修。 [主流程](../work/tech-leader-m2-49-51/verified/author/result.json) · [边界复现](../work/tech-leader-m2-49-51/edge-retry/checks/author-boundaries.json) · [WAV 对照](../work/tech-leader-m2-49-51/wav-review.json)
+- M2-51 的 SDK 流程通过。测试替身与浏览器真实后端均复验模块发现、改参、提交事件、修订冲突和锁定拒绝，真实后端输出 48 kHz WAV。交接文档有 9 个本地 `work/` 路径未纳入 Git，当前只能在持有旧产物的工作区完整复跑，移植转 M2-51b。 [真实 SDK](../work/tech-leader-m2-49-51/sdk/real/sdk-real.json) · [交接样例核对](../work/tech-leader-m2-49-51/handoff-paths.json)
+- 333 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和编辑器／CLAP 构建通过。12 项本轮定向测试通过。WAV 已实测，主观听感待项目负责人确认。下一轮按 M2-50b、M2-51b、M2-52 推进。 [任务表](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · M2-49、M2-50、M2-51 统一自测
+
+- 333 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建全部通过。
+- M2-49：子图内部采样被拒绝；v4 隔离页完成两子图＋顶层采样打开、改 A、另存和新配置重开，右声道与素材绑定保持，坏文件保留当前工程，v1／v2／v3 回归通过。
+- M2-50：从选区导出用户子图定义，第二工程导入并放置两份，A 改参、B 保持，保存重开 WAV 一致。
+- M2-51：十项验收登记、SDK 真实 Core＋测试替身流程、样例／WAV、兼容说明、正式格式状态和 Agent 检查清单已交付。
+- 公共 SDK、SoundGraph 0.2.0、默认入口和正式 v4 接入未改；v4 仅在隔离页验证，等待格式审批。
+- 证据：[M2-49](development/tasks/m2-49-formal-project-pilot.md#2026-12-03--隔离试运行记录) · [M2-50](development/tasks/m2-50-author-reusable-subgraph.md#2026-12-03--试用封装与复用记录) · [M2-51](development/tasks/m2-51-core-sdk-upgrade-handoff.md#2026-12-03--交接记录) · [交接文档](development/core-sdk-handoff.md)
+
+## 2026-12-03 · M2-49 子图内采样与 v4 隔离试运行
+
+- `expandSubgraphs` 和 v3→v4 迁移拒绝子图定义内部的采样节点，诊断带定义版本、局部节点和调用实例；顶层采样节点继续按普通工程规则工作。
+- 新增隔离页 `apps/anae-editor/pilot-v4.html`，只在开发服务器手动打开；v4 样例包含两份纯 DSP 子图、一个顶层内嵌 WAV 采样节点。
+- 浏览器实测：A 音高 660→550，左声道 663→547 Hz，B 和采样所在右声道逐样本不变；另存后新 Chrome 配置重开，24,000 帧 WAV 逐字节相同（`875de0c8…`）。
+- 坏素材引用被拒且当前工程保留；v1／v2／v3 重新打开并分别对照旧 WAV。全套 333 项、契约 11 项、类型检查和编辑器构建通过。[任务卡](development/tasks/m2-49-formal-project-pilot.md#2026-12-03--隔离试运行记录) · [WAV 测量](../work/m2-49/measurements.json)
+
+## 2026-12-03 · M2-50 从选区封装和复用子图
+
+- 新增 `subgraph-author.ts` 和试用页头「导出子图」「导入子图」：从选区生成零输入、单输出、两个公开参数的版本化定义；导入支持粘贴／文件，并一次放置两份实例。
+- 拒绝外部入边、多出口、采样、嵌套、事件、跨声层、少于两个参数和重复 ID／版本；导出不改原画布，导入失败回退定义与工程。
+- 实测：源工程导出 `anae.subgraph.user-custom@0.1.0`，第二工程导入两份；只改 A 频率 220→550，左声道 221→547 Hz，B 右声道 24,000 采样逐样本不变；保存重开 WAV 逐字节一致（`a887aebb…`）。
+- 定义测试 3 项、全套 333 项、契约 11 项和编辑器构建通过。[任务卡](development/tasks/m2-50-author-reusable-subgraph.md#2026-12-03--试用封装与复用记录) · [测量](../work/m2-50/measurements.json)
+
+## 2026-12-03 · M2-51 Core／SDK 交接
+
+- 新增 [`core-sdk-handoff.md`](development/core-sdk-handoff.md)：十项验收逐项证据、样例与 WAV、兼容状态、正式格式审批状态、待确认事项和 Agent 开工检查清单。
+- 新增 SDK 交接测试：真实 Core + 公共 SDK + 测试替身渲染器，覆盖模块查询、读图、有效改参、`lastCommit`、过期修订和锁定拒绝。
+- 真实 Web Audio 适配器证据沿用 M2-31／M2-42／M2-46／M2-49 的 WAV；公共 SoundGraph 0.2.0、SDK 方法名和命令格式未改，v4 仍是待评审提案。[任务卡](development/tasks/m2-51-core-sdk-upgrade-handoff.md#2026-12-03--交接记录)
+
+## 2026-12-03 · 迁移返修、变体队列和手动编辑器独立验收
+
+- M2-48b 原故障通过复验。迁移的 6 项定向测试从仓库外运行通过；旧有损顶层采样、损坏字段和挂空绑定被拒绝。v3 和 v4 合法样例在 Chrome 渲染的 48 kHz 双声道 WAV 逐字节一致。另发现采样节点放在子图定义内部时仍会被放行，展开成两个没有绑定的采样节点。正式接入前由 M2-49 补齐。 [迁移复验](../work/tech-leader-m2-31/migration/result.json) · [子图内采样复现](../work/tech-leader-m2-31/migration/nested-sample-boundary.json)
+- M2-28b 独立复验通过。连续采纳只有一次提交，一次撤销恢复原 WAV；队列前的手工编辑保留，换同 ID、同修订工程后旧候选清空。变体另存重开 WAV 与保存前一致。 [浏览器结果](../work/tech-leader-m2-31/variant/result.json)
+- M2-31 技术复验通过。用独立 Chrome 从空画布制作两层、七节点工程，复验拖线、包络、锁定、独奏、复制、删除和撤销重做。用新的 Chrome 配置打开该次实际保存的工程，48 kHz 双声道、12,000 帧 WAV 逐字节相同。带素材 v2、试用变体和坏文件保护通过。FM 与模态共振 WAV 已复跑并测量；项目负责人听感待确认。 [画布操作](../work/tech-leader-m2-31/main/build-result.json) · [重开](../work/tech-leader-m2-31/fresh-verified/fresh-result.json) · [兼容](../work/tech-leader-m2-31/compat/compat-result.json) · [WAV 对照](../work/tech-leader-m2-31/wav-review.json)
+- 全套 326 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查、编辑器与 CLAP 构建通过。下一轮按 M2-49、M2-50、M2-51 推进；正式 v4 接入和 Agent 主开发各有评审关口。 [任务表](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · M2-48b、M2-28b、M2-31 统一自测
+
+- 326 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建全部通过。
+- M2-48b：早期有损 v3、损坏 v4 的字段／引用被拒绝；合法 v1／v2／v3→v4 保留名称、素材、绑定、定义、参数、布局和 WAV；测试从仓库外绝对路径也通过。
+- M2-28b：双采纳只提交一次，单次撤销恢复父 WAV；前置手工编辑保留、旧候选过期拒绝；同 ID／同修订切换清空候选；保存重开 WAV 一致。
+- M2-31：从空画布完成两层手动工程、组复制／批量删除／撤销重做、锁定和独奏；新 Chrome 配置重开 WAV 逐字节相同；带素材、试用变体、坏文件保护及 FM／模态试听用例已交付。
+- 公共 SDK、正式 v4 入口和文件版本未改；工作区改动保留，等待 Tech Leader 统一复验和项目负责人听感确认。
+- 证据：[M2-48b](development/tasks/m2-48b-formal-migration-validation.md#2026-12-03--实施与验证记录) · [M2-28b](development/tasks/m2-28b-variant-adoption-queue.md#2026-12-03--实施与验证记录) · [M2-31](development/tasks/m2-31-manual-prototype-acceptance.md#2026-12-03--手动整体验收记录) · [复跑说明](../work/m2-31/README.md)
+
+## 2026-12-03 · M2-48b 迁移与正式字段校验
+
+- v3 迁移遇到残留采样节点但无素材／绑定的文件直接拒绝，诊断带 `graph.nodes[索引] (节点 ID)`；源文件只读。合法 v3 → v4 仍通过。
+- v4 读取复用普通工程布局、名称、绑定、素材规则，并拒绝数值名称、`null` 绑定、`[null]` 素材、非法布局、未知引用、坏 base64 和挂空素材引用；v2 缺失素材恢复保留，故意留空的采样节点仍可读。
+- 测试夹具改为模块相对定位；从 `C:\` 以绝对路径运行 `formal-project.test.ts` 6 项通过。全套 326 项、契约 11 项、类型检查和编辑器构建通过。
+- v3／v4 合法迁移 WAV 仍为 5,760 帧、23,084 字节、`865f0e28…`。[任务卡](development/tasks/m2-48b-formal-migration-validation.md#2026-12-03--实施与验证记录) · [结果](../work/m2-48/result.json)
+
+## 2026-12-03 · M2-28b 变体采纳队列保护
+
+- 采纳增加进行中标记、项目会话和父修订的队列内复核；连续触发两个候选只提交一次，排在候选前的手工编辑保留并被判过期，成功切换工程（含同 ID／同修订文件）清空旧候选。
+- Chrome 实测：双触发修订 7→8，一次撤销恢复 660／0.4 且 WAV 回到基线；手工编辑 700 后旧候选被拒；同 ID 同修订文件打开后候选清空；采纳后另存重开 WAV 逐字节一致。
+- 变体测试 3 项、全套 326 项、契约 11 项和编辑器构建通过。[任务卡](development/tasks/m2-28b-variant-adoption-queue.md#2026-12-03--实施与验证记录) · [结果](../work/m2-28b/result.json)
+
+## 2026-12-03 · M2-31 手动编辑器整体验收样例
+
+- 默认编辑器从空画布手动制作两层、7 节点、6 条节点连线加输出的短音效；实际完成摆点、拖线、改参、两个增益包络、锁定／解锁、Noise 独奏、框选两节点复制粘贴（7→9）、批量删除（9→7）、撤销删除和粘贴、参数撤销／重做。
+- 保存前导出 48 kHz 双声道 12,000 帧 WAV（`3f5aa9dd…`）；新 Chrome 配置重开后导出逐字节相同。
+- 兼容复验：带素材 v2、子图试用变体重开 WAV 与各自基线一致；坏候选提示 `INVALID_SCHEMA` 且当前修订／参数／画布不变。FM 与模态共振试听 WAV 和测量已附。
+- [任务卡](development/tasks/m2-31-manual-prototype-acceptance.md#2026-12-03--手动整体验收记录) · [复跑说明](../work/m2-31/README.md) · [测量](../work/m2-31/measurements.json)
+
+## 2026-12-03 · 保存保护、格式迁移与声音变体独立验收
+
+- M2-47b 通过。Chrome 确认试用工程拒绝导入和改名，画布及修订保留。无素材试用工程保存重开、普通带素材 v2 工程重绑后保存重开，导出的 WAV 均与各自重开前逐字节相同。M2-47 的试用保存阻塞解除。 [浏览器结果](../work/tech-leader-m2-28-48/m2-47b/result.json)
+- M2-48 的合法迁移样例通过。v3 与 v4 只读样例各渲染 48 kHz 双声道 5,760 帧，WAV 逐字节相同。复验发现修复前已丢素材的 v3 仍可被迁移并标为成功，v4 读取器也接受类型错误的名称、绑定与素材条目。迁移定向测试从仓库外单独运行时，3 项因样例定位报 `ENOENT`。需完成 M2-48b 后再评审正式接入。 [合法迁移](../work/tech-leader-m2-28-48/m2-48/result.json) · [失败边界](../work/tech-leader-m2-28-48/migration-boundaries.json)
+- M2-28 主流程通过。同种子两次生成一致，试听和丢弃保持父图；单次采纳与撤销、保存重开均通过真实 WAV 对照。在同一浏览器回调内连续提交两个候选，修订从 7 跳到 9，一次撤销只回到第一个候选。整项等待 M2-28b。 [浏览器结果](../work/tech-leader-m2-28-48/m2-28/result.json) · [重复采纳](../work/tech-leader-m2-28-48/edges/duplicate-adoption.json) · [WAV 对照](../work/tech-leader-m2-28-48/wav-review.json)
+- 324 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建均通过。独立复验覆盖播放控制及实际文件内容；主观听感留给项目负责人。
+- 下一轮依次修复迁移边界、保护变体采纳，然后用现有入口准备多层音效的手动整体验收。 [当前顺序](development/tasks/README.md#当前顺序)
+
+## 2026-12-03 · M2-47b、M2-48、M2-28 统一自测
+
+- 324 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建全部通过。
+- M2-47b：试用导入／重绑／采样节点粘贴／改名被明确拒绝；保存兜底检查素材、绑定和名称，不写有损文件。带素材 v2 工程重绑、保存、新会话重开 WAV 逐字节一致。
+- M2-48：ADR 0005 和规范提案给出 `anae-project`／`fileVersion: 4` 字段、v1／v2／v3／v4 兼容矩阵、Studio／第三方影响和回退；只读迁移测试保留调用、定义、参数、布局、名称、素材和计划，v3／v4 渲染 WAV 相同。
+- M2-28：种子 424242 两次生成一致；试听／丢弃不改父图；手工编辑后旧候选被拒绝；采纳一次提交、一次撤销；同候选再次采纳和保存重开 WAV 逐字节相同；候选 1 与父工程频率／峰值可测不同。
+- 公共 SDK、SoundGraph 0.2.0、默认入口和正式写入未改；v4 与声音变体正式入口等待评审。
+- 证据：[M2-47b](development/tasks/m2-47b-trial-save-guard.md#2026-12-03--实施与验证记录) · [M2-48](development/tasks/m2-48-editor-project-format-review.md#2026-12-03--评审材料与验证记录) · [M2-28](development/tasks/m2-28-seeded-variants.md#2026-12-03--试用闭环实施与验证记录) · [保存保护](../work/m2-47b/result.json) · [迁移](../work/m2-48/result.json) · [变体](../work/m2-28/result.json)
+
+## 2026-12-03 · M2-47b 试用保存保护
+
+- 试用入口阻止素材导入、重绑、采样节点放置／粘贴和改名；保存前兜底拒绝采样节点、素材绑定和自定义名称，只提示具体原因，不写文件、不重置画布或修订。
+- Chrome 复验：投放 WAV 被拒绝且无采样节点，修订仍为 7；重命名被拒绝且无改名窗口；保存重开仍无素材、WAV 一致；普通带素材工程重绑 `tone-05.wav`、保存、新会话重开后绑定和 WAV 一致。
+- 试用保存测试 2 项、全套 324 项、契约 11 项、类型检查和编辑器构建（46 modules）通过。[任务卡](development/tasks/m2-47b-trial-save-guard.md#2026-12-03--实施与验证记录) · [结果](../work/m2-47b/result.json)
+
+## 2026-12-03 · M2-48 正式工程格式与迁移评审材料
+
+- 新增 [ADR 0005](adr/0005-editor-project-subgraphs.md) 和 [SoundGraph 规范提案](contracts/soundgraph.md#正式工程格式提案待评审)：`anae-project`／`fileVersion: 4`，保存调用图、`layout`、`nodeNames`、`sampleBindings`、`assets` 和精确版本定义，展开图按需生成。
+- 给出 v1／v2／v3 试用／v4 正式／未知版本的打开、保存、另存、拒绝和恢复矩阵；说明 Studio、SDK、第三方工具及素材／名称／布局的无损规则。
+- 只读迁移：v3 → v4 保留调用 ID、定义、参数和布局；v1／v2 → v4 保留名称、素材和绑定；未知版本、缺定义拒绝。迁移测试 4 项、全套 324 项、契约 11 项和类型检查通过；v3／v4 各渲染 0.12 秒 WAV 逐字节相同（`865f0e28…`）。
+- [任务卡](development/tasks/m2-48-editor-project-format-review.md#2026-12-03--评审材料与验证记录) · [迁移 WAV](../work/m2-48/result.json)
+
+## 2026-12-03 · M2-28 声音变体试用闭环
+
+- 试用入口新增「声音变体」：种子 424242 生成 3 个候选，只改未锁定调用节点的公开数值参数；同种子两次生成完全一致，锁定节点／声层自动排除。
+- 试听和丢弃不改父修订或 WAV；候选打开时手工改 A 后，旧候选采纳被“候选已过期”拒绝；采纳候选 1 一次提交、一次撤销，父 WAV 恢复。
+- 候选 1 采纳后 A `1602 Hz／0.21`、B `173 Hz／0.52`；左声道约 1600 Hz、右声道约 168 Hz，与基线 663／326 Hz 可测不同；同候选再次采纳和保存重开 WAV 逐字节相同（`dbfaa817…`）。
+- 变体测试 3 项、全套 324 项、契约 11 项和编辑器构建通过。[任务卡](development/tasks/m2-28-seeded-variants.md#2026-12-03--试用闭环实施与验证记录) · [结果](../work/m2-28/result.json) · [测量](../work/m2-28/measurements.json)
+
 ## 2026-12-03 · 子图试用编辑器独立验收
 
 - M2-46b 通过。将工作目录切到不含 `work/` 的临时目录后运行候选文件定向测试，5 项通过。编辑器拒绝缺修订号的候选，保留当前工程。
-- M2-47 无素材主流程及 M2-27 试用交付复验通过。Chrome 从磁盘打开两个子图实例，实测开始／停止、单项改参、锁定、撤销和重做。48 kHz 双声道 WAV 共 5,760 帧。只改 A 音高时，其左声道约 659.9 → 550.0 Hz，B 右声道 5,760 个样本完全相同。新 Chrome 配置重开后，WAV 与保存前逐字节相同。默认入口提示使用试用入口，普通和带素材旧工程的导出均与各自基线逐字节相同。播放操作及文件内容已复验，主观听感未评估。 · [新配置重开](development/verification/m2-47/fresh-profile.json) · [WAV 测量](development/verification/m2-47/wav-review.json)
-- M2-47 整体待返修。试用项目导入 WAV 后，采样卡片显示文件名，导出提示成功。重开后同一节点显示「未绑定」。候选文件没有素材字节和绑定，素材必须重新绑定。普通 v2 带素材工程的既有样例复验通过。 [浏览器复现](development/verification/m2-47/asset-loss.json) · [M2-47b](development/tasks/m2-47b-trial-save-guard.md)
+- M2-47 无素材主流程及 M2-27 试用交付复验通过。Chrome 从磁盘打开两个子图实例，实测开始／停止、单项改参、锁定、撤销和重做。48 kHz 双声道 WAV 共 5,760 帧。只改 A 音高时，其左声道约 659.9 → 550.0 Hz，B 右声道 5,760 个样本完全相同。新 Chrome 配置重开后，WAV 与保存前逐字节相同。默认入口提示使用试用入口，普通和带素材旧工程的导出均与各自基线逐字节相同。播放操作及文件内容已复验，主观听感未评估。 [浏览器结果](../work/tech-leader-m2-47-160745/result.json) · [新配置重开](../work/tech-leader-m2-47-160745/fresh-profile.json) · [WAV 测量](../work/tech-leader-m2-47-160745/wav-review.json)
+- M2-47 整体待返修。试用项目导入 WAV 后，采样卡片显示文件名，导出提示成功。重开后同一节点显示「未绑定」。候选文件没有素材字节和绑定，素材必须重新绑定。普通 v2 带素材工程的既有样例复验通过。 [浏览器复现](../work/tech-leader-m2-47-asset/asset-loss.json) · [M2-47b](development/tasks/m2-47b-trial-save-guard.md)
 - 独立运行 TypeScript 315 项、Python 契约 11 项、CLAP 11 项、契约 TypeScript 类型检查、编辑器与 CLAP 构建，全部通过。
 - 下一轮按 M2-47b → M2-48 → M2-28 自测交付。正式工程格式需评审，声音变体先在试用入口交付。 [当前顺序](development/tasks/README.md#当前顺序)
 

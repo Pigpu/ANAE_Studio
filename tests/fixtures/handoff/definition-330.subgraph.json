@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "0.1.0",
+  "id": "anae.subgraph.user-e2da34c12fe749a0",
+  "version": "0.1.0",
+  "description": "由 2 个节点封装的用户子图",
+  "inputs": [],
+  "outputs": [
+    {
+      "id": "audioOut",
+      "kind": "audio"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "fm",
+      "moduleId": "anae.fm",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": {
+        "frequency": 330,
+        "ratio": 2,
+        "depth": 0.5
+      }
+    },
+    {
+      "id": "amp",
+      "moduleId": "anae.gain",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": {
+        "gain": 0.4
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "fm-amp",
+      "from": {
+        "nodeId": "fm",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "amp",
+        "portId": "audioIn"
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "id": "frequency",
+      "description": "fm.frequency",
+      "unit": "Hz",
+      "minimum": 20,
+      "maximum": 8000,
+      "default": 330,
+      "automatable": true,
+      "targets": [
+        {
+          "nodeId": "fm",
+          "parameterId": "frequency",
+          "kind": "parameter",
+          "offset": 0,
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "id": "ratio",
+      "description": "fm.ratio",
+      "unit": "ratio",
+      "minimum": 0.25,
+      "maximum": 12,
+      "default": 2,
+      "automatable": true,
+      "targets": [
+        {
+          "nodeId": "fm",
+          "parameterId": "ratio",
+          "kind": "parameter",
+          "offset": 0,
+          "scale": 1
+        }
+      ]
+    }
+  ],
+  "output": {
+    "nodeId": "amp",
+    "portId": "audioOut"
+  }
+}

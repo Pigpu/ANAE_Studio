@@ -5,7 +5,7 @@ export { effectiveInputPorts, mixerDefaultInputs, mixerMaxInputs } from "./valid
 export { buildExecutionPlan, type ExecutionPlan } from "./execution-plan.ts";
 export {
   expandSubgraphs, isSubgraphModuleId, mapSubgraphParameters, subgraphConnectionId, subgraphNodeId,
-  subgraphParameterOperations,
+  subgraphParameterOperations, validateSubgraphDefinition,
   type SubgraphDefinition, type SubgraphParameterDefinition, type SubgraphParameterMapping,
   type SubgraphParameterTarget, type SubgraphParameterTargetKind,
 } from "./subgraph.ts";

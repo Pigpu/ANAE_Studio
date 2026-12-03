@@ -23,6 +23,9 @@
     "benchmarks/clap",
     "vite.anae-editor.config.ts",
     "apps/anae-editor/src",
-    "tests/anae-editor"
+    "tests/anae-editor",
+    "tests/agent",
+    "services/agent-runtime",
+    "services/api"
   ]
 }
