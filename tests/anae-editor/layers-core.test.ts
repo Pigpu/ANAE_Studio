@@ -34,7 +34,7 @@ function valueOf<T>(result: Result<T>): T {
 }
 
 function harness(): ReturnType<typeof createPreviewEngine> {
-  const core = valueOf(createAnaeCore(graph, definitions));
+  const core = valueOf(createAnaeCore(graph, definitions, { allowLayerLock: true }));
   return createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
 }
 
@@ -105,5 +105,81 @@ test('layer operations reject duplicate IDs, unknown locks and legacy commands',
     { type: 'layer.add', layer: { id: 'attack', name: 'Attack', locked: false } },
   ]), schemaVersion: '0.1.0' });
   assert.equal(!legacy.ok && legacy.error.code, 'INVALID_SCHEMA');
+  assert.equal(valueOf(await engine.readGraph(graph.graphId)).revision, 0);
+});
+
+function lockedGraph(): SoundGraph {
+  return { ...graph, layers: graph.layers.map(layer => ({ ...layer, locked: true })) };
+}
+
+test('the default host cannot lock, unlock or add a locked layer', async () => {
+  const core = valueOf(createAnaeCore(lockedGraph(), definitions));
+  const engine = createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
+  const unlock = await engine.apply({ ...command(0, 'default-unlock', [
+    { type: 'layer.lock.set', layerId: 'main', locked: false },
+  ]), schemaVersion: '0.2.0' });
+  assert.equal(!unlock.ok && unlock.error.code, 'LOCKED_SCOPE');
+  const addLocked = await engine.apply({ ...command(0, 'default-add-locked', [
+    { type: 'layer.add', layer: { id: 'attack', name: 'Attack', locked: true } },
+  ]) });
+  assert.equal(!addLocked.ok && addLocked.error.code, 'LOCKED_SCOPE');
+  const edit = await engine.apply({ ...command(0, 'default-edit', [
+    { type: 'parameter.set', nodeId: 'osc', parameterId: 'frequency', value: 550 },
+  ]) });
+  assert.equal(!edit.ok && edit.error.code, 'LOCKED_SCOPE');
+  const addOpen = valueOf(await engine.apply({ ...command(0, 'default-add-open', [
+    { type: 'layer.add', layer: { id: 'attack', name: 'Attack', locked: false } },
+  ]) }));
+  assert.equal(addOpen.layers.find(layer => layer.id === 'attack')?.locked, false);
+  assert.equal(core.lastCommit()?.payload.revision, 1);
+});
+
+test('a trusted unlock in a new command allows the next edit', async () => {
+  const core = valueOf(createAnaeCore(lockedGraph(), definitions, { allowLayerLock: true }));
+  const engine = createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
+  const unlocked = valueOf(await engine.apply({ ...command(0, 'trusted-unlock', [
+    { type: 'layer.lock.set', layerId: 'main', locked: false },
+  ]) }));
+  assert.equal(unlocked.layers[0]?.locked, false);
+  const edited = valueOf(await engine.apply({ ...command(1, 'trusted-edit', [
+    { type: 'parameter.set', nodeId: 'osc', parameterId: 'frequency', value: 880 },
+  ]) }));
+  assert.equal(edited.nodes.find(node => node.id === 'osc')?.parameters.frequency, 880);
+});
+
+test('unlocking, editing and relocking in one batch is rejected without a commit', async () => {
+  const core = valueOf(createAnaeCore(lockedGraph(), definitions, { allowLayerLock: true }));
+  const engine = createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
+  const before = valueOf(await engine.readGraph(graph.graphId));
+  const rejected = await engine.apply({ ...command(0, 'batch-unlock-edit-lock', [
+    { type: 'layer.lock.set', layerId: 'main', locked: false },
+    { type: 'parameter.set', nodeId: 'osc', parameterId: 'frequency', value: 880 },
+    { type: 'layer.lock.set', layerId: 'main', locked: true },
+  ]) });
+  assert.equal(!rejected.ok && rejected.error.code, 'LOCKED_SCOPE');
+  assert.deepEqual(valueOf(await engine.readGraph(graph.graphId)), before);
+  assert.equal(engine.lastCommit(), undefined);
+});
+
+test('locking a layer and editing it in one batch is rejected', async () => {
+  const core = valueOf(createAnaeCore(graph, definitions, { allowLayerLock: true }));
+  const engine = createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
+  const rejected = await engine.apply({ ...command(0, 'batch-lock-edit', [
+    { type: 'layer.lock.set', layerId: 'main', locked: true },
+    { type: 'parameter.set', nodeId: 'osc', parameterId: 'frequency', value: 880 },
+  ]) });
+  assert.equal(!rejected.ok && rejected.error.code, 'LOCKED_SCOPE');
+  assert.equal(valueOf(await engine.readGraph(graph.graphId)).revision, 0);
+});
+
+test('a layer locked and unlocked inside one batch still protects its nodes', async () => {
+  const core = valueOf(createAnaeCore(graph, definitions, { allowLayerLock: true }));
+  const engine = createPreviewEngine(core, { startPreview: async () => ({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'test' } }) });
+  const rejected = await engine.apply({ ...command(0, 'batch-lock-unlock-edit', [
+    { type: 'layer.lock.set', layerId: 'main', locked: true },
+    { type: 'layer.lock.set', layerId: 'main', locked: false },
+    { type: 'parameter.set', nodeId: 'osc', parameterId: 'frequency', value: 880 },
+  ]) });
+  assert.equal(!rejected.ok && rejected.error.code, 'LOCKED_SCOPE');
   assert.equal(valueOf(await engine.readGraph(graph.graphId)).revision, 0);
 });

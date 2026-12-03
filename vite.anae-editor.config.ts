@@ -7,6 +7,8 @@ export default defineConfig({
   cacheDir: fileURLToPath(new URL("./node_modules/.vite-editor", import.meta.url)),
   plugins: [vue()],
   server: {
+    port: 5173,
+    strictPort: true,
     fs: { allow: [fileURLToPath(new URL(".", import.meta.url))] },
   },
 });

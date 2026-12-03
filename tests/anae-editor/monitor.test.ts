@@ -66,9 +66,11 @@ class FakeNode {
 class FakeGain extends FakeNode { readonly gain = new Parameter(); }
 class FakeOsc extends FakeNode { readonly frequency = new Parameter(); }
 class FakeContext {
+  static created = 0;
   readonly destination = new FakeNode();
   readonly sampleRate = 48000;
   state = 'running';
+  constructor() { FakeContext.created += 1; }
   async resume() {}
   createGain() { return new FakeGain(); }
   createOscillator() { return new FakeOsc(); }
@@ -100,6 +102,33 @@ test('preview hands the current session output to the observer and survives a br
     const second = await throwing.startPreview({ render: { graph, durationSeconds: 0.5, sampleRateHz: 48000, channels: 1 }, gain: 1 });
     assert.ok(second.ok);
     second.value.stop();
+  } finally {
+    globalThis.AudioContext = original;
+  }
+});
+
+test('preview renderers sharing a context host reuse one AudioContext', async () => {
+  const original = globalThis.AudioContext;
+  FakeContext.created = 0;
+  globalThis.AudioContext = FakeContext as unknown as typeof AudioContext;
+  try {
+    const host: { context?: AudioContext } = {};
+    const first = createWebAudioPreview(undefined, undefined, undefined, host);
+    const second = createWebAudioPreview(undefined, undefined, undefined, host);
+    const request = { render: { graph, durationSeconds: 0.5, sampleRateHz: 48000, channels: 1 as const }, gain: 1 };
+    const one = await first.startPreview(request);
+    const two = await second.startPreview(request);
+    assert.ok(one.ok && two.ok);
+    assert.equal(FakeContext.created, 1);
+    assert.ok(host.context instanceof FakeContext);
+    one.value.stop();
+    two.value.stop();
+
+    host.context!.state = 'closed';
+    const third = await second.startPreview(request);
+    assert.ok(third.ok);
+    assert.equal(FakeContext.created, 2);
+    third.value.stop();
   } finally {
     globalThis.AudioContext = original;
   }

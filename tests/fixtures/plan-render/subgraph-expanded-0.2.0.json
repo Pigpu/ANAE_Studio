@@ -1,0 +1,215 @@
+{
+  "directGraph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "plan-subgraph-direct",
+    "revision": 9,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "sg-pulse-a-osc-c5f615f370268eb0",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 440
+        }
+      },
+      {
+        "id": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.8
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.8
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 0
+            }
+          ]
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "sgc-pulse-a-osc-amp-d24e671c9ed125bb",
+        "from": {
+          "nodeId": "sg-pulse-a-osc-c5f615f370268eb0",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+      "portId": "audioOut"
+    }
+  },
+  "mixerGraph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "plan-subgraph-host",
+    "revision": 3,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "mix",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "inputs": 2
+        }
+      },
+      {
+        "id": "sg-pulse-a-osc-c5f615f370268eb0",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 440
+        }
+      },
+      {
+        "id": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.8
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.8
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "sg-pulse-b-osc-0fae8ca2d85993c1",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 440
+        }
+      },
+      {
+        "id": "sg-pulse-b-amp-b44bef7313dba1fc",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.8
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.8
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 0
+            }
+          ]
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "sgc-pulse-a-osc-amp-d24e671c9ed125bb",
+        "from": {
+          "nodeId": "sg-pulse-a-osc-c5f615f370268eb0",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "sgc-pulse-b-osc-amp-fdbb3e710a0a7e1e",
+        "from": {
+          "nodeId": "sg-pulse-b-osc-0fae8ca2d85993c1",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "sg-pulse-b-amp-b44bef7313dba1fc",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "a-mix",
+        "from": {
+          "nodeId": "sg-pulse-a-amp-afeeaa66e75ae4e1",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in1"
+        }
+      },
+      {
+        "id": "b-mix",
+        "from": {
+          "nodeId": "sg-pulse-b-amp-b44bef7313dba1fc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in2"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "mix",
+      "portId": "audioOut"
+    }
+  },
+  "command": {
+    "schemaVersion": "0.2.0",
+    "type": "graph.apply",
+    "commandId": "m2-45b-parameter",
+    "graphId": "plan-subgraph-direct",
+    "expectedRevision": 9,
+    "operations": [
+      {
+        "type": "parameter.set",
+        "nodeId": "sg-pulse-a-osc-c5f615f370268eb0",
+        "parameterId": "frequency",
+        "value": 660
+      }
+    ]
+  }
+}

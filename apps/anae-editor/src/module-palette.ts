@@ -13,6 +13,8 @@ export const moduleCategoryOrder: readonly ModuleCategory[] = ["声源", "信号
 
 const display: Record<string, ModuleDisplay> = {
   "anae.sine": { name: "正弦波振荡器", hint: "产生声音", category: "声源", idPrefix: "osc" },
+  "anae.subgraph.energy-pulse": { name: "能量脉冲（试用）", hint: "可调音高和强度的子图声源", category: "声源", idPrefix: "pulse" },
+  "anae.fm": { name: "FM 合成器", hint: "用调制器改变音色", category: "声源", idPrefix: "fm" },
   "anae.triangle": { name: "三角波振荡器", hint: "柔和，谐波较少", category: "声源", idPrefix: "tri" },
   "anae.square": { name: "方波振荡器", hint: "明亮，奇次谐波丰富", category: "声源", idPrefix: "sq" },
   "anae.sawtooth": { name: "锯齿波振荡器", hint: "明亮，谐波连续", category: "声源", idPrefix: "saw" },
@@ -27,6 +29,7 @@ const display: Record<string, ModuleDisplay> = {
   "anae.saturation": { name: "饱和", hint: "软限幅，谐波更柔和", category: "信号处理", idPrefix: "sat" },
   "anae.delay": { name: "延迟", hint: "可调时间的回声", category: "信号处理", idPrefix: "delay" },
   "anae.reverb": { name: "混响", hint: "可调尾音长度的空间效果", category: "信号处理", idPrefix: "verb" },
+  "anae.modal-resonator": { name: "模态共振", hint: "短促激励变成金属余响", category: "信号处理", idPrefix: "modal" },
   "anae.compressor": { name: "压缩器", hint: "缩小强弱差距", category: "信号处理", idPrefix: "comp" },
   "anae.limiter": { name: "限幅器", hint: "限制样本峰值", category: "信号处理", idPrefix: "limit" },
   "anae.gain": { name: "增益", hint: "调整声音大小", category: "信号处理", idPrefix: "gain" },

@@ -1,37 +1,38 @@
-# Sonic Kiln 架构
+# ANAE 架构
 
-**Sonic Kiln — An Agent-Native Framework for Procedural Audio Synthesis and Sound Design.**
+ANAE 是面向可编辑、可复用声音程序的开源音频引擎。游戏音效和程序化游戏音频是第一批使用场景。Core 的图与执行契约也服务于其他声音领域。 [产品范围](PROJECT.md)
 
-面向程序化音频合成与声音设计的 Agent 原生开源框架。Sonic Kiln 将自然语言转化为可编辑、可复用、可编程的声音工程，服务于影视、电子音乐与合成器音色、产品交互、声音艺术、科研教学以及游戏音效等场景。第一批验证使用少量科幻音效、机械音效、电子音色和交互提示音。[产品范围](PROJECT.md)
+## 架构指导思想
+
+**基础 DSP 是指令集，SoundGraph 是编程语言，ANAE Core 是执行环境，Studio 是 IDE，Agent 是程序设计者，社区声音库是标准库。**
+
+基础节点有固定的端口、参数和语义。SoundGraph 的类型规则与版本固定这些节点如何组合，序列化图就是声音程序的公共表示。Core 负责编辑事务及执行入口的语义约束。Compiler 生成计划，Runtime 和后端管理运行实例。Studio 与 Agent 共用 SDK，社区模块按版本注册。每个新功能都要说明它扩展哪一层，并用该层的公共接口验证。
 
 ## 当前基线
 
-最初的架构基线包含研究文档、公共契约草案和示例。当前本地学习切片已能读取并修改一份声音工程，再交给浏览器播放。完整运行时、Studio 和插件的实现状态见 [STATUS](STATUS.md)。
+当前浏览器编辑器通过 SDK 改图并使用 Web Audio 试听、监测和导出。SoundGraph 和 Core 负责数据与事务校验。SDK 校验当前修订，将快照交给渲染器。Web Audio 渲染器把快照编译成自己的内部信号描述。可发现子图、统一公开参数和通用运行实例是待评审的升级目标。 [STATUS](STATUS.md) · [架构审计](development/soundgraph-upgrade.md)
 
 ## 系统边界
 
-采用 Monorepo 和模块化单体。浏览器运行 Studio、Core 和 Web Audio 渲染器。后续需要模型和评价服务时，由单个后端进程托管 API、Agent Runtime 和音频智能模块，三者按公共接口在进程内协作。浏览器与后端之间交换任务、工程补丁和渲染结果；后端通过 SDK 的远程绑定访问工程，获得引用的浏览器渲染音频再进行评价。研发期 CLAP 可以单独用本地命令行验证。 [架构决策](adr/0001-contract-first-modular-monolith.md)
+沿用 Monorepo 和模块化单体。浏览器现有入口组装 Core、SDK 和 Web Audio 渲染器。Agent 与评价服务以后可以部署在同一后端，通过公开接口交换任务、工程补丁和音频产物。研发期 CLAP 已有独立浏览器入口和本地命令。 [架构决策](adr/0001-contract-first-modular-monolith.md)
 
-SoundGraph 保存模块实例及版本、端口连接、声层、时序事件、参数包络和种子。模块定义的用途及约束来自注册表。Studio 与 Agent 读写同一工程版本，修改都交给 SDK 和 Core 验证并提交。任何请求失败时，UI 可以显示错误、取回当前快照或重放事件。Agent 工具使用通用模块发现和补丁接口。Core 只理解音频图和工程规则，渲染器、模型、评价器、领域知识和 DAW 都在公共边界处注入。界面布局和面板状态由 Studio 保存为视图状态。
+SoundGraph 保存模块实例及版本、端口连接、声层、时序事件、参数包络和种子。升级提议把 SoundGraph 定为共同的声音程序表示。编辑器封装持有布局，编译器生成只读的执行计划，ANAE Runtime 的实例持有运行状态。以下是目标调用关系。 [SoundGraph 规范](contracts/soundgraph.md) · [ADR 0004 草案](adr/0004-soundgraph-ir-and-execution.md)
 
 ```mermaid
 flowchart LR
-    Studio --> SDK
-    AgentRuntime --> SDK
+    Studio[ANAE Studio] --> SDK
+    Agent[ANAE Agent] --> SDK
+    Agent --> Intelligence[音频评价与参数优化]
     SDK --> Core[ANAE Core]
-    Core --> Graph[SoundGraph]
-    Core --> RendererContract[Renderer contract]
-    WebAudio --> RendererContract
-    Registry[Plugin registry] --> Core
-    PluginSDK --> Registry
-    AgentRuntime --> Intelligence[Audio intelligence]
-    DomainPack[Domain pack] --> AgentRuntime
-    DomainPack --> Studio
-    SDK --> Events[Committed events]
-    AgentRuntime --> Events
-    Events --> Studio
-    Adapter[DAW or WAV adapter] --> Artifacts[Public snapshot and rendered artifacts]
-    Core --> Artifacts
+    Core --> Graph[SoundGraph 快照]
+    Graph --> Compiler[验证与编译]
+    Registry[模块和子图定义] --> Compiler
+    Registry --> SDK
+    Compiler --> Plan[只读执行计划]
+    Plan --> Runtime[ANAE Runtime 实例]
+    Runtime --> Backend[Web Audio 等后端]
+    Backend --> Output[试听和音频产物]
+    Output --> Intelligence
 ```
 
 图示包含调用关系和数据流。下面的依赖表用于判断可导入的模块。跨模块使用公开导出和公共 DTO，测试通过公开接口验证产品行为。
@@ -41,9 +42,9 @@ flowchart LR
 | 计划路径 | 负责人 | 职责与允许依赖 |
 | --- | --- | --- |
 | `packages/contracts` | A，B 评审 | 中立 TS 类型和接口，JSON Schema 草案存于 `docs/contracts`。独立于业务包。 |
-| `packages/soundgraph` | A | 工程序列化、迁移、节点和连接的语义校验。依赖 contracts。 |
-| `packages/anae-core` | A | 注册、命令事务、生命周期和调制协调。依赖 contracts、soundgraph，接收注入的 Renderer 和插件注册数据。 |
-| `packages/sdk` | A | 人与 Agent 的公共入口。依赖 contracts，通过注入的运行时或后端绑定调用 Core。 |
+| `packages/soundgraph` | A | 当前负责节点和连接的语义校验，依赖 contracts。拟在此加入与宿主无关的迁移与执行计划。 |
+| `packages/anae-core` | A | 持有工程快照、校验和提交命令。依赖 contracts 与 soundgraph，接收模块定义。 |
+| `packages/sdk` | A | 编辑器与未来 Agent 共用的入口。当前接受 Core 和 Renderer，在匹配修订后分发渲染请求。 |
 | `packages/plugin-sdk` | A | 插件清单、注册和后端扩展契约。依赖 contracts，面向插件提供公开入口。 |
 | `packages/renderer-webaudio` | A | 将图编译为 Web Audio，管理试听、离线渲染和节点释放。依赖 contracts 与公开的渲染插件入口。 |
 | `packages/mock-runtime` | B，A 评审 | 实现同一 Runtime 契约，加载示例和可重放事件。只依赖 contracts、公开 SDK 或共享测试数据。 |
@@ -60,11 +61,11 @@ flowchart LR
 
 目录按当前任务实际需要创建。领域包与插件可以各自演进。插件提供可执行模块或工具能力，Domain Pack 组织特定领域使用这些模块的方法和语义。例如，交互提示包可以提供「确认反馈」配方、评价准则和示例工程。Agent 根据用户选择加载相关知识，Core 的模块、事件、参数和渲染接口保持通用。领域包里的 Agent Skills 是供 Runtime 使用的能力说明，执行权限仍由可信工具和注册表决定。
 
-早期 Engine Lab 验证了改参、试听和导出。M2-34 迁出测试和研究渲染后删除了该页面；引擎测试直接调用公共包，CLAP 实验从 `benchmarks/clap/render.html` 使用同一个渲染器。
+早期 Engine Lab 已退役。引擎测试直接调用公共包，CLAP 实验从 `benchmarks/clap/index.html` 使用同一个渲染器。
 
 ## Runtime 替换与事件可视化
 
-应用入口注入 `Runtime`，提供 `AudioEngine`、`AgentRuntime` 和按游标读取的 `ExecutionEventSource`。Mock 和真实实现共享同一类型与行为测试。启动配置选择 Runtime，Studio 业务组件以相同方式读图、改图、订阅事件。Mock 从明确标记的 fixture 重放，评价与音频产物也标明来源。真实任务只发布实际执行事件。
+现有公共契约中的 `Runtime` 是设计工作台的组装接口，提供 `AudioEngine`、`AgentRuntime` 和按游标读取的 `ExecutionEventSource`。未来 ANAE Runtime 是声音程序执行系统，两者的接口在评审时分别命名。Studio 可在应用入口注入 Mock 或真实实现，并以同一方式读图、改图、订阅事件。Mock 从明确标记的示例重放，真实任务只发布实际执行事件。
 
 每条任务流统一分配递增序号。Studio 用 `graph.committed` 更新已提交的图，工具事件、渲染进度和决策摘要驱动相应视图。屏幕边缘光环依据任务生命周期变化，自动建点、连线和参数动画依据已提交补丁展示。模型内部思维链不属于协议。遇到重复或缺失序号时，客户端按契约去重、重放或重新读取工程。[契约与替换规则](contracts/README.md)
 
@@ -72,4 +73,4 @@ flowchart LR
 
 首版信任显式注册的本地插件。清单声明 ID 和版本、插件 API 版本、类别、端口及参数、后端以及实时/离线能力。规划类别为 Generator、Effect、Modulator、Analyzer、Recipe 和 Adapter。第一条集成路径用一个官方模块完成发现、注册、改参和真实渲染。其他类别按用例扩展。安装插件与由 Agent 选择已注册模块是不同权限。
 
-FL Studio 适配独立于通用图和音频引擎。先以 WAV 分轨和工程参数导出测试导入，逐项记录 Studio 版本、可映射能力、缺失功能和降级产物。后续再验证模板、Patcher 与 FLP。任何可编辑 FLP 支持声明都以实际导入验收为准。[插件与适配决策](adr/0002-plugins-domains-and-adapters.md)
+专业音频软件的长期候选是加载 ANAE SoundAsset 的 VST3 Runtime Plugin，另保留 WAV 分轨和参数导出方向。FLP 是独立适配实验。游戏宿主也按 SoundAsset 与执行边界集成，游戏运行期间由确定性 DSP 发声。后续每个宿主分别验证音频线程、缓冲区、采样率、参数平滑和多实例隔离。 [Plugin SDK 规范](contracts/plugin-sdk.md) · [历史插件与适配决策](adr/0002-plugins-domains-and-adapters.md)

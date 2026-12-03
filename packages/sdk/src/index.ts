@@ -1,8 +1,17 @@
 import type { AnaeCore } from "../../anae-core/src/index.ts";
-import type { AudioEngine, GraphRevision, Renderer, Result, SoundGraph } from "../../contracts/src/index.ts";
+import type { AudioEngine, GraphRevision, PortDefinition, Renderer, Result, SoundGraph } from "../../contracts/src/index.ts";
+import { effectiveInputPorts } from "../../soundgraph/src/index.ts";
+
+export interface NodePorts {
+  readonly inputs: readonly PortDefinition[];
+  readonly outputs: readonly PortDefinition[];
+}
 
 type PreviewEngine = Pick<AudioEngine, "readGraph" | "listModules" | "describeModule" | "apply" | "startPreview" | "render">
-  & Pick<AnaeCore, "lastCommit">;
+  & Pick<AnaeCore, "lastCommit">
+  & {
+    listNodePorts(graphId: string, nodeId: string): Promise<Result<NodePorts>>;
+  };
 
 export function createPreviewEngine(
   core: AnaeCore,
@@ -26,6 +35,23 @@ export function createPreviewEngine(
     },
     async describeModule(id, version) {
       return core.describeModule(id, version);
+    },
+    async listNodePorts(graphId, nodeId) {
+      const graph = core.readGraph(graphId);
+      if (!graph.ok) return graph;
+      const node = graph.value.nodes.find(item => item.id === nodeId);
+      if (node === undefined) {
+        return { ok: false, error: { code: "NOT_FOUND", message: `Node ${nodeId} was not found.` } };
+      }
+      const modules = core.listModules();
+      if (!modules.ok) return modules;
+      const definition = modules.value.find(item => item.id === node.moduleId && item.version === node.moduleVersion);
+      if (definition === undefined) {
+        return { ok: false, error: { code: "UNKNOWN_MODULE", message: `Unknown module ${node.moduleId}@${node.moduleVersion}.` } };
+      }
+      const inputs = effectiveInputPorts(node, definition);
+      if (!inputs.ok) return inputs;
+      return { ok: true, value: { inputs: inputs.value, outputs: definition.outputs } };
     },
     async apply(command) {
       return core.apply(command);

@@ -1,6 +1,6 @@
 # Developer B 交接单
 
-**开工条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 进入 Studio 前端开发。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。随后从该提交开独立分支，完成工作台的第一条编辑和事件重放路径。
+**正式接入条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 接入 ANAE Studio 的真实运行时。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。在此之前，B 可从已批准的公共契约开独立分支，准备 Mock、主题、交互原型及插件示例。 [SoundGraph 升级](soundgraph-upgrade.md)
 
 ## 只需先读这几份
 

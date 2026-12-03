@@ -26,6 +26,8 @@ export interface AnaeCore {
 
 export interface AnaeCoreOptions {
   allowNodeLock?: boolean;
+  /** Only a trusted host may lock, unlock or add an already locked layer. */
+  allowLayerLock?: boolean;
 }
 
 function failure(code: ContractError["code"], message: string): Result<never> {
@@ -56,6 +58,7 @@ export function createAnaeCore(
   const definitions = structuredClone(modules);
   const legacyWrites = initialGraph.schemaVersion === "0.1.0";
   const allowNodeLock = options.allowNodeLock === true;
+  const allowLayerLock = options.allowLayerLock === true;
   let graph = migrateGraph(initialGraph);
   const initial = validateSoundGraph(graph, definitions);
   if (!initial.ok) return initial;
@@ -141,6 +144,7 @@ export function createAnaeCore(
               return failure("INVALID_GRAPH", "Invalid layer.");
             }
             if (legacyCommand) return failure("INVALID_SCHEMA", "Layers require schemaVersion 0.2.0.");
+            if (layer.locked === true && !allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
             break;
           }
           case "layer.lock.set":
@@ -148,6 +152,7 @@ export function createAnaeCore(
               return failure("INVALID_GRAPH", "Invalid layer lock.");
             }
             if (legacyCommand) return failure("INVALID_SCHEMA", "Layer locks require schemaVersion 0.2.0.");
+            if (!allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
             break;
           default: return failure("UNSUPPORTED_CAPABILITY", "Unsupported graph operation.");
         }
@@ -172,20 +177,30 @@ export function createAnaeCore(
       let output = graph.output;
       let timeline = [...graph.timeline];
       let layers = [...graph.layers];
-      const layerLocked = (id: string | undefined) => { const node = nodes.find(n => n.id === id); return node !== undefined && layers.some(l => l.id === node.layerId && l.locked); };
+      const lockedAtCommandStart = new Set(graph.layers.filter(layer => layer.locked).map(layer => layer.id));
+      const lockedDuringCommand = new Set(lockedAtCommandStart);
+      const layerLocked = (id: string | undefined) => {
+        const node = nodes.find(n => n.id === id);
+        if (node === undefined) return false;
+        return lockedDuringCommand.has(node.layerId ?? "") || layers.some(l => l.id === node.layerId && l.locked);
+      };
       const nodeLocked = (id: string | undefined) => nodes.some(node => node.id === id && node.locked === true);
       const blocked = (id: string | undefined) => layerLocked(id) || nodeLocked(id);
       const lockMessage = (id: string) => layerLocked(id) ? `The layer containing ${id} is locked.` : `The node ${id} is locked.`;
       for (const edit of edits) {
         if (edit.type === "node.add") {
-          if (layers.some(l => l.id === edit.node.layerId && l.locked)) return failure("LOCKED_SCOPE", "The node layer is locked.");
+          if (lockedDuringCommand.has(edit.node.layerId ?? "") || layers.some(l => l.id === edit.node.layerId && l.locked)) return failure("LOCKED_SCOPE", "The node layer is locked.");
           nodes.push(edit.node);
         } else if (edit.type === "layer.add") {
           if (layers.some(layer => layer.id === edit.layer.id)) return failure("INVALID_GRAPH", `Layer ${edit.layer.id} already exists.`);
+          if (edit.layer.locked && !allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
+          if (edit.layer.locked) lockedDuringCommand.add(edit.layer.id);
           layers.push(edit.layer);
         } else if (edit.type === "layer.lock.set") {
+          if (!allowLayerLock) return failure("LOCKED_SCOPE", "Layer locking is not allowed for this host.");
           const index = layers.findIndex(layer => layer.id === edit.layerId);
           if (index < 0) return failure("NOT_FOUND", `Layer ${edit.layerId} was not found.`);
+          if (edit.locked) lockedDuringCommand.add(edit.layerId);
           layers[index] = { ...layers[index]!, locked: edit.locked };
         } else if (edit.type === "node.lock.set") {
           const index = nodes.findIndex(node => node.id === edit.nodeId);

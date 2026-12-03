@@ -1,7 +1,7 @@
 # M6-08 · 许可核查与首个开源发布
 
 - **负责人** A、B，用户批准发布。
-- **前置** [M6-04](m6-04-flstudio-adapter.md)、[M6-05](m6-05-plugin-packaging.md)、[M6-06](m6-06-public-docs.md)、[M6-07](m6-07-continuous-integration.md)。
+- **前置** [M6-05](m6-05-plugin-packaging.md)、[M6-06](m6-06-public-docs.md)、[M6-07](m6-07-continuous-integration.md)。
 - **状态** 已规划。
 
 ## 执行交接

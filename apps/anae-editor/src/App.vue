@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { Endpoint, Envelope, GraphOperation, Layer, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
-import { analyzeDuration, analyzeExport, bindSampleNode, currentSampleBindings, engine, openEngine, previewEngineFor, replaceSampleBindings, sampleForNode, takePreviewObservation, takeWav, unbindSampleNodes } from "./engine.ts";
+import {
+  analyzeDuration, analyzeExport, baseNodeDefinitions, bindSampleNode, closePreviewContext, currentSampleBindings,
+  engine, openEngine, openTrialEngine, previewEngineFor, replaceSampleBindings, sampleForNode,
+  takePreviewObservation, takeWav, unbindSampleNodes,
+} from "./engine.ts";
+import {
+  isCandidateProjectText, parseCandidateProject, serializeCandidateProject,
+} from "./subgraph-project.ts";
+import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
 import {
   decodeBase64, encodeBase64, layoutForGraph, MAX_PROJECT_ASSET_BYTES, parseProject, serializeProject,
@@ -13,6 +21,7 @@ import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canv
 import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
 import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
 import { diffGraphs, type HistoryEntry, type LayoutSnapshot } from "./history.ts";
+import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
 import {
   lockedSampleBindingChange, resolveSampleBindings, sameSampleBindings, snapshotSampleBindings, type SampleBindingSnapshot,
 } from "./sample-history.ts";
@@ -34,6 +43,11 @@ type WireDrag = { from: Endpoint; point: Point };
 type NodeDrag = { id: string; offset: Point; beforePositions: LayoutSnapshot };
 const graph = ref<SoundGraph>();
 const graphId = ref('anae-editor');
+const trialMode = ref(false);
+const trialDefinitions = ref<readonly SubgraphDefinition[]>([]);
+const trialEntryRequested = ref(
+  typeof location !== "undefined" && new URLSearchParams(location.search).get("trial") === "subgraph",
+);
 const activeLayerId = ref('main');
 const soloLayerId = ref<string>();
 const newLayerName = ref('');
@@ -256,7 +270,7 @@ const snapshotPositions = (): LayoutSnapshot => Object.fromEntries(Object.entrie
 const restorePositions = (snapshot: LayoutSnapshot) => { positions.value = Object.fromEntries(Object.entries(snapshot).map(([id, point]) => [id, { ...point }])); };
 const samePositions = (left: LayoutSnapshot, right: LayoutSnapshot) => JSON.stringify(left) === JSON.stringify(right);
 const defFor = (id: string, version: string) => modules.value.find(m => m.id === id && m.version === version);
-const inputCount = (node: NodeInstance) => node.moduleId === 'anae.mixer' ? mixerInputCount(node.parameters) : 0;
+const inputCount = (node: NodeInstance) => node.moduleId === 'anae.mixer' ? nodeInputs(node).length : 0;
 const mixerCardHeight = (node: NodeInstance) => Math.max(155, 70 + inputCount(node) * 22 + 34);
 const layerLocked = (node: NodeInstance) => graph.value?.layers.some(layer => layer.id === node.layerId && layer.locked) ?? false;
 const nodeLayerLabel = (node: NodeInstance) => layerName(graph.value!, node.layerId);
@@ -318,7 +332,8 @@ function toggleNodeLock(node: NodeInstance) {
 function nodeInputs(node: NodeInstance) {
   const def = defFor(node.moduleId, node.moduleVersion);
   if (!def) return [];
-  return node.moduleId === 'anae.mixer' ? def.inputs.slice(0, inputCount(node)) : def.inputs;
+  const ports = effectiveInputPorts(node, def);
+  return ports.ok ? ports.value : def.inputs;
 }
 function nodeParameters(node: NodeInstance) {
   const def = defFor(node.moduleId, node.moduleVersion);
@@ -328,6 +343,19 @@ function nodeParameters(node: NodeInstance) {
   )) : [];
 }
 function parameterLabel(node: NodeInstance, parameterId: string) {
+  if (node.moduleId.startsWith('anae.subgraph.')) {
+    if (parameterId === 'pitchHz') return '音高';
+    if (parameterId === 'intensity') return '强度';
+  }
+  if (node.moduleId === 'anae.fm') {
+    if (parameterId === 'frequency') return '载波频率';
+    if (parameterId === 'ratio') return '调制比';
+    if (parameterId === 'depth') return '调制深度';
+  }
+  if (node.moduleId === 'anae.modal-resonator') {
+    if (parameterId === 'frequency') return '共振频率';
+    if (parameterId === 'decay') return '衰减';
+  }
   if (parameterId === 'frequency') {
     if (node.moduleId === 'anae.bandpass' || node.moduleId === 'anae.notch' || node.moduleId === 'anae.parametric-eq') return '中心频率';
     if (node.moduleId === 'anae.lowpass' || node.moduleId === 'anae.highpass') return '截止频率';
@@ -352,10 +380,12 @@ function parameterUnit(node: NodeInstance, parameter: NodeDefinition['parameters
   return parameter.unit;
 }
 function parameterStep(node: NodeInstance, parameter: NodeDefinition['parameters'][number]) {
-  if (parameter.id === 'frequency' || (node.moduleId === 'anae.delay' && parameter.id === 'timeMs')) return 1;
+  if (parameter.id === 'frequency' || parameter.id === 'pitchHz' || (node.moduleId === 'anae.delay' && parameter.id === 'timeMs')) return 1;
   return 0.01;
 }
-const moduleGroups = computed(() => groupModules(modules.value));
+const moduleGroups = computed(() => groupModules(
+  trialMode.value ? modules.value : modules.value.filter(module => !module.id.startsWith('anae.subgraph.')),
+));
 function defaultLabel(id: string) {
   if (id === '$output') return '输出';
   const node = graph.value?.nodes.find(n => n.id === id); if (!node) return id;
@@ -1055,6 +1085,23 @@ function downloadBlob(blob: Blob, name: string) {
 }
 function saveProject() {
   if (!graph.value) return;
+  if (trialMode.value) {
+    const serialized = serializeCandidateProject(graph.value, positions.value, trialDefinitions.value);
+    if (!serialized.ok) {
+      message.value = `试用工程保存失败：${serialized.error.code} · ${serialized.error.message}`;
+      return;
+    }
+    const blob = new Blob([serialized.value], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${graph.value.graphId}-revision-${graph.value.revision}-subgraph-trial.soundgraph.json`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportOpen.value = false;
+    message.value = `已保存试用工程 ${anchor.download}，重开时会从调用图展开。`;
+    return;
+  }
   const assets: ProjectAsset[] = [];
   const seen = new Set<string>();
   const nodeIds = new Set(graph.value.nodes.map(node => node.id));
@@ -1091,6 +1138,11 @@ function saveProject() {
     : `已保存 ${anchor.download}。`;
 }
 function chooseFile() { fileInput.value?.click(); }
+function chooseTrialFile() {
+  trialEntryRequested.value = true;
+  message.value = '打开带子图调用节点的候选工程；正式默认入口不变。';
+  fileInput.value?.click();
+}
 function chooseSample() { sampleInput.value?.click(); }
 function rememberSampleBinding(nodeId: string, asset: SampleAsset) {
   sampleBindings.value = { ...sampleBindings.value, [nodeId]: bindingFor(asset) };
@@ -1165,6 +1217,49 @@ function sampleLabel(node: NodeInstance) {
   return `素材 ${handle}（未绑定）`;
 }
 
+async function openTrialFile(fileName: string, text: string): Promise<boolean> {
+  const parsed = parseCandidateProject(text, baseNodeDefinitions());
+  if (!parsed.ok) {
+    message.value = `无法打开试用工程：${parsed.error.code} · ${parsed.error.message}`;
+    return false;
+  }
+  const opened = openTrialEngine(parsed.value.source.graph, parsed.value.definitions);
+  if (!opened.ok) {
+    message.value = `无法打开试用工程：${opened.error.code} · ${opened.error.message}`;
+    return false;
+  }
+  const modulesResult = await engine.listModules();
+  if (modulesResult.ok) modules.value = modulesResult.value;
+  stop();
+  closePreviewContext();
+  graphId.value = parsed.value.source.graph.graphId;
+  await refresh();
+  positions.value = layoutForGraph(parsed.value.source.graph, parsed.value.layout);
+  nodeNames.value = {};
+  activeLayerId.value = parsed.value.source.graph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  newLayerName.value = '';
+  sampleBindings.value = {};
+  undoStack.value = [];
+  redoStack.value = [];
+  pendingModule.value = undefined;
+  selectedIds.value = [];
+  clipboard.value = undefined;
+  marquee.value = undefined;
+  contextMenu.value = undefined;
+  renaming.value = undefined;
+  clearConfirmOpen.value = false;
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  cancel();
+  exportOpen.value = false;
+  projectSession.value += 1;
+  trialMode.value = true;
+  trialDefinitions.value = parsed.value.definitions;
+  message.value = `已在子图试用入口打开 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
+  return true;
+}
+
 async function openFile(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -1175,6 +1270,14 @@ async function openFile(event: Event) {
     text = await file.text();
   } catch {
     message.value = '无法读取工程文件。';
+    return;
+  }
+  if (isCandidateProjectText(text)) {
+    if (!trialEntryRequested.value) {
+      message.value = '这是子图候选工程，请从「子图试用」入口打开。正式格式待评审。';
+      return;
+    }
+    await openTrialFile(file.name, text);
     return;
   }
   const parsed = parseProject(text, modules.value);
@@ -1211,7 +1314,13 @@ async function openFile(event: Event) {
     message.value = `无法打开：${opened.error.code} · ${opened.error.message}`;
     return;
   }
+  const modulesResult = await engine.listModules();
+  if (modulesResult.ok) modules.value = modulesResult.value;
+  trialMode.value = false;
+  trialDefinitions.value = [];
+  trialEntryRequested.value = false;
   stop();
+  closePreviewContext();
   graphId.value = openedGraph.graphId;
   await refresh();
   positions.value = layoutForGraph(openedGraph, parsed.project.layout);
@@ -1249,11 +1358,11 @@ watch(() => graph.value?.revision, () => {
 });
 watch(() => graph.value, () => pruneSelection());
 onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
-onBeforeUnmount(() => { stop(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
+onBeforeUnmount(() => { stop(); closePreviewContext(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。</p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="sample-button" @click="chooseSample">导入素材</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button class="sample-button" @click="chooseSample">导入素材</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"></div></header>
   <main><aside><div class="section-label">模块列表</div><h2>添加模块</h2><p>拖到画布，或点击模块后点击空白处。</p><div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div><div class="layer-panel"><div class="section-label">声层</div><p class="layer-hint">新节点放入「{{ activeLayerLabel }}」。</p><ul class="layer-list"><li v-for="layer in layers" :key="layer.id" :data-layer-id="layer.id" :data-layer-locked="layer.locked" :class="{ active: layer.id === activeLayerId, solo: layer.id === soloLayerId }"><button type="button" class="layer-pick" :aria-pressed="layer.id === activeLayerId" @click="activeLayerId = layer.id"><strong>{{ layer.name }}</strong><small>{{ layerNodeCount(layer.id) }} 个节点</small></button><button type="button" class="layer-solo" :class="{ active: layer.id === soloLayerId }" :aria-pressed="layer.id === soloLayerId" @click="toggleSolo(layer.id)">{{ layer.id === soloLayerId ? '独奏中' : '独奏' }}</button><button type="button" class="layer-lock" :class="{ active: layer.locked }" :aria-pressed="layer.locked" @click="toggleLayerLock(layer)">{{ layer.locked ? '解锁' : '锁定' }}</button></li></ul><div class="layer-add"><input v-model="newLayerName" type="text" maxlength="40" placeholder="新声层名称" aria-label="新声层名称" @keydown.enter.prevent="addLayer"><button type="button" @click="addLayer">添加声层</button></div><p class="layer-note">独奏只改变试听，不修改工程、修订或导出。</p></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div></aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
   <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>

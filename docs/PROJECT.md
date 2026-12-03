@@ -1,15 +1,25 @@
-# Sonic Kiln / 声窑
+# ANAE 产品定位
 
-**Sonic Kiln — An Agent-Native Framework for Procedural Audio Synthesis and Sound Design.**
+**ANAE — An Open-Source, Agent-Native Programmable Audio Engine.**
 
-面向程序化音频合成与声音设计的 Agent 原生开源框架。Sonic Kiln 通过模块化音频引擎、Agent 编排、可视化声音图、音频反馈优化及开放插件生态，将自然语言转化为可编辑、可复用、可编程的声音工程。
+**ANAE Studio — The Shader Graph for Sound.**
+
+ANAE 是 Agent-Native Audio Engine 的简称。ANAE Core 是核心音频引擎，ANAE Agent 是智能声音程序设计系统，ANAE Studio 是可视化声音设计工作台，ANAE Runtime 面向外部环境执行声音程序。旧项目资料中的 Sonic Kiln 是早期命名，面向声音创作者的产品统一使用 ANAE Studio。
+
+## 架构指导思想
+
+**基础 DSP 是指令集，SoundGraph 是编程语言，ANAE Core 是执行环境，Studio 是 IDE，Agent 是程序设计者，社区声音库是标准库。**
+
+Studio 和 Agent 使用同一种声音语言。Studio 提供图形编辑与调试，Agent 通过结构化 SDK 操作编写声音程序。基础 DSP 提供可解释的构造单元，经过验证的社区子图和声音资产补齐可复用的程序库。ANAE Core 定义程序规则、提交和执行边界，面向游戏或 DAW 的 ANAE Runtime 在宿主中实际运行程序。
 
 ## 产品目标
-用户可以描述想要的声音，让 Agent 选择模块、连接端口并组织声音层。SoundGraph 可以在专业音频工作台内试听、拖线和调参，也可以用自然语言继续修改。手动编辑、实时试听和离线导出可独立于模型运行。
+ANAE 以完全开源的声音编程生态为目标。用户可以通过可视化节点、自然语言或代码制作声音程序，再编辑、组合、封装、复用和优化。当前浏览器原型已经支持连线、调参、试听和导出。未来 Agent 会使用同一套 SDK 创建和修改声音程序，外部 Runtime 可按公开参数执行这些程序。
 
-应用包括游戏音效、影视声音、电子音乐与合成器音色、产品及人机交互声音、声音艺术与交互装置、科研教学及其他程序化声音制作。首批验证范围是少量科幻音效、机械音效、电子音色和交互提示音。GameSynth 是节点连线和参数化变体的创作参考。[GameSynth 产品说明](https://tsugi-studio.com/web/en/products-gamesynth.html)
+首个市场是游戏音效和程序化游戏音频。首批高质量案例聚焦可复用的游戏声音程序，例如能量护盾、机器人和带参数的机械声音。Core 使用通用音频语义，后续可扩展到影视声音、电子音乐、产品交互和实验音频。
 
 大型工作台开始前，先完成[最小技术验证](research/technical-feasibility.md)。合成搜索和多轮编辑的研究依据见[论文分析与许可核查](research/paper-analysis.md)。
+
+声音程序优先由基础 DSP 节点组合。成熟组合可以封装成可编辑子图并暴露参数。原生高级 DSP、采样和物理建模可以通过扩展接入。声音质量以实际渲染、声学测量和人工试听验收。
 
 ## 共同编辑与模块发现
 

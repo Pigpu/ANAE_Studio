@@ -2,7 +2,7 @@
 
 - **负责人** A。
 - **前置** [M2-07](m2-07-node-locking.md)、[M2-20](m2-20-triggers-and-timeline.md)、[M2-21](m2-21-stereo-routing.md)。
-- **状态** Tech Leader 复验界面和 WAV 通过，声层锁和独奏生命周期待返修。
+- **状态** 编辑器、整体 WAV、声层锁和独奏生命周期均通过 Tech Leader 技术复验，待项目负责人验收。
 
 ## 执行交接
 
@@ -93,4 +93,4 @@ npm.cmd run build:editor
 
 用 Chrome 独立重跑添加声层、换层、独奏切换、空层提示、锁层和撤销、保存重开。三次整体导出的 WAV 逐字节一致，均为 48 kHz、双声道、24,000 帧。左声道含 440 Hz 和 660 Hz，右声道只有 660 Hz。独奏期间导出仍为整体混音。[界面记录](../../../work/tech-leader-m2-25/m2-25/ui-result.json) · [WAV 测量](../../../work/tech-leader-m2-25/layer-wav.json)
 
-公共 SDK 的默认宿主可解锁声层，单批操作可修改原来锁定的节点后恢复锁。另在浏览器观察到重复独奏持续新增处于 `running` 的音频上下文。先处理 [M2-25b](m2-25b-layer-lock-authorization.md) 和 [M2-25c](m2-25c-solo-preview-context-lifecycle.md)，再验收本任务。
+本次复验曾发现默认 SDK 可解锁声层、单批操作可修改原先锁定的节点，以及重复独奏会累积运行中的音频上下文。[M2-25b](m2-25b-layer-lock-authorization.md) 和 [M2-25c](m2-25c-solo-preview-context-lifecycle.md) 已修复并通过独立复验。
