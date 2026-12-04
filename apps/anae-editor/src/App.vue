@@ -28,6 +28,7 @@ import {
 } from "./project-file.ts";
 import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
 import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planDraftDuration, planExportDuration } from "./export-duration.ts";
+import { resolveRequestedDuration } from "./request-duration.ts";
 import {
   compensationCalls, compensationSummary, decodePcm16Wav, levelDeltaDb, levelRenderSeconds,
   levelWindowFromSeconds, levelWindowToSeconds, nextDryGain, peakOf, planReverbLevelCompensation, rmsWindow,
@@ -112,6 +113,10 @@ const agentDraft = ref<{
   readonly layoutArea: Pick<Rect, 'x' | 'y' | 'width'>;
   /** Present when the draft came from a known sound recipe (M4-15). */
   readonly recipe?: RecipeDraftInfo;
+  /** Total length named by the instruction; it wins over the analysed end. */
+  readonly explicitSeconds?: number;
+  /** Plain-language note about the requested length (clamped or unusable). */
+  readonly durationNote?: string;
 }>();
 /**
  * M4-04b comparison window: one duration, sample rate and channel count shared
@@ -177,6 +182,8 @@ const exportStatus = ref('');
 const durationMode = ref<'auto' | 'manual' | 'silent' | 'error'>('manual');
 const autoDuration = ref<number>();
 const exportDuration = ref(defaultManualDuration);
+/** Total length carried from an Agent instruction into the applied export. */
+const explicitExportDuration = ref<number>();
 const durationError = ref('');
 const exportSnapshot = ref<SoundGraph>();
 const exportRevision = ref<number>();
@@ -562,17 +569,20 @@ function commit(
     const positionsBefore = snapshotPositions();
     const namesBefore = snapshotNames();
     const bindingsBefore = snapshotBindings();
+    const durationBefore = explicitExportDuration.value;
     if (!await apply(current, operations)) return false;
     afterApply?.();
     const diff = diffGraphs(current, graph.value ?? current, modules.value);
     const positionsAfter = snapshotPositions();
     const namesAfter = snapshotNames();
     const bindingsAfter = snapshotBindings();
+    const durationAfter = explicitExportDuration.value;
     if (diff.undo.length === 0 && diff.redo.length === 0 && samePositions(positionsBefore, positionsAfter)
       && JSON.stringify(namesBefore) === JSON.stringify(namesAfter)
-      && sameSampleBindings(bindingsBefore, bindingsAfter)) return true;
+      && sameSampleBindings(bindingsBefore, bindingsAfter) && durationBefore === durationAfter) return true;
     undoStack.value.push({
       ...diff, positionsBefore, positionsAfter, namesBefore, namesAfter, bindingsBefore, bindingsAfter, label,
+      ...(durationBefore === durationAfter ? {} : { explicitDuration: { before: durationBefore, after: durationAfter } }),
     });
     redoStack.value = [];
     return true;
@@ -634,10 +644,19 @@ const agentDraftPlan = computed(() => {
 const agentDraftSeconds = computed<number>(() => {
   const draft = agentDraft.value?.draft;
   if (draft === undefined) return defaultManualDuration;
+  const explicit = agentDraft.value?.explicitSeconds;
+  if (explicit !== undefined) return explicit;
   return planDraftDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value, Number(exportDuration.value));
 });
 /** Say which duration rule produced the draft window, including the fallbacks. */
 const agentDraftDurationNote = computed<string>(() => {
+  const pending = agentDraft.value;
+  if (pending === undefined) return '';
+  if (pending.explicitSeconds !== undefined) {
+    const head = `按文字要求的总时长 ${pending.explicitSeconds.toFixed(3)} 秒：试听、草稿 WAV 与应用后导出都用这个长度；混响尾长仍由节点参数决定。`;
+    return pending.durationNote === undefined ? head : `${head}${pending.durationNote}`;
+  }
+  if (pending.durationNote !== undefined) return pending.durationNote;
   const plan = agentDraftPlan.value;
   if (plan === undefined) return '';
   if (plan.mode === 'silent') return `草稿全程静音：正式导出会提示无可导出声音，草稿试听与导出回退到 ${defaultManualDuration.toFixed(2)} 秒。`;
@@ -880,6 +899,11 @@ function setAgentDraft(
 ): void {
   agentCompare.value = undefined;
   agentCompareStatus.value = '';
+  // A length named in the instruction becomes the total file length for the
+  // preview, the draft WAV and the applied export. Out-of-range values are
+  // clamped and unusable ones are reported instead of silently ignored.
+  const requested = resolveRequestedDuration(instruction);
+  const explicitSeconds = requested?.seconds ?? explicitExportDuration.value;
   agentDraft.value = {
     summary: note === '' ? built.summary : `${built.summary}；${note}`,
     operations: built.operations,
@@ -893,6 +917,10 @@ function setAgentDraft(
     model,
     layoutArea: draftLayoutArea(),
     ...(built.recipe === undefined ? {} : { recipe: built.recipe }),
+    ...(explicitSeconds === undefined ? {} : { explicitSeconds }),
+    ...(requested?.note === undefined && requested?.error === undefined
+      ? {}
+      : { durationNote: requested?.note ?? requested?.error ?? '' }),
   };
   revealAgentCards(agentDraftNewPositions.value);
   const recipeLine = built.recipe === undefined
@@ -902,6 +930,9 @@ function setAgentDraft(
   const changes = draftChangeLines();
   const plan = planLines(built.operations).join(' → ');
   if (recipeLine !== '') pushChat('assistant', `${recipeLine}。`);
+  if (requested?.note !== undefined) pushChat('system', requested.note);
+  if (requested?.error !== undefined) pushChat('system', requested.error);
+  if (requested?.seconds !== undefined) pushChat('assistant', `总时长按文字要求：${requested.seconds.toFixed(3)} 秒。`);
   if (built.recipe !== undefined && built.recipe.notes.length > 0) pushChat('assistant', `参数调整：${built.recipe.notes.join('；')}。`);
   pushChat('assistant', `制作计划（按草稿操作顺序回放）：${plan}。生效内容：${changes.length === 0 ? built.summary : changes.join('；')}。试听和导出不会改动工程，确认后再应用。`);
   if (note !== '') pushChat('assistant', note);
@@ -1290,11 +1321,13 @@ async function applyAgentDraft() {
       () => {
         positions.value = { ...positions.value, ...newPositions };
         agentDraft.value = undefined;
+        // The applied export keeps the total length the instruction asked for.
+        if (pending.explicitSeconds !== undefined) explicitExportDuration.value = pending.explicitSeconds;
         revealAgentCards(newPositions);
         if (agentCompare.value !== undefined) {
           agentCompare.value = { ...agentCompare.value, applied: true, appliedRevision: graph.value?.revision };
         }
-        agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）；可用 Ctrl+Z 撤销。`;
+        agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）${pending.explicitSeconds === undefined ? '' : `，导出时长 ${pending.explicitSeconds.toFixed(3)} 秒`}；可用 Ctrl+Z 撤销。`;
       },
       graph => agentDraft.value !== pending || graph.graphId !== pending.baseGraphId || graph.revision !== pending.baseRevision
         ? '工程已修改，草稿已过期。' : null,
@@ -1356,6 +1389,9 @@ function restoreHistory(direction: 'undo' | 'redo') {
     restorePositions(undoing ? entry.positionsBefore : entry.positionsAfter);
     restoreNames(undoing ? entry.namesBefore : entry.namesAfter);
     restoreBindings(bindings);
+    if (entry.explicitDuration !== undefined) {
+      explicitExportDuration.value = undoing ? entry.explicitDuration.before : entry.explicitDuration.after;
+    }
     pruneSelection();
     source.pop();
     destination.push(entry);
@@ -1462,6 +1498,7 @@ async function clearCanvas() {
   }
   const operations = ids.map(id => ({ type: 'node.remove' as const, nodeId: id })) as unknown as [GraphOperation, ...GraphOperation[]];
   const ok = await commit(operations, '清空画布', () => {
+    explicitExportDuration.value = undefined;
     forgetSampleBindings(ids);
     positions.value = { $output: positions.value['$output'] ?? { x: 1010, y: 110 } };
     nodeNames.value = {};
@@ -1817,9 +1854,10 @@ async function play(previewGraph?: SoundGraph) {
     return;
   }
   const analysis = analyzeDuration(preview.value);
-  const previewSeconds = analysis.ok && analysis.value.kind === 'finite'
+  const savedDuration = previewGraph === undefined ? explicitExportDuration.value : undefined;
+  const previewSeconds = savedDuration ?? (analysis.ok && analysis.value.kind === 'finite'
     ? Math.min(2, Math.max(0.5, analysis.value.seconds))
-    : 0.5;
+    : 0.5);
   let previewEngine = engine;
   if (soloLayerId.value !== undefined || previewGraph !== undefined) {
     const built = previewEngineFor(preview.value);
@@ -1850,6 +1888,13 @@ function refreshAudioAnalysis(resetManual: boolean) {
   const plan = planExportDuration(analyzeExport(exportSnapshot.value, audioSampleRate.value), audioSampleRate.value);
   autoDuration.value = plan.mode === 'auto' ? plan.seconds : undefined;
   durationError.value = plan.mode === 'silent' || plan.mode === 'error' ? plan.message : '';
+  const explicit = explicitExportDuration.value;
+  if (explicit !== undefined && (plan.mode === 'auto' || plan.mode === 'manual')) {
+    durationMode.value = 'manual';
+    if (resetManual || !wasManual) exportDuration.value = explicit;
+    if (resetManual) lockedSampleRate.value = audioSampleRate.value;
+    return;
+  }
   durationMode.value = plan.mode;
   if (plan.mode === 'auto') exportDuration.value = plan.seconds;
   else if (plan.mode === 'manual' && (resetManual || !wasManual)) exportDuration.value = defaultManualDuration;
@@ -1866,6 +1911,12 @@ function openAudioExport() {
   exportOpen.value = false;
   exportStatus.value = '';
   refreshAudioAnalysis(true);
+  // A length named in the Agent instruction is the applied total length, so the
+  // dialog opens on it instead of the default manual value.
+  if (explicitExportDuration.value !== undefined
+    && durationMode.value !== 'silent' && durationMode.value !== 'error') {
+    exportStatus.value = `本次工程按文字要求的 ${explicitExportDuration.value.toFixed(3)} 秒导出。`;
+  }
 }
 async function exportAudio() {
   if (exporting.value) return;
@@ -2313,6 +2364,7 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   }
   const modulesResult = await engine.listModules();
   if (modulesResult.ok) modules.value = modulesResult.value;
+  explicitExportDuration.value = undefined;
   stop();
   closePreviewContext();
   graphId.value = parsed.value.source.graph.graphId;
@@ -2405,6 +2457,7 @@ async function openFile(event: Event) {
   trialDefinitions.value = [];
   trialEntryRequested.value = false;
   clearVariantState();
+  explicitExportDuration.value = undefined;
   stop();
   closePreviewContext();
   graphId.value = openedGraph.graphId;
@@ -2562,7 +2615,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
       <h2>导出音频</h2>
       <p class="modal-hint">使用当前已保存的工程修订 {{ exportRevision ?? '—' }}。WAV 为 16 位{{ effectiveChannels === 2 ? '立体声' : '单声道' }} PCM，MP3 为固定码率单声道。</p>
       <div v-if="durationMode === 'auto'" class="duration-field"><span>时长（秒）</span><strong>自动 · {{ autoDuration !== undefined ? autoDuration.toFixed(3) : '—' }} 秒</strong></div>
-      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" max="2" step="0.01" :disabled="exporting"></label>
+      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" :max="exportDurationMaximum" step="0.01" :disabled="exporting"></label>
       <p v-else-if="durationMode === 'silent'" class="duration-silent" role="alert">{{ durationError }}</p>
       <p v-else class="duration-error">{{ durationError }}</p>
       <label class="modal-field">格式<select v-model="audioFormat" :disabled="exporting"><option value="wav">WAV</option><option value="mp3">MP3</option></select></label>

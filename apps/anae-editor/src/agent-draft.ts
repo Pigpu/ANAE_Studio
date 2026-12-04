@@ -353,14 +353,19 @@ async function buildRecipeDraft(
     };
   }
 
-  if (source.value.nodes.length > 0) {
-    return failure("INVALID_GRAPH", `工程里已有 ${source.value.nodes.length} 个节点，${recipe.name}配方只能在空画布上创建。`);
+  // A recipe can also join a project that already has nodes: the recipe's own
+  // subgraph is appended, the existing nodes and wires stay, and only the
+  // output moves to the recipe mixer. The draft shows all of that before apply.
+  const layerId = layerOf(source.value, source.value.output?.nodeId);
+  const expected = recipeNodes(recipe, request.parameters, layerId);
+  const colliding = expected.map(node => node.id).filter(nodeId => source.value.nodes.some(node => node.id === nodeId));
+  if (colliding.length > 0) {
+    return failure("INVALID_GRAPH", `节点 ${colliding.join("、")} 已存在，无法放入${recipe.name}配方。`);
   }
-  const layerId = source.value.layers[0]?.id ?? "main";
   if (layerLocked(source.value, layerId)) {
     return failure("LOCKED_SCOPE", `声层 ${layerId} 已锁定，无法创建${recipe.name}配方。`);
   }
-  const nodes = recipeNodes(recipe, request.parameters, layerId);
+  const nodes = expected;
   const { connections, output } = recipeConnections(recipe);
   const operations: GraphOperation[] = [
     ...nodes.map(node => ({ type: "node.add" as const, node })),
@@ -370,11 +375,12 @@ async function buildRecipeDraft(
   const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
   if (!draft.ok) return draft;
   const infoValue = info("create");
+  const kept = source.value.nodes.length;
   return {
     ok: true,
     value: {
       source: source.value, draft: draft.value, operations, calls,
-      summary: `${recipeDescription(infoValue)}：新增 ${nodes.length} 个节点、${connections.length} 条连线，输出改为 ${output.nodeId}`,
+      summary: `${recipeDescription(infoValue)}：新增 ${nodes.length} 个节点、${connections.length} 条连线，输出改为 ${output.nodeId}${kept === 0 ? '' : `；保留已有 ${kept} 个节点`}`,
       recipe: infoValue,
     },
   };

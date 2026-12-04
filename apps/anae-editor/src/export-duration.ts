@@ -1,8 +1,13 @@
 import type { Result } from "../../../packages/contracts/src/index.ts";
-import type { GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
+import { renderDurationMaximum, renderDurationMinimum, type GraphDuration } from "../../../packages/renderer-webaudio/src/index.ts";
 
-export const exportDurationMinimum = 0.08;
-export const exportDurationMaximum = 2;
+/**
+ * Preview, draft and export share one bounded window with the renderer, so a
+ * five second sound effect cannot be accepted in one place and rejected in
+ * another.
+ */
+export const exportDurationMinimum = renderDurationMinimum;
+export const exportDurationMaximum = renderDurationMaximum;
 export const defaultManualDuration = 0.5;
 export const silentDurationMessage = "当前工程全程静音，没有可导出的声音。请先调整增益或包络，再打开导出。";
 

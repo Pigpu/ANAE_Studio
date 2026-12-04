@@ -143,14 +143,21 @@ test('a follow-up leaves omitted recipe parameters at their saved values', async
   assert.deepEqual(updated.draft.nodes.find(node => node.id === 'shield-hold-gain')?.envelopes?.gain, shieldSustain(0.09));
 });
 
-test('an editor advertises only recipes compatible with the current graph', async () => {
+test('an editor advertises the recipes it can actually turn into a draft', async () => {
   const blank = emptyGraph();
   assert.deepEqual(recipeCatalogFor(blank).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield']);
   const engine = await harness(blank);
   const built = valueOf(await buildDraftFromProposal(engine, 'recipe-test', forgeRequest({ ringSeconds: 0.8 })));
-  assert.deepEqual(recipeCatalogFor(built.draft).map(item => item.id), ['anae.recipe.forge']);
+  // The applied forge recipe can be adjusted, and the shield can still be
+  // appended to the same project.
+  assert.deepEqual(recipeCatalogFor(built.draft).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield']);
+  // A graph whose forge-metal was replaced keeps the ids but breaks the recipe,
+  // so the forge is not advertised while the shield still fits.
   const different = { ...built.draft, nodes: built.draft.nodes.map(node => node.id === 'forge-metal' ? { ...node, moduleId: 'anae.gain' } : node) };
-  assert.deepEqual(recipeCatalogFor(different), []);
+  assert.deepEqual(recipeCatalogFor(different).map(item => item.id), ['anae.recipe.shield']);
+  // A project that already occupies a recipe node id cannot receive that recipe.
+  const occupied = { ...blank, nodes: [{ id: 'shield-hold', moduleId: 'anae.gain', moduleVersion: '0.1.0', layerId: 'main', parameters: { gain: 0.5 } }] };
+  assert.deepEqual(recipeCatalogFor(occupied).map(item => item.id), ['anae.recipe.forge']);
   const invalid = parseRecipeRequest({ tool: 'add-node', nodeId: 'recipe', moduleId: 'anae.recipe.forge', moduleVersion: '9.0.0' });
   assert.ok(invalid && !invalid.ok);
 });
@@ -185,14 +192,28 @@ test('an unchanged recipe request reports that there is nothing to change', asyn
   if (!again.ok) assert.match(again.error.message, /没有需要修改的地方/);
 });
 
-test('a recipe request cannot be applied to a graph that already has other nodes', async () => {
+test('a recipe joins a project that already has nodes and keeps them', async () => {
   const graph = emptyGraph();
   (graph.nodes as NodeInstance[]).push({ id: 'osc', moduleId: 'anae.sine', moduleVersion: '0.1.0', layerId: 'main', parameters: { frequency: 440 } });
   graph.output = { nodeId: 'osc', portId: 'audioOut' };
   const engine = await harness(graph);
+  const built = valueOf(await buildDraftFromProposal(engine, 'recipe-test', forgeRequest({ ringSeconds: 0.7 })));
+  assert.equal(built.recipe?.mode, 'create');
+  assert.equal(built.draft.nodes.length, 7, 'the existing oscillator stays in the project');
+  assert.ok(built.draft.nodes.some(node => node.id === 'osc'));
+  assert.deepEqual(built.draft.output, { nodeId: 'forge-mix', portId: 'audioOut' });
+  assert.match(built.summary, /保留已有 1 个节点/);
+  assert.equal(built.source.nodes.length, 1, 'the formal graph is untouched');
+});
+
+test('a recipe node id that already exists is reported instead of overwritten', async () => {
+  const graph = emptyGraph();
+  (graph.nodes as NodeInstance[]).push({ id: 'forge-metal', moduleId: 'anae.gain', moduleVersion: '0.1.0', layerId: 'main', parameters: { gain: 0.5 } });
+  graph.output = { nodeId: 'forge-metal', portId: 'audioOut' };
+  const engine = await harness(graph);
   const built = await buildDraftFromProposal(engine, 'recipe-test', forgeRequest({ ringSeconds: 0.7 }));
   assert.equal(built.ok, false);
-  if (!built.ok) assert.match(built.error.message, /只能在空画布上创建/);
+  if (!built.ok) assert.match(built.error.message, /已存在/);
 });
 
 test('a recipe request must be the only tool in the reply', async () => {

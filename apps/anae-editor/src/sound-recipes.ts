@@ -243,7 +243,13 @@ export function recipePresent(graph: SoundGraph, recipe: SoundRecipe): boolean {
 
 /** Advertise only recipe requests the current editor can turn into a draft. */
 export function recipeCatalogFor(graph: SoundGraph) {
-  const candidates = graph.nodes.length === 0 ? soundRecipes : soundRecipes.filter(recipe => recipePresent(graph, recipe));
+  // A recipe the graph already carries can be adjusted; one whose node ids are
+  // still free can be appended to the existing project. Anything else would
+  // collide, so it is left out of the catalog.
+  const candidates = soundRecipes.filter(recipe => {
+    if (recipePresent(graph, recipe)) return true;
+    return recipeNodes(recipe, {}, "main").every(expected => graph.nodes.every(node => node.id !== expected.id));
+  });
   return candidates.map(recipe => ({
     id: recipe.moduleId, version: recipeModuleVersion, inputs: [], outputs: [],
     parameters: recipe.parameters.map(({ id, unit, minimum, maximum, default: initial }) =>

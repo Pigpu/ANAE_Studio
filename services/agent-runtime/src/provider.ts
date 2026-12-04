@@ -92,7 +92,9 @@ function recipePrompt(recipes: readonly ModuleCatalogEntry[]): string {
     'For a matching instruction, return {"tools":[{"tool":"add-node","nodeId":"recipe","moduleId":"<recipe id from the catalog>","moduleVersion":"<version from the catalog>","parameters":{}}]}.',
     "Use only the advertised recipes and their listed parameters. A recipe must be the only tool in the response.",
     "On an empty graph, create a matching recipe with the requested parameter values. Use ordinary tools for sounds outside the recipes.",
+    "A recipe may also be added to a project that already has nodes. Keep the existing nodes and wires; the host appends the recipe and moves the output. Never remove or rewire them for a recipe request.",
     "On an existing recipe, include only the parameters the user wants to change. For a slower shield use expandSeconds around 0.9; for a longer metal ring use ringSeconds around 0.95.",
+    "For the blacksmith strike, 余响, ring, tail or 回声 mean the metal ring, so change ringSeconds. Never add anae.reverb to make a struck metal sound ring longer.",
   ].join("\n");
 }
 

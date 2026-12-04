@@ -34,11 +34,13 @@ test('the automatic duration is settled onto whole samples', () => {
   assert.notEqual(at48.mode === 'auto' && at44.mode === 'auto' ? at48.seconds : 0, at44.mode === 'auto' ? at44.seconds : 1);
 });
 
-test('a duration pushed over two seconds by sample settling is reported', () => {
-  const plan = planExportDuration(duration({ kind: 'finite', seconds: 2 }), 44100);
+test('a duration pushed over the shared ceiling by sample settling is reported', () => {
+  const plan = planExportDuration(duration({ kind: 'finite', seconds: 30 }), 44100);
   assert.equal(plan.mode, 'auto');
-  const over = planExportDuration(duration({ kind: 'finite', seconds: 2.000001 }), 44100);
+  const over = planExportDuration(duration({ kind: 'finite', seconds: 30.000001 }), 44100);
   assert.equal(over.mode, 'error');
+  // A five second sound sits well inside the window.
+  assert.deepEqual(planExportDuration(duration({ kind: 'finite', seconds: 5 })), { mode: 'auto', seconds: 5 });
 });
 
 test('a fully silent graph is reported and cannot be exported automatically', () => {
@@ -47,9 +49,9 @@ test('a fully silent graph is reported and cannot be exported automatically', ()
 });
 
 test('a finite graph outside the export range is an error with the measured value', () => {
-  const tooLong = planExportDuration(duration({ kind: 'finite', seconds: 2.5 }));
+  const tooLong = planExportDuration(duration({ kind: 'finite', seconds: 30.5 }));
   assert.equal(tooLong.mode, 'error');
-  assert.match(tooLong.mode === 'error' ? tooLong.message : '', /2\.500 秒/);
+  assert.match(tooLong.mode === 'error' ? tooLong.message : '', /30\.500 秒/);
   assert.equal(planExportDuration(duration({ kind: 'finite', seconds: 0.04 })).mode, 'error');
 });
 

@@ -4,8 +4,14 @@ import { buildGraphRouting, type GraphRouting } from "./graph-routing.ts";
 
 const fadeSeconds = 0.008;
 const previewGainLimit = 0.08;
-const minDuration = 0.08;
-const maxDuration = 2;
+/**
+ * One bounded render window for direct renders, drafts and exports. Five second
+ * sound effects are a normal request now, so the ceiling is 30 seconds; the
+ * editor reads these same two numbers so preview, draft WAV and the applied
+ * export cannot drift apart.
+ */
+export const renderDurationMinimum = 0.08;
+export const renderDurationMaximum = 30;
 
 // Chrome's DynamicsCompressorNode buffers 6 ms of audio to compute gain changes
 // ahead of time, so every stage delays its output by that much. Measured in
@@ -695,7 +701,7 @@ function compileOutput(
 function requestError(
   { graph, durationSeconds, channels }: Pick<RenderRequest, "graph" | "durationSeconds" | "channels">,
 ): ContractError | undefined {
-  if (!Number.isFinite(durationSeconds) || durationSeconds < minDuration || durationSeconds > maxDuration) {
+  if (!Number.isFinite(durationSeconds) || durationSeconds < renderDurationMinimum || durationSeconds > renderDurationMaximum) {
     return { code: "INVALID_GRAPH", message: "Render duration is outside the supported range." };
   }
   if ((channels !== 1 && channels !== 2) || graph.output === null || graph.output.portId !== "audioOut") {
