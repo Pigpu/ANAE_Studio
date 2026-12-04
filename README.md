@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/anae-studio-logo.png" alt="ANAE Studio — Agent-Native Audio Engine" width="720">
+</p>
+
 # ANAE — An Open-Source, Agent-Native Programmable Audio Engine.
 
 **ANAE Studio — The Shader Graph for Sound.**
