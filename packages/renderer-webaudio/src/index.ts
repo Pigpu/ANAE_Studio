@@ -763,9 +763,14 @@ interface EndInfo {
 }
 
 function signalEndInfo(signal: Signal): EndInfo {
-  if (signal.kind === "voice" || signal.kind === "fm" || signal.kind === "noise" || signal.kind === "filter" || signal.kind === "lfo") {
+  if (signal.kind === "voice" || signal.kind === "fm" || signal.kind === "noise" || signal.kind === "lfo") {
     return { seconds: null, latency: 0 };
   }
+  // A filter (low-pass, high-pass, band-pass, notch, parametric EQ) is a linear
+  // stage: silence in gives silence out, so the end of a filtered chain is the
+  // end of its input. Listing it with the oscillators made a short burst with a
+  // reverb tail look endless as soon as an EQ took over the output.
+  if (signal.kind === "filter") return signalEndInfo(signal.input);
   if (signal.kind === "drive") return signalEndInfo(signal.input);
   if (signal.kind === "delay") {
     if (signal.wet === 0) return signalEndInfo(signal.input);

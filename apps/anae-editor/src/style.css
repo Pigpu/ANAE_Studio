@@ -324,3 +324,12 @@
 .node.draft-node.replay-active{outline:2px solid #7fc7a3;outline-offset:2px}
 .draft-wire.replay-active{stroke:#7fc7a3;stroke-width:3}
 .node.replay-parameter{outline:2px dashed #7fc7a3;outline-offset:2px}
+
+/* M4-04b comparison window: original, draft and applied in one shared window. */
+.agent-compare{display:grid;gap:6px;padding-top:6px;border-top:1px dashed #3c5150}
+.agent-compare-window{color:#96aaa6;font-size:12px}
+.agent-compare-actions{display:flex;gap:8px;flex-wrap:wrap}
+.agent-compare-actions button{padding:6px 10px;border:1px solid #4c6560;border-radius:5px;background:#24322f;color:#eaf5ef;cursor:pointer}
+.agent-compare-actions button:disabled{opacity:.5;cursor:default}
+.agent-compare-status{margin:0;color:#b8e0cf}
+.agent-duration-note{margin:0;color:#9fb6b0;font-size:12px}

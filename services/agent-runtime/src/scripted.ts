@@ -43,6 +43,9 @@ export function createScriptedProvider(options: ScriptedProviderOptions = {}): T
         return { ok: false, error: { code: "INVALID_GRAPH", message: "The graph has no output to insert a gain before." } };
       }
       if (/空间感|混响/.test(input.instruction)) {
+        // A model only proposes the reverb. Keeping the original level is the
+        // editor's job (M4-06d), so the double must not pre-compensate: the
+        // client is what has to notice the dry-path loss and measure it.
         const tools: AgentToolCall[] = [
           {
             tool: "add-node", nodeId: "space-reverb", moduleId: "anae.reverb", moduleVersion: "0.1.0",
@@ -53,16 +56,7 @@ export function createScriptedProvider(options: ScriptedProviderOptions = {}): T
             from: { nodeId: output.nodeId, portId: output.portId },
             to: { nodeId: "space-reverb", portId: "audioIn" },
           },
-          {
-            tool: "add-node", nodeId: "space-makeup", moduleId: "anae.parametric-eq", moduleVersion: "0.1.0",
-            parameters: { frequency: 330, q: 0.5, gain: 3.2 },
-          },
-          {
-            tool: "connect", connectionId: "space-reverb-makeup",
-            from: { nodeId: "space-reverb", portId: "audioOut" },
-            to: { nodeId: "space-makeup", portId: "audioIn" },
-          },
-          { tool: "set-output", output: { nodeId: "space-makeup", portId: "audioOut" } },
+          { tool: "set-output", output: { nodeId: "space-reverb", portId: "audioOut" } },
         ];
         return {
           ok: true,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAnaeCore } from '../../packages/anae-core/src/index.ts';
 import { createPreviewEngine } from '../../packages/sdk/src/index.ts';
-import { analyzeGraphDuration, createWebAudioRenderer } from '../../packages/renderer-webaudio/src/index.ts';
+import { analyzeExportDuration, analyzeGraphDuration, createWebAudioRenderer } from '../../packages/renderer-webaudio/src/index.ts';
 import type { EngineCommand, GraphOperation, NodeDefinition, Result, SoundGraph } from '../../packages/contracts/src/index.ts';
 
 const definitions: NodeDefinition[] = [
@@ -292,4 +292,46 @@ test('the renderer rejects a reverb without its parameters', async () => {
   } finally {
     globalThis.OfflineAudioContext = original;
   }
+});
+function shortBurstChain(withEq: boolean, continuous = false): SoundGraph {
+  const graph: SoundGraph = {
+    schemaVersion: '0.2.0', graphId, revision: 0, seed: 42,
+    layers: [{ id: 'main', name: 'Main', locked: false }],
+    nodes: [
+      { id: 'osc', moduleId: 'anae.sine', moduleVersion: '0.1.0', layerId: 'main', parameters: { frequency: 330 } },
+      {
+        id: 'amp', moduleId: 'anae.gain', moduleVersion: '0.1.0', layerId: 'main', parameters: { gain: 0.45 },
+        ...(continuous ? {} : {
+          envelopes: { gain: [{ timeSeconds: 0, value: 0.45 }, { timeSeconds: 0.12, value: 0.45 }, { timeSeconds: 0.16, value: 0 }] as never },
+        }),
+      },
+      { id: 'verb', moduleId: 'anae.reverb', moduleVersion: '0.1.0', layerId: 'main', parameters: { tailSeconds: 1, wet: 0.3 } },
+      ...(withEq
+        ? [{ id: 'eq', moduleId: 'anae.parametric-eq', moduleVersion: '0.1.0', layerId: 'main', parameters: { frequency: 330, q: 0.5, gain: 3.2 } }]
+        : []),
+    ],
+    connections: [
+      { id: 'osc-amp', from: { nodeId: 'osc', portId: 'audioOut' }, to: { nodeId: 'amp', portId: 'audioIn' } },
+      { id: 'amp-verb', from: { nodeId: 'amp', portId: 'audioOut' }, to: { nodeId: 'verb', portId: 'audioIn' } },
+      ...(withEq ? [{ id: 'verb-eq', from: { nodeId: 'verb', portId: 'audioOut' }, to: { nodeId: 'eq', portId: 'audioIn' } }] : []),
+    ],
+    timeline: [],
+    output: withEq ? { nodeId: 'eq', portId: 'audioOut' } : { nodeId: 'verb', portId: 'audioOut' },
+  };
+  return graph;
+}
+
+test('a filter after a reverb keeps the finite tail instead of turning it continuous', () => {
+  // M4-04b: the parametric EQ is a linear stage, so it must pass the end of its
+  // input through. Listing filters with the oscillators made a short burst look
+  // endless once an EQ took over the output.
+  const plain = valueOf(analyzeExportDuration(shortBurstChain(false), undefined, 48000));
+  const filtered = valueOf(analyzeExportDuration(shortBurstChain(true), undefined, 48000));
+  assert.deepEqual(plain, { kind: 'finite', seconds: 1.16 });
+  assert.deepEqual(filtered, plain);
+  assert.deepEqual(valueOf(analyzeExportDuration(shortBurstChain(true), undefined, 44100)), { kind: 'finite', seconds: 1.16 });
+});
+
+test('a continuous source stays continuous through a filter', () => {
+  assert.deepEqual(valueOf(analyzeExportDuration(shortBurstChain(true, true), undefined, 48000)), { kind: 'continuous' });
 });

@@ -14,7 +14,7 @@ import {
   generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
-import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor } from "./agent-draft.ts";
+import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, type DraftToolCall } from "./agent-draft.ts";
 import {
   AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
   reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type ReplyCheckpoint,
@@ -27,6 +27,11 @@ import {
 } from "./project-file.ts";
 import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
 import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planDraftDuration, planExportDuration } from "./export-duration.ts";
+import {
+  compensationCalls, compensationSummary, decodePcm16Wav, levelDeltaDb, levelRenderSeconds,
+  levelWindowFromSeconds, levelWindowToSeconds, nextDryGain, peakOf, planReverbLevelCompensation, rmsWindow,
+  type LevelMeasurement,
+} from "./level-compare.ts";
 import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
 import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
 import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
@@ -96,6 +101,7 @@ const agentDraft = ref<{
   readonly summary: string;
   readonly operations: readonly GraphOperation[];
   readonly draft: SoundGraph;
+  readonly sourceGraph: SoundGraph;
   readonly baseGraphId: string;
   readonly baseRevision: number;
   readonly instruction: string;
@@ -103,6 +109,24 @@ const agentDraft = ref<{
   readonly taskId: string;
   readonly model: string;
 }>();
+/**
+ * M4-04b comparison window: one duration, sample rate and channel count shared
+ * by the original, the draft and the applied result. It is captured from the
+ * draft once and kept after applying, so the three files line up sample for
+ * sample even when the export dialog settings change later.
+ */
+const agentCompare = ref<{
+  readonly seconds: number;
+  readonly sampleRateHz: WavSampleRate;
+  readonly channels: 1 | 2;
+  readonly graphId: string;
+  readonly baseRevision: number;
+  readonly source: SoundGraph;
+  readonly draft: SoundGraph;
+  applied: boolean;
+  appliedRevision: number | undefined;
+}>();
+const agentCompareStatus = ref('');
 let agentPreviewSession: PreviewSession | undefined;
 let agentController: AbortController | undefined;
 let agentClient: AgentTaskClient | undefined;
@@ -568,6 +592,8 @@ function clearAgentDraft() {
   agentSerial.value += 1;
   abortAgentRequest();
   agentDraft.value = undefined;
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
   agentError.value = '';
   agentNotice.value = hadDraft ? '工程已切换，未应用的 Agent 草稿已丢弃。' : '';
   if (hadDraft) pushChat('system', '工程已切换，未应用的 Agent 草稿已丢弃。');
@@ -596,10 +622,24 @@ function replyStillValid(expected: ReplyCheckpoint): boolean {
   );
 }
 /** Draft preview and export share the formal canvas duration plan. */
+const agentDraftPlan = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return undefined;
+  return planExportDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value);
+});
 const agentDraftSeconds = computed<number>(() => {
   const draft = agentDraft.value?.draft;
   if (draft === undefined) return defaultManualDuration;
   return planDraftDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value, Number(exportDuration.value));
+});
+/** Say which duration rule produced the draft window, including the fallbacks. */
+const agentDraftDurationNote = computed<string>(() => {
+  const plan = agentDraftPlan.value;
+  if (plan === undefined) return '';
+  if (plan.mode === 'silent') return `草稿全程静音：正式导出会提示无可导出声音，草稿试听与导出回退到 ${defaultManualDuration.toFixed(2)} 秒。`;
+  if (plan.mode === 'error') return `草稿时长分析失败（${plan.message}）：试听与导出回退到 ${defaultManualDuration.toFixed(2)} 秒。`;
+  if (plan.mode === 'manual') return `持续音：试听与导出使用画布的手动时长 ${agentDraftSeconds.value.toFixed(3)} 秒（与正式导出一致）。`;
+  return `自动时长 ${plan.seconds.toFixed(3)} 秒，含混响尾部；试听、草稿 WAV 与正式导出使用同一时长与设置。`;
 });
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 const agentDraftStale = computed<string | null>(() => {
@@ -800,12 +840,15 @@ async function settleCancelled(
 }
 function setAgentDraft(
   built: { summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph },
-  source: AgentSource, taskId: string, model: string, instruction: string,
+  source: AgentSource, taskId: string, model: string, instruction: string, note = '',
 ): void {
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
   agentDraft.value = {
-    summary: built.summary,
+    summary: note === '' ? built.summary : `${built.summary}；${note}`,
     operations: built.operations,
     draft: built.draft,
+    sourceGraph: built.source,
     baseGraphId: built.source.graphId,
     baseRevision: built.source.revision,
     instruction,
@@ -817,6 +860,7 @@ function setAgentDraft(
   const changes = draftChangeLines();
   const plan = planLines(built.operations).join(' → ');
   pushChat('assistant', `制作计划（按草稿操作顺序回放）：${plan}。生效内容：${changes.length === 0 ? built.summary : changes.join('；')}。试听和导出不会改动工程，确认后再应用。`);
+  if (note !== '') pushChat('assistant', note);
   const replayFor = agentDraft.value;
   const total = built.operations.length;
   agentReplayCount.value = 0;
@@ -863,7 +907,12 @@ async function generateAgentDraft() {
         agentNotice.value = '请求期间的工程变动使结果失效，未采用。';
         return;
       }
-      setAgentDraft(built.value, 'mock', '', 'local-mock', instruction);
+      const compensated = await compensateDraftLevel(built.value);
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
+        return;
+      }
+      setAgentDraft(compensated.draft, 'mock', '', 'local-mock', instruction, compensated.note);
       return;
     }
     const client = new AgentTaskClient({ endpoint, ...(endpoint.endsWith(localAgentPath) ? { timeoutMs: 32000 } : {}) });
@@ -937,7 +986,12 @@ async function generateAgentDraft() {
       agentNotice.value = '草稿构建完成时工程已变化，未采用。';
       return;
     }
-    setAgentDraft(built.value, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction);
+    const compensated = await compensateDraftLevel(built.value);
+    if (!replyStillValid(baseline)) {
+      agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
+      return;
+    }
+    setAgentDraft(compensated.draft, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction, compensated.note);
   } catch (error) {
     if (agentGeneration.value === generation) {
       agentError.value = `生成草稿失败：${error instanceof Error ? error.message : String(error)}`;
@@ -984,7 +1038,10 @@ async function toggleAgentPreview() {
   const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const started = await built.value.startPreview({
-    render: { graph: pending.draft, durationSeconds: agentDraftSeconds.value, sampleRateHz: 48000, channels: 2 },
+    render: {
+      graph: pending.draft, durationSeconds: agentDraftSeconds.value,
+      sampleRateHz: audioSampleRate.value, channels: audioChannels.value,
+    },
     gain: 1,
   });
   if (!started.ok) { agentError.value = `${started.error.code} · ${started.error.message}`; return; }
@@ -1012,8 +1069,11 @@ async function exportAgentDraftWav() {
   const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const rendered = await built.value.render({
-    // Same plan as the formal export: finite sounds include their tail.
-    graph: pending.draft, durationSeconds: agentDraftSeconds.value, sampleRateHz: 48000, channels: 2,
+    // Same plan and settings as the formal export: finite sounds include their
+    // tail, and the draft is written at the sample rate and channel count the
+    // export dialog would use.
+    graph: pending.draft, durationSeconds: agentDraftSeconds.value,
+    sampleRateHz: audioSampleRate.value, channels: audioChannels.value,
   });
   if (!rendered.ok) { agentError.value = `${rendered.error.code} · ${rendered.error.message}`; return; }
   // Take the blob out of the engine store even when the draft went stale, so a
@@ -1026,6 +1086,123 @@ async function exportAgentDraftWav() {
   if (wav === undefined) { agentError.value = '找不到草稿 WAV。'; return; }
   downloadBlob(wav, `${pending.baseGraphId}-agent-draft.wav`);
   agentNotice.value = '已导出未应用草稿 WAV，原工程未改变。';
+}
+/** Render a snapshot to PCM16 WAV bytes without touching the project engine. */
+async function renderGraphWav(
+  graph: SoundGraph, seconds: number, rate: WavSampleRate, channels: 1 | 2,
+): Promise<ArrayBuffer | undefined> {
+  const built = previewEngineFor(graph);
+  if (!built.ok) return undefined;
+  const rendered = await built.value.render({ graph, durationSeconds: seconds, sampleRateHz: rate, channels });
+  if (!rendered.ok) return undefined;
+  const blob = takeWav(rendered.value.artifact.id);
+  return blob === undefined ? undefined : await blob.arrayBuffer();
+}
+/**
+ * M4-06d: a reverb crossfades dry and wet, so inserting one attenuates the dry
+ * path and `anae.gain` cannot raise it back (its registry maximum is 1). Rebuild
+ * the draft with a parallel dry branch and pick that branch's gain from the
+ * measured render, then report the measured difference and peak.
+ */
+async function compensateDraftLevel(
+  built: {
+    summary: string; operations: readonly GraphOperation[]; draft: SoundGraph;
+    source: SoundGraph; calls: readonly DraftToolCall[];
+  },
+): Promise<{ draft: typeof built; note: string }> {
+  const added = built.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
+  const plan = planReverbLevelCompensation(built.draft, added);
+  if (plan === null) return { draft: built, note: '' };
+  const rate = audioSampleRate.value;
+  const channels = audioChannels.value;
+  const originalWav = await renderGraphWav(built.source, levelRenderSeconds, rate, channels);
+  if (originalWav === undefined) return { draft: built, note: '电平补偿未应用：原稿渲染失败。' };
+  const reference = rmsWindow(decodePcm16Wav(originalWav), levelWindowFromSeconds, levelWindowToSeconds);
+  let chosen = built;
+  let peak: number | null = null;
+  let delta: number | null = null;
+  let usedGain = plan.wet;
+  const measurements: LevelMeasurement[] = [];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const rebuilt = await buildDraft(engine, built.source.graphId, [...built.calls, ...compensationCalls(plan, usedGain)]);
+    if (!rebuilt.ok) return { draft: built, note: `电平补偿未应用：${rebuilt.error.code} · ${rebuilt.error.message}` };
+    const rendered = await renderGraphWav(rebuilt.value.draft, levelRenderSeconds, rate, channels);
+    if (rendered === undefined) return { draft: built, note: '电平补偿未应用：补偿草稿渲染失败。' };
+    const decoded = decodePcm16Wav(rendered);
+    delta = levelDeltaDb(reference, rmsWindow(decoded, levelWindowFromSeconds, levelWindowToSeconds));
+    peak = peakOf(decoded);
+    chosen = rebuilt.value;
+    if (delta === null) break;
+    measurements.push({ gain: usedGain, deltaDb: delta });
+    if (Math.abs(delta) <= 0.5) break;
+    const next = nextDryGain(measurements, plan.wet);
+    if (next === null || next === usedGain) break;
+    usedGain = next;
+  }
+  const note = compensationSummary(plan, usedGain, delta, peak);
+  const summary = `在 ${plan.input.nodeId} 后加入混响 ${plan.reverbId}（wet ${plan.wet}）；并联干路 ${plan.dryNodeId} 补回干声电平，经 ${plan.mixNodeId} 混合输出`;
+  return { draft: { ...chosen, summary }, note };
+}
+/** Capture the shared comparison window from the pending draft, once. */
+function ensureCompareWindow(): boolean {
+  if (agentCompare.value !== undefined) return true;
+  const pending = agentDraft.value;
+  if (pending === undefined) return false;
+  agentCompare.value = {
+    seconds: agentDraftSeconds.value,
+    sampleRateHz: audioSampleRate.value,
+    channels: audioChannels.value,
+    graphId: pending.baseGraphId,
+    baseRevision: pending.baseRevision,
+    source: pending.sourceGraph,
+    draft: pending.draft,
+    applied: false,
+    appliedRevision: undefined,
+  };
+  return true;
+}
+function compareWindowLabel(window: NonNullable<typeof agentCompare.value>): string {
+  return `比较窗 ${window.seconds.toFixed(3)} 秒 · ${window.sampleRateHz / 1000} kHz · ${window.channels === 2 ? '立体声' : '单声道'}`;
+}
+/** True after the applied revision was undone, so the window can show the restore. */
+const agentCompareUndone = computed<boolean>(() => {
+  const window = agentCompare.value;
+  if (window?.appliedRevision === undefined) return false;
+  return (graph.value?.revision ?? 0) > window.appliedRevision;
+});
+/**
+ * Export one member of the comparison set. All three render at the captured
+ * window, so the files line up sample for sample; a stale draft is refused, and
+ * the applied file only appears after one apply.
+ */
+async function exportAgentCompare(kind: 'original' | 'draft' | 'applied' | 'undone') {
+  if (kind === 'draft' && agentDraftStale.value !== null) {
+    staleActionBlocked('导出草稿');
+    return;
+  }
+  const existing = agentCompare.value;
+  if (existing === undefined && !ensureCompareWindow()) {
+    agentCompareStatus.value = '先让 Agent 生成草稿，比较窗才能建立。';
+    return;
+  }
+  const window = agentCompare.value;
+  if (window === undefined) return;
+  if (kind === 'applied' && (!window.applied || graph.value?.revision !== window.appliedRevision)) {
+    agentCompareStatus.value = window.applied ? '当前不是应用后的修订，请用「导出撤销后」。' : '应用草稿后才能导出应用后的结果。';
+    return;
+  }
+  if (kind === 'undone' && !agentCompareUndone.value) {
+    agentCompareStatus.value = '撤销应用后的草稿，才能导出撤销后的结果。';
+    return;
+  }
+  const target = kind === 'original' ? window.source : kind === 'draft' ? window.draft : graph.value;
+  if (target === undefined) { agentCompareStatus.value = '没有可渲染的工程快照。'; return; }
+  const label = kind === 'original' ? '原稿' : kind === 'draft' ? '草稿' : kind === 'applied' ? '应用后工程' : '撤销后工程';
+  agentCompareStatus.value = `正在渲染${label}…`;
+  const wav = await renderGraphWav(target, window.seconds, window.sampleRateHz, window.channels);
+  if (wav === undefined) { agentCompareStatus.value = '渲染失败，未导出。'; return; }
+  downloadBlob(new Blob([wav], { type: 'audio/wav' }), `${window.graphId}-compare-${kind}.wav`);
+  agentCompareStatus.value = `已导出 ${window.graphId}-compare-${kind}.wav · 修订 ${graph.value?.revision ?? '—'} · ${compareWindowLabel(window)}。`;
 }
 async function applyAgentDraft() {
   const pending = agentDraft.value;
@@ -1047,6 +1224,9 @@ async function applyAgentDraft() {
       '应用 Agent 草稿',
       () => {
         agentDraft.value = undefined;
+        if (agentCompare.value !== undefined) {
+          agentCompare.value = { ...agentCompare.value, applied: true, appliedRevision: graph.value?.revision };
+        }
         agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）；可用 Ctrl+Z 撤销。`;
       },
       graph => (graph.revision !== pending.baseRevision ? '工程已修改，草稿已过期。' : null),
@@ -1063,6 +1243,8 @@ function discardAgentDraft() {
   agentSerial.value += 1;
   abortAgentRequest();
   agentDraft.value = undefined;
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
   agentError.value = '';
   agentBackendStatus.value = '';
   agentNotice.value = '已丢弃草稿，工程未改变。';
@@ -2262,6 +2444,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
     <p v-else-if="agentNotice" class="agent-note">{{ agentNotice }}</p>
     <p v-if="agentDraftStale" class="agent-error agent-stale" role="status">{{ agentDraftStale }}（试听、导出和应用已停用；请重新生成草稿）</p>
     <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
+    <p v-if="agentDraft && agentDraftDurationNote" class="agent-duration-note">{{ agentDraftDurationNote }}</p>
     <label class="agent-endpoint"><span>后端地址（留空使用内置模拟）</span><input v-model.trim="agentEndpoint" type="text" class="agent-endpoint-input" aria-label="Agent 后端地址" placeholder="http://127.0.0.1:8787" :disabled="agentBusy"></label>
     <div class="agent-compose"><input v-model.trim="agentInstruction" class="agent-instruction-input" type="text" maxlength="200" :disabled="agentBusy" aria-label="Agent 指令" @keydown.enter.prevent="generateAgentDraft"><button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">发送</button></div>
     <div class="agent-actions">
@@ -2271,6 +2454,16 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
       <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy || agentDraftStale !== null" @click="applyAgentDraft">应用</button>
       <button type="button" class="agent-discard" :disabled="agentDraft === undefined" @click="discardAgentDraft">丢弃</button>
       <button type="button" class="agent-close" @click="agentOpen = false">收起</button>
+    </div>
+    <div v-if="agentDraft || agentCompare" class="agent-compare" aria-label="比较窗导出">
+      <span class="agent-compare-window">{{ agentCompare === undefined ? '比较窗尚未建立：导出任一份时按当前草稿与导出设置建立。' : compareWindowLabel(agentCompare) }}</span>
+      <div class="agent-compare-actions">
+        <button type="button" class="agent-compare-original" :disabled="agentDraft === undefined && agentCompare === undefined" @click="exportAgentCompare('original')">导出原稿</button>
+        <button type="button" class="agent-compare-draft" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="exportAgentCompare('draft')">导出草稿</button>
+        <button type="button" class="agent-compare-applied" :disabled="agentCompare === undefined || !agentCompare.applied || agentCompareUndone" @click="exportAgentCompare('applied')">导出应用后</button>
+        <button type="button" class="agent-compare-undone" :disabled="!agentCompareUndone" @click="exportAgentCompare('undone')">导出撤销后</button>
+      </div>
+      <small v-if="agentCompareStatus" class="agent-compare-status">{{ agentCompareStatus }}</small>
     </div>
   </section>
   <button v-if="!agentOpen" type="button" class="agent-draft-button agent-dock-toggle" @click="openAgentDraft">Agent 对话</button>
