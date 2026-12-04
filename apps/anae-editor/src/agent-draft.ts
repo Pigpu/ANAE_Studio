@@ -5,6 +5,10 @@ import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
 import { parseProposal, parseToolCalls, type AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
+import {
+  detectRecipe, parseRecipeRequest, recipeConnections, recipeDescription, recipeNodes, recipePresent,
+  recipeUpdateOperations, type RecipeDraftInfo, type RecipeRequest,
+} from "./sound-recipes.ts";
 
 /**
  * Local draft path for M4-02: a provider proposal is validated against the
@@ -27,6 +31,8 @@ export interface DraftResult {
   readonly operations: readonly GraphOperation[];
   readonly calls: readonly DraftToolCall[];
   readonly summary: string;
+  /** Set when the draft came from a known sound recipe. */
+  readonly recipe?: RecipeDraftInfo;
 }
 
 export const DRAFT_INSTRUCTION = "在输出前加一个增益，把音量调低";
@@ -155,6 +161,40 @@ function resolvePorts(
 }
 
 /**
+ * Apply a validated operation batch to a copy of the source graph. The copy
+ * goes through the public SDK engine entry (`createPreviewEngine.apply`), so
+ * the editor's own engine is only ever read, never written.
+ */
+async function applyOperationsToCopy(
+  source: SoundGraph, modules: readonly NodeDefinition[], graphId: Id, operations: readonly GraphOperation[],
+): Promise<Result<SoundGraph>> {
+  const draftCore = createAnaeCore(
+    JSON.parse(JSON.stringify(source)) as SoundGraph,
+    modules,
+    { allowNodeLock: true, allowLayerLock: true },
+  );
+  if (!draftCore.ok) return draftCore;
+  const draftEngine = createPreviewEngine(draftCore.value, {
+    async startPreview() {
+      return {
+        ok: true,
+        value: { stop() { /* drafts are not previewed through this engine */ }, finished: Promise.resolve({ ok: true, value: undefined }) },
+      };
+    },
+  });
+  const applied = await draftEngine.apply({
+    schemaVersion: "0.2.0",
+    type: "graph.apply",
+    commandId: "agent-draft",
+    graphId,
+    expectedRevision: source.revision,
+    operations: operations as [GraphOperation, ...GraphOperation[]],
+  });
+  if (!applied.ok) return applied;
+  return { ok: true, value: applied.value };
+}
+
+/**
  * Validate the tool calls and build the draft on a copy. The source graph is
  * read once and never handed to the write path.
  */
@@ -260,32 +300,8 @@ export async function buildDraft(
   }
 
   if (operations.length === 0) return failure("INVALID_GRAPH", "草稿没有任何修改。");
-  // Build the draft on a copy, then write through the public SDK engine entry
-  // (`createPreviewEngine.apply`) instead of calling Core directly. The copy
-  // never touches the editor's engine, so the formal graph stays read-only.
-  const draftCore = createAnaeCore(
-    JSON.parse(JSON.stringify(source.value)) as SoundGraph,
-    modules.value,
-    { allowNodeLock: true, allowLayerLock: true },
-  );
-  if (!draftCore.ok) return draftCore;
-  const draftEngine = createPreviewEngine(draftCore.value, {
-    async startPreview() {
-      return {
-        ok: true,
-        value: { stop() { /* drafts are not previewed through this engine */ }, finished: Promise.resolve({ ok: true, value: undefined }) },
-      };
-    },
-  });
-  const applied = await draftEngine.apply({
-    schemaVersion: "0.2.0",
-    type: "graph.apply",
-    commandId: "agent-draft",
-    graphId,
-    expectedRevision: source.value.revision,
-    operations: operations as [GraphOperation, ...GraphOperation[]],
-  });
-  if (!applied.ok) return applied;
+  const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
+  if (!draft.ok) return draft;
   const summary = [
     addedNodes.length === 0 ? "" : `新增节点 ${addedNodes.join("、")}`,
     addedConnections.length === 0 ? "" : `连线 ${addedConnections.join("、")}`,
@@ -293,19 +309,95 @@ export async function buildDraft(
   ].filter(part => part.length > 0).join("；");
   return {
     ok: true,
-    value: { source: source.value, draft: applied.value, operations, calls: safeCalls, summary },
+    value: { source: source.value, draft: draft.value, operations, calls: safeCalls, summary },
+  };
+}
+
+/**
+ * M4-15: build a draft from a recipe request. An empty graph receives the whole
+ * recipe; a graph that already carries it only gets the operations that move the
+ * recipe's own parameters, so a hand-tuned or locked sustained layer is left
+ * alone and the SDK rejects a locked target.
+ */
+async function buildRecipeDraft(
+  engine: DraftEngine, graphId: Id, request: RecipeRequest, calls: readonly DraftToolCall[],
+): Promise<Result<DraftResult>> {
+  const source = await engine.readGraph(graphId);
+  if (!source.ok) return source;
+  const modules = await engine.listModules();
+  if (!modules.ok) return modules;
+  const recipe = request.recipe;
+  const existing = detectRecipe(source.value);
+  const changes = Object.fromEntries(request.providedParameters.map(key => [key, request.parameters[key]!]));
+  const info = (mode: "create" | "update"): RecipeDraftInfo => ({
+    id: recipe.id, name: recipe.name, mode,
+    parameters: mode === "create" ? { ...request.parameters } : { ...existing?.parameters, ...changes },
+    notes: request.notes,
+  });
+
+  if (recipePresent(source.value, recipe)) {
+    const { operations, changed } = recipeUpdateOperations(source.value, request);
+    if (operations.length === 0) {
+      return failure("INVALID_GRAPH", `${recipe.name}配方已经是这些参数，没有需要修改的地方。`);
+    }
+    const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
+    if (!draft.ok) return draft;
+    const infoValue = info("update");
+    return {
+      ok: true,
+      value: {
+        source: source.value, draft: draft.value, operations, calls,
+        summary: `${recipeDescription(infoValue)}：调整${changed.join("、")}`,
+        recipe: infoValue,
+      },
+    };
+  }
+
+  if (source.value.nodes.length > 0) {
+    return failure("INVALID_GRAPH", `工程里已有 ${source.value.nodes.length} 个节点，${recipe.name}配方只能在空画布上创建。`);
+  }
+  const layerId = source.value.layers[0]?.id ?? "main";
+  if (layerLocked(source.value, layerId)) {
+    return failure("LOCKED_SCOPE", `声层 ${layerId} 已锁定，无法创建${recipe.name}配方。`);
+  }
+  const nodes = recipeNodes(recipe, request.parameters, layerId);
+  const { connections, output } = recipeConnections(recipe);
+  const operations: GraphOperation[] = [
+    ...nodes.map(node => ({ type: "node.add" as const, node })),
+    ...connections.map(connection => ({ type: "connection.add" as const, connection })),
+    { type: "output.set", output },
+  ];
+  const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
+  if (!draft.ok) return draft;
+  const infoValue = info("create");
+  return {
+    ok: true,
+    value: {
+      source: source.value, draft: draft.value, operations, calls,
+      summary: `${recipeDescription(infoValue)}：新增 ${nodes.length} 个节点、${connections.length} 条连线，输出改为 ${output.nodeId}`,
+      recipe: infoValue,
+    },
   };
 }
 
 /**
  * Entry point for an external reply: validate the proposal envelope and tool
  * whitelist first, then build the draft. A malformed or unknown tool never
- * reaches `buildDraft`'s graph logic.
+ * reaches `buildDraft`'s graph logic. A single `add-node` whose module id sits
+ * in the recipe namespace is resolved here, before any module lookup.
  */
 export async function buildDraftFromProposal(
   engine: DraftEngine, graphId: Id, proposal: unknown,
 ): Promise<Result<DraftResult>> {
   const parsed = parseProposal(proposal);
   if (!parsed.ok) return parsed;
-  return buildDraft(engine, graphId, parsed.value.tools);
+  const recipeCalls = parsed.value.tools.filter(call => parseRecipeRequest(call) !== null);
+  if (recipeCalls.length === 0) return buildDraft(engine, graphId, parsed.value.tools);
+  if (parsed.value.tools.length !== 1) {
+    return failure("INVALID_GRAPH", "配方请求只能包含一个配方 add-node，不能和其他工具混在一起。");
+  }
+  const request = parseRecipeRequest(recipeCalls[0]!);
+  if (request === null) return failure("INVALID_GRAPH", "配方请求无效。");
+  if (!request.ok) return request;
+  return buildRecipeDraft(engine, graphId, request.value, parsed.value.tools);
 }

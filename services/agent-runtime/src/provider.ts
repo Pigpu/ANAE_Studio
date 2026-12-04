@@ -83,6 +83,19 @@ export const agentSystemPrompt = [
   "Never invent tools or fields.",
 ].join("\n");
 
+function recipePrompt(recipes: readonly ModuleCatalogEntry[]): string {
+  if (recipes.length === 0) return agentSystemPrompt;
+  return [
+    agentSystemPrompt,
+    "This editor also offers the following sound recipes under graph.catalog.",
+    ...recipes.map(entry => `${entry.id}: ${entry.id === "anae.recipe.forge" ? "blacksmith strike and metal ring" : "energy shield expansion and sustain"}.`),
+    'For a matching instruction, return {"tools":[{"tool":"add-node","nodeId":"recipe","moduleId":"<recipe id from the catalog>","moduleVersion":"<version from the catalog>","parameters":{}}]}.',
+    "Use only the advertised recipes and their listed parameters. A recipe must be the only tool in the response.",
+    "On an empty graph, create a matching recipe with the requested parameter values. Use ordinary tools for sounds outside the recipes.",
+    "On an existing recipe, include only the parameters the user wants to change. For a slower shield use expandSeconds around 0.9; for a longer metal ring use ringSeconds around 0.95.",
+  ].join("\n");
+}
+
 function failure(code: "INTERNAL" | "INVALID_SCHEMA" | "UNSUPPORTED_CAPABILITY" | "CANCELLED", message: string): Result<never> {
   return { ok: false, error: { code, message } };
 }
@@ -218,6 +231,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
     id: "openai-compatible",
     async complete(input: ProviderInput): Promise<Result<ProviderReply>> {
       const started = Date.now();
+      const recipes = input.graph.catalog?.filter(entry => entry.id === "anae.recipe.forge" || entry.id === "anae.recipe.shield") ?? [];
       const timeout = AbortSignal.timeout(options.timeoutMs);
       let signal: AbortSignal;
       try {
@@ -236,7 +250,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
             temperature: 0,
             ...(options.qwenOmniText ? qwenOmniTextRequest : {}),
             messages: [
-              { role: "system", content: agentSystemPrompt },
+              { role: "system", content: recipePrompt(recipes) },
               { role: "user", content: JSON.stringify({ instruction: input.instruction, graph: input.graph }) },
             ],
           }),
@@ -283,6 +297,10 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       const wrapped = Array.isArray(parsed) ? { tools: parsed } : parsed;
       const proposal = parseProposal(resolveOmittedModuleVersions(wrapped, input.graph.catalog ?? []));
       if (!proposal.ok) return proposal;
+      const unofferedRecipe = proposal.value.tools.some(tool => tool.tool === "add-node"
+        && tool.moduleId.startsWith("anae.recipe.")
+        && !recipes.some(entry => entry.id === tool.moduleId && entry.version === tool.moduleVersion));
+      if (unofferedRecipe) return failure("UNSUPPORTED_CAPABILITY", "This client did not offer the requested sound recipe.");
       return {
         ok: true,
         value: { tools: proposal.value.tools, model, latencyMs: Date.now() - started, rawText: content },

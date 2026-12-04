@@ -110,6 +110,28 @@ test('a bare model tool array gets the same validation as a tool envelope', asyn
   }
 });
 
+test('only a client that advertises a recipe can receive that recipe', async () => {
+  const tool = { tool: 'add-node', nodeId: 'recipe', moduleId: 'anae.recipe.forge', moduleVersion: '0.1.0', parameters: { ringSeconds: 0.7 } };
+  const request = input({ instruction: '做一个打铁音效' });
+  const recipe = { id: tool.moduleId, version: tool.moduleVersion, inputs: [], outputs: [], parameters: [] };
+  const prompts: string[] = [];
+  const provider = createOpenAiCompatibleProvider({
+    baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+    fetchImpl: async (_url, init) => {
+      prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+      return Response.json(completion(JSON.stringify({ tools: [tool] })));
+    },
+  });
+  const legacy = await provider.complete(request);
+  assert.ok(!legacy.ok);
+  assert.equal(legacy.error.code, 'UNSUPPORTED_CAPABILITY');
+  assert.doesNotMatch(prompts[0]!, /anae\.recipe\./);
+  const current = await provider.complete({ ...request, graph: { ...request.graph, catalog: [recipe] } });
+  assert.ok(current.ok);
+  assert.deepEqual(current.value.tools, [tool]);
+  assert.match(prompts[1]!, /anae\.recipe\.forge/);
+});
+
 test('a model reply with a missing or invalid version stays rejected when the catalog cannot safely fill it', async () => {
   const request = input();
   const gain = request.graph.catalog![0]!;

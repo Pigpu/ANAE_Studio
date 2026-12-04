@@ -38,6 +38,27 @@ export function createScriptedProvider(options: ScriptedProviderOptions = {}): T
       } catch {
         return { ok: false, error: { code: "CANCELLED", message: "The scripted provider was cancelled." } };
       }
+      // Known recipes first: they work on an empty canvas, where there is no
+      // output yet. The reply is one sentinel add-node; the host validates the
+      // numbers and builds the graph.
+      const recipeReply = (moduleId: string, parameters: Record<string, number>) => {
+        const tools: AgentToolCall[] = [
+          { tool: "add-node", nodeId: "recipe", moduleId, moduleVersion: "0.1.0", parameters },
+        ];
+        return {
+          ok: true as const,
+          value: { tools, model, latencyMs: Date.now() - started, rawText: JSON.stringify({ tools }) },
+        };
+      };
+      const allowsRecipe = (id: string) => input.graph.catalog?.some(entry => entry.id === id && entry.version === "0.1.0") === true;
+      if (allowsRecipe("anae.recipe.forge") && /打铁|铁砧|anvil|forge/i.test(input.instruction)) {
+        const longer = /长|慢|大/.test(input.instruction);
+        return recipeReply("anae.recipe.forge", { ringSeconds: longer ? 1.0 : 0.7 });
+      }
+      if (allowsRecipe("anae.recipe.shield") && /护盾|shield/i.test(input.instruction)) {
+        const slower = /慢|长|久/.test(input.instruction);
+        return recipeReply("anae.recipe.shield", { expandSeconds: slower ? 0.9 : 0.45 });
+      }
       const output = input.graph.output;
       if (output === null) {
         return { ok: false, error: { code: "INVALID_GRAPH", message: "The graph has no output to insert a gain before." } };

@@ -15,6 +15,7 @@ import {
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
 import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall } from "./agent-draft.ts";
+import { recipeCatalogFor, type RecipeDraftInfo } from "./sound-recipes.ts";
 import {
   AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
   reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type CreateTaskInput, type ReplyCheckpoint, type TaskSnapshot,
@@ -109,6 +110,8 @@ const agentDraft = ref<{
   readonly taskId: string;
   readonly model: string;
   readonly layoutArea: Pick<Rect, 'x' | 'y' | 'width'>;
+  /** Present when the draft came from a known sound recipe (M4-15). */
+  readonly recipe?: RecipeDraftInfo;
 }>();
 /**
  * M4-04b comparison window: one duration, sample rate and channel count shared
@@ -865,8 +868,14 @@ async function settleCancelled(
     if (page.ok) agentProgress.value = reduceProgress(agentProgress.value, page.value.events);
   }
 }
+function recipeParameterText(info: RecipeDraftInfo): string {
+  return Object.entries(info.parameters).map(([key, value]) => `${key} ${value}`).join('，');
+}
 function setAgentDraft(
-  built: { summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph },
+  built: {
+    summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph;
+    recipe?: RecipeDraftInfo;
+  },
   source: AgentSource, taskId: string, model: string, instruction: string, note = '',
 ): void {
   agentCompare.value = undefined;
@@ -883,11 +892,17 @@ function setAgentDraft(
     taskId,
     model,
     layoutArea: draftLayoutArea(),
+    ...(built.recipe === undefined ? {} : { recipe: built.recipe }),
   };
   revealAgentCards(agentDraftNewPositions.value);
-  agentNotice.value = `草稿已生成，基于修订 ${built.source.revision}；来源：${sourceLabel(source)}${taskId === '' ? '' : `（${taskId}）`}，原工程未改变。`;
+  const recipeLine = built.recipe === undefined
+    ? ''
+    : `配方 ${built.recipe.name}（${recipeParameterText(built.recipe)}，${built.recipe.mode === 'create' ? '新建' : '调整'}）`;
+  agentNotice.value = `草稿已生成，基于修订 ${built.source.revision}${recipeLine === '' ? '' : `；${recipeLine}`}；来源：${sourceLabel(source)}${taskId === '' ? '' : `（${taskId}）`}，原工程未改变。`;
   const changes = draftChangeLines();
   const plan = planLines(built.operations).join(' → ');
+  if (recipeLine !== '') pushChat('assistant', `${recipeLine}。`);
+  if (built.recipe !== undefined && built.recipe.notes.length > 0) pushChat('assistant', `参数调整：${built.recipe.notes.join('；')}。`);
   pushChat('assistant', `制作计划（按草稿操作顺序回放）：${plan}。生效内容：${changes.length === 0 ? built.summary : changes.join('；')}。试听和导出不会改动工程，确认后再应用。`);
   if (note !== '') pushChat('assistant', note);
   const replayFor = agentDraft.value;
@@ -995,11 +1010,12 @@ async function generateAgentDraft() {
       agentError.value = `${listed.error.code} · ${listed.error.message}`;
       return;
     }
-    const summary = buildGraphSummary(
+    const standardSummary = buildGraphSummary(
       current,
       listed.value,
       current.nodes.length === 0 ? listed.value.map(definition => definition.id) : undefined,
     );
+    const summary = { ...standardSummary, catalog: [...standardSummary.catalog, ...recipeCatalogFor(current)] };
     let modelInstruction = instruction;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!replyStillValid(baseline)) {
@@ -2502,6 +2518,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
     <p v-else-if="agentNotice" class="agent-note">{{ agentNotice }}</p>
     <p v-if="agentDraftStale" class="agent-error agent-stale" role="status">{{ agentDraftStale }}（试听、导出和应用已停用；请重新生成草稿）</p>
     <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
+    <p v-if="agentDraft?.recipe" class="agent-recipe">配方 {{ agentDraft.recipe.name }} · {{ recipeParameterText(agentDraft.recipe) }} · {{ agentDraft.recipe.mode === 'create' ? '新建' : '调整' }}</p>
     <p v-if="agentDraft && agentDraftDurationNote" class="agent-duration-note">{{ agentDraftDurationNote }}</p>
     <label class="agent-endpoint"><span>后端地址（留空使用内置模拟）</span><input v-model.trim="agentEndpoint" type="text" class="agent-endpoint-input" aria-label="Agent 后端地址" placeholder="http://127.0.0.1:8787" :disabled="agentBusy"></label>
     <div class="agent-compose"><input v-model.trim="agentInstruction" class="agent-instruction-input" type="text" maxlength="200" :disabled="agentBusy" aria-label="Agent 指令" @keydown.enter.prevent="generateAgentDraft"><button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">发送</button></div>
