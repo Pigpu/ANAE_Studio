@@ -5,7 +5,7 @@ import { createPreviewEngine } from '../../packages/sdk/src/index.ts';
 import type { PreviewRequest, RenderRequest, Renderer, Result, SoundGraph } from '../../packages/contracts/src/index.ts';
 import { planDefinitions } from '../fixtures/plan-render/harness.ts';
 import {
-  DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, type DraftToolCall,
+  DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall,
 } from '../../apps/anae-editor/src/agent-draft.ts';
 
 function valueOf<T>(result: Result<T>): T {
@@ -74,6 +74,26 @@ test('the source graph keeps its nodes, connections and revision', async () => {
   assert.equal(after.revision, 0);
   assert.equal(after.nodes.length, 1);
   assert.equal(after.connections.length, 0);
+});
+
+test('an occupied input can get a repair request without replacing the existing wire', async () => {
+  const source = graph();
+  const firstEngine = (await harness(source)).engine;
+  const initial = valueOf(await buildDraft(firstEngine, source.graphId, valueOf(mockToolCallsFor(DRAFT_INSTRUCTION, source))));
+  const { engine } = await harness(initial.draft);
+  const conflicting: DraftToolCall[] = [
+    { tool: 'add-node', nodeId: 'activation', moduleId: 'anae.sine', moduleVersion: '0.1.0' },
+    { tool: 'connect', connectionId: 'activation-occupied', from: { nodeId: 'activation', portId: 'audioOut' }, to: { nodeId: 'agent-gain', portId: 'audioIn' } },
+  ];
+  const result = await buildDraft(engine, source.graphId, conflicting);
+  assert.ok(!result.ok);
+  assert.deepEqual(valueOf(await engine.readGraph(source.graphId)), initial.draft);
+  const request = '做一个能量护盾展开的音效，要展开过程和护盾持续功能两个部分';
+  const repair = repairDraftInstruction(request, result.error);
+  assert.ok(repair?.startsWith(request));
+  assert.match(repair ?? '', /agent-gain\.audioIn is already connected/);
+  assert.match(repair ?? '', /newly added mixer/);
+  assert.equal(repairDraftInstruction(request, { code: 'LOCKED_SCOPE', message: 'calls[1] touches a locked node' }), null);
 });
 
 test('an unknown port is rejected with its path and leaves the source alone', async () => {

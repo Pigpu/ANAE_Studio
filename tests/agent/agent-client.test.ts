@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExecutionEvent, SoundGraph } from '../../packages/contracts/src/index.ts';
 import type { AgentToolCall } from '../../packages/agent-tools/src/index.ts';
+import { baseNodeDefinitions } from '../../apps/anae-editor/src/engine.ts';
 import {
   AgentTaskClient, buildGraphSummary, canAcceptReply, fetchSuggestion, mergeEvents,
   sourceFromHealth, sourceLabel, terminalEventCount,
@@ -41,6 +42,17 @@ test('the graph summary carries the exact gain module the model may add', () => 
   const gain = summary.catalog.find(entry => entry.id === 'anae.gain')?.parameters.find(parameter => parameter.id === 'gain');
   assert.deepEqual(gain, { id: 'gain', minimum: 0, maximum: 1, default: 0.5, unit: 'linear' });
   assert.equal(summary.output?.nodeId, 'osc');
+});
+
+test('the populated editor canvas offers the modules for a synthesized metal strike', () => {
+  const summary = buildGraphSummary(graph(), baseNodeDefinitions());
+  const modules = new Map(summary.catalog.map(module => [module.id, module]));
+  assert.equal(modules.get('anae.white-noise')?.outputs[0]?.id, 'audioOut');
+  assert.equal(modules.get('anae.noise-burst')?.parameters[0]?.id, 'duration');
+  assert.equal(modules.get('anae.lfo')?.outputs[0]?.kind, 'control');
+  assert.ok(modules.get('anae.modal-resonator')?.parameters.some(parameter => parameter.id === 'decay'));
+  assert.equal(modules.has('anae.sample-player'), false);
+  assert.equal(modules.has('anae.gate'), false);
 });
 
 test('health and task modes map to the three distinct sources', () => {

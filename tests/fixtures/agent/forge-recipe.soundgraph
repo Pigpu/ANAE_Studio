@@ -1,0 +1,37 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "forge-recipe",
+    "revision": 0,
+    "seed": 42,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      { "id": "strike", "moduleId": "anae.noise-burst", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "duration": 0.012 } },
+      { "id": "click", "moduleId": "anae.highpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1200, "resonance": 0 } },
+      { "id": "click-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.55 } },
+      { "id": "metal", "moduleId": "anae.modal-resonator", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 830, "decay": 0.7, "gain": 0.9 } },
+      { "id": "ring-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.9 } },
+      { "id": "mix", "moduleId": "anae.mixer", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "inputs": 2 } }
+    ],
+    "connections": [
+      { "id": "strike-click", "from": { "nodeId": "strike", "portId": "audioOut" }, "to": { "nodeId": "click", "portId": "audioIn" } },
+      { "id": "click-level", "from": { "nodeId": "click", "portId": "audioOut" }, "to": { "nodeId": "click-level", "portId": "audioIn" } },
+      { "id": "click-mix", "from": { "nodeId": "click-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in1" } },
+      { "id": "strike-metal", "from": { "nodeId": "strike", "portId": "audioOut" }, "to": { "nodeId": "metal", "portId": "audioIn" } },
+      { "id": "metal-ring", "from": { "nodeId": "metal", "portId": "audioOut" }, "to": { "nodeId": "ring-level", "portId": "audioIn" } },
+      { "id": "ring-mix", "from": { "nodeId": "ring-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in2" } }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "mix", "portId": "audioOut" }
+  },
+  "layout": {
+    "$output": { "x": 1120, "y": 110 },
+    "strike": { "x": 40, "y": 90 },
+    "click": { "x": 300, "y": 40 },
+    "click-level": { "x": 560, "y": 40 },
+    "metal": { "x": 300, "y": 300 },
+    "ring-level": { "x": 560, "y": 300 },
+    "mix": { "x": 830, "y": 170 }
+  }
+}

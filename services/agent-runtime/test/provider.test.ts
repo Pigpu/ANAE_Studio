@@ -79,6 +79,59 @@ test('a configured provider returns the parsed tool proposal and model metadata'
   }
 });
 
+test('a model reply missing a module version uses the unique catalog version before tool validation', async () => {
+  const [node, ...operations] = TOOLS.tools;
+  const suggestion = { tools: [{ ...node, moduleVersion: undefined }, ...operations] };
+  const request = input();
+  const gain = { ...request.graph.catalog![0]!, version: '0.3.2' };
+  const provider = createOpenAiCompatibleProvider({
+    baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+    fetchImpl: async () => Response.json(completion(JSON.stringify(suggestion))),
+  });
+  const result = await provider.complete({ ...request, graph: { ...request.graph, catalog: [gain] } });
+  assert.ok(result.ok);
+  assert.deepEqual(result.value.tools, [{ ...node, moduleVersion: '0.3.2' }, ...operations]);
+});
+
+test('a bare model tool array gets the same validation as a tool envelope', async () => {
+  for (const tools of [TOOLS.tools, [{ tool: 'delete-graph' }]]) {
+    const provider = createOpenAiCompatibleProvider({
+      baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+      fetchImpl: async () => Response.json(completion(JSON.stringify(tools))),
+    });
+    const result = await provider.complete(input());
+    if (tools === TOOLS.tools) {
+      assert.ok(result.ok);
+      assert.deepEqual(result.value.tools, TOOLS.tools);
+    } else {
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'UNSUPPORTED_CAPABILITY');
+    }
+  }
+});
+
+test('a model reply with a missing or invalid version stays rejected when the catalog cannot safely fill it', async () => {
+  const request = input();
+  const gain = request.graph.catalog![0]!;
+  const missing = { tool: 'add-node', nodeId: 'new', moduleId: gain.id };
+  const cases = [
+    { tool: missing, catalog: [] },
+    { tool: { ...missing, moduleId: 'unknown-module' }, catalog: [gain] },
+    { tool: missing, catalog: [gain, { ...gain, version: '0.2.0' }] },
+    { tool: { ...missing, moduleVersion: null }, catalog: [gain] },
+    { tool: { ...missing, invented: true }, catalog: [gain] },
+  ];
+  for (const { tool, catalog } of cases) {
+    const provider = createOpenAiCompatibleProvider({
+      baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+      fetchImpl: async () => Response.json(completion(JSON.stringify({ tools: [tool] }))),
+    });
+    const result = await provider.complete({ ...request, graph: { ...request.graph, catalog } });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, 'INVALID_SCHEMA');
+  }
+});
+
 test('missing configuration is reported by name and never fabricates a provider', () => {
   const empty = createProviderFromEnv({});
   assert.equal(empty.ok, false);

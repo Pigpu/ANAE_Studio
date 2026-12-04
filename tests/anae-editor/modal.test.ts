@@ -193,6 +193,26 @@ test('a short excitation builds a finite modal impulse response that decays', as
   assert.ok(tail < head / 100_000, `${head} vs ${tail}`);
 });
 
+test('a seeded noise burst excites a finite metallic ring without a gain envelope', async () => {
+  const reference = clickGraph({ frequency: 850, decay: 0.4, gain: 0.8 });
+  const [noise, , modal] = reference.nodes;
+  const graph: SoundGraph = {
+    ...reference,
+    nodes: [{ ...noise!, moduleId: 'anae.noise-burst', parameters: { duration: 0.018 } }, modal!],
+    connections: [{ id: 'burst-modal', from: { nodeId: 'noise', portId: 'audioOut' }, to: { nodeId: 'modal', portId: 'audioIn' } }],
+  };
+  assert.deepEqual(valueOf(analyzeGraphDuration(graph)), { kind: 'finite', seconds: 0.418 });
+  assert.deepEqual(planExportDuration(analyzeExportDuration(graph, undefined, 48000)), { mode: 'auto', seconds: 0.418 });
+  const first = await renderGraph(graph);
+  const second = await renderGraph(graph);
+  assert.ok(first.result.ok && second.result.ok);
+  const burst = first.context.buffers.find(buffer => buffer.length === 864);
+  assert.ok(burst);
+  assert.equal(burst.data.at(-1), 0);
+  assert.ok(segmentEnergy(burst.data, 0, 96) > 50 * segmentEnergy(burst.data, 768, 864));
+  assert.deepEqual(burst.data, second.context.buffers.find(buffer => buffer.length === 864)?.data);
+});
+
 test('the impulse response peaks at the fundamental and inharmonic modes', async () => {
   const { result, context } = await renderGraph(clickGraph({ frequency: 440, decay: 0.9, gain: 0.8 }));
   assert.ok(result.ok);

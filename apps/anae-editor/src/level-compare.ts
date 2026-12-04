@@ -120,7 +120,7 @@ export interface ReverbLevelPlan {
  * of being rewritten, so the model's proposal is never silently restructured.
  */
 export function planReverbLevelCompensation(
-  draft: SoundGraph, addedNodeIds: readonly Id[],
+  draft: SoundGraph, addedNodeIds: readonly Id[], originalOutput: Endpoint | null,
 ): ReverbLevelPlan | null {
   const output = draft.output;
   if (output === null) return null;
@@ -128,7 +128,8 @@ export function planReverbLevelCompensation(
   const reverb = draft.nodes.find(node => node.id === output.nodeId);
   if (reverb === undefined || reverb.moduleId !== "anae.reverb" || reverb.moduleVersion !== "0.1.0") return null;
   const incoming = draft.connections.find(connection => connection.to.nodeId === reverb.id && connection.to.portId === "audioIn");
-  if (incoming === undefined) return null;
+  if (incoming === undefined || originalOutput === null
+    || incoming.from.nodeId !== originalOutput.nodeId || incoming.from.portId !== originalOutput.portId) return null;
   const declared = reverb.parameters.wet;
   const wet = typeof declared === "number" && Number.isFinite(declared) ? Math.min(1, Math.max(0, declared)) : 0.3;
   if (wet <= 0) return null;

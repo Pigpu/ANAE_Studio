@@ -1,5 +1,5 @@
 import type {
-  Connection, Endpoint, GraphOperation, Id, NodeDefinition, NodeInstance, Result, SoundGraph, Version,
+  Connection, ContractError, Endpoint, GraphOperation, Id, NodeDefinition, NodeInstance, Result, SoundGraph, Version,
 } from "../../../packages/contracts/src/index.ts";
 import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
@@ -30,6 +30,25 @@ export interface DraftResult {
 }
 
 export const DRAFT_INSTRUCTION = "在输出前加一个增益，把音量调低";
+
+/** Give the model one more chance to plan a patch that leaves occupied endpoints intact. */
+export function repairDraftInstruction(instruction: string, error: ContractError): string | null {
+  if (error.code === "INVALID_SCHEMA" && (
+    error.message === "proposal must be an object with a tools array"
+    || error.message === "Assistant content is not a JSON proposal."
+  )) {
+    return `${instruction}\n\nThe previous reply did not contain a valid proposal. Return one JSON object with a non-empty tools array using the listed tool fields. Do not include any other text.`;
+  }
+  if (error.code !== "INVALID_GRAPH"
+    || !/^calls\[\d+\]\.(?:to .+ is already connected|(?:nodeId|connectionId) .+ already exists)$/.test(error.message)) return null;
+  return [
+    instruction,
+    `Previous proposal was rejected without changing the project: ${error.message}.`,
+    "Plan again against the same graph. Keep all existing nodes and wires. Use unused IDs.",
+    "For a new sound, connect the new branches to a newly added mixer and select that chain as the output.",
+    "For an effect on the existing sound, feed the current output into a new effect or a fresh mixer input.",
+  ].join("\n\n");
+}
 
 export interface DraftBaseline {
   readonly graphId: string;
@@ -268,7 +287,7 @@ export async function buildDraft(
   });
   if (!applied.ok) return applied;
   const summary = [
-    `在 ${source.value.output?.nodeId ?? "输出"} 前加入增益 ${addedNodes.join("、") || "（无）"}`,
+    addedNodes.length === 0 ? "" : `新增节点 ${addedNodes.join("、")}`,
     addedConnections.length === 0 ? "" : `连线 ${addedConnections.join("、")}`,
     output === null ? "输出已断开" : `输出改为 ${output.nodeId}.${output.portId}`,
   ].filter(part => part.length > 0).join("；");

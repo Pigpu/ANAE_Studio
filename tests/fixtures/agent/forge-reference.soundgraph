@@ -1,0 +1,47 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "forge-reference",
+    "revision": 0,
+    "seed": 42,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      { "id": "strike", "moduleId": "anae.noise-burst", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "duration": 0.01 } },
+      { "id": "click", "moduleId": "anae.highpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1400, "resonance": 2 } },
+      { "id": "click-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.5 } },
+      { "id": "anvil", "moduleId": "anae.modal-resonator", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 830, "decay": 0.7, "gain": 0.85 } },
+      { "id": "anvil-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.85 } },
+      { "id": "shimmer", "moduleId": "anae.modal-resonator", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1290, "decay": 0.4, "gain": 0.55 } },
+      { "id": "shimmer-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.6 } },
+      { "id": "mix", "moduleId": "anae.mixer", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "inputs": 3 } },
+      { "id": "room", "moduleId": "anae.reverb", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "tailSeconds": 0.5, "wet": 0.16 } }
+    ],
+    "connections": [
+      { "id": "strike-click", "from": { "nodeId": "strike", "portId": "audioOut" }, "to": { "nodeId": "click", "portId": "audioIn" } },
+      { "id": "click-level", "from": { "nodeId": "click", "portId": "audioOut" }, "to": { "nodeId": "click-level", "portId": "audioIn" } },
+      { "id": "click-mix", "from": { "nodeId": "click-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in1" } },
+      { "id": "strike-anvil", "from": { "nodeId": "strike", "portId": "audioOut" }, "to": { "nodeId": "anvil", "portId": "audioIn" } },
+      { "id": "anvil-level", "from": { "nodeId": "anvil", "portId": "audioOut" }, "to": { "nodeId": "anvil-level", "portId": "audioIn" } },
+      { "id": "anvil-mix", "from": { "nodeId": "anvil-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in2" } },
+      { "id": "strike-shimmer", "from": { "nodeId": "strike", "portId": "audioOut" }, "to": { "nodeId": "shimmer", "portId": "audioIn" } },
+      { "id": "shimmer-level", "from": { "nodeId": "shimmer", "portId": "audioOut" }, "to": { "nodeId": "shimmer-level", "portId": "audioIn" } },
+      { "id": "shimmer-mix", "from": { "nodeId": "shimmer-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in3" } },
+      { "id": "mix-room", "from": { "nodeId": "mix", "portId": "audioOut" }, "to": { "nodeId": "room", "portId": "audioIn" } }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "room", "portId": "audioOut" }
+  },
+  "layout": {
+    "$output": { "x": 1180, "y": 110 },
+    "strike": { "x": 30, "y": 60 },
+    "click": { "x": 280, "y": 10 },
+    "click-level": { "x": 530, "y": 10 },
+    "anvil": { "x": 280, "y": 230 },
+    "anvil-level": { "x": 530, "y": 230 },
+    "shimmer": { "x": 280, "y": 450 },
+    "shimmer-level": { "x": 530, "y": 450 },
+    "mix": { "x": 800, "y": 200 },
+    "room": { "x": 1000, "y": 200 }
+  }
+}

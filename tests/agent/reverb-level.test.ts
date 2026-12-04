@@ -92,7 +92,7 @@ test('the reverb that owns the output gets a parallel dry branch at the wet amou
   const engine = await harness();
   const root = valueOf(await buildDraft(engine, 'reverb-level', reverbCalls));
   const added = root.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
-  const plan = planReverbLevelCompensation(root.draft, added);
+  const plan = planReverbLevelCompensation(root.draft, added, root.source.output);
   assert.ok(plan, 'a reverb on the output must be compensatable');
   assert.equal(plan!.reverbId, 'space-reverb');
   assert.deepEqual(plan!.input, { nodeId: 'level', portId: 'audioOut' });
@@ -145,13 +145,21 @@ test('a reverb that is not the draft output is not rewritten', async () => {
   ];
   const built = valueOf(await buildDraft(engine, 'reverb-level', calls));
   const added = built.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
-  assert.equal(planReverbLevelCompensation(built.draft, added), null);
+  assert.equal(planReverbLevelCompensation(built.draft, added, built.source.output), null);
 });
 
 test('only a reverb added by this draft is compensated', async () => {
   const engine = await harness();
   const built = valueOf(await buildDraft(engine, 'reverb-level', reverbCalls));
-  assert.equal(planReverbLevelCompensation(built.draft, []), null);
+  assert.equal(planReverbLevelCompensation(built.draft, [], built.source.output), null);
+});
+
+test('a new sound with its own reverb is not level-matched against an unrelated original', async () => {
+  const engine = await harness();
+  const built = valueOf(await buildDraft(engine, 'reverb-level', reverbCalls));
+  const added = built.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
+  assert.equal(planReverbLevelCompensation(built.draft, added, { nodeId: 'tone', portId: 'audioOut' }), null);
+  assert.equal(planReverbLevelCompensation(built.draft, added, null), null);
 });
 
 test('a silent or missing window reports no level instead of a number', () => {

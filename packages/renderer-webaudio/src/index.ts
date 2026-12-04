@@ -87,6 +87,7 @@ interface NoiseSignal {
   kind: "noise";
   color: "white" | "pink";
   seed: number;
+  burstSeconds?: number;
 }
 
 interface DriveSignal {
@@ -333,9 +334,17 @@ function compileNode(
   try {
     const node = routing.node(id);
     if (!node) return failure("UNSUPPORTED_CAPABILITY", "The output path references a missing node.");
-    if ((node.moduleId === "anae.white-noise" || node.moduleId === "anae.pink-noise") && node.moduleVersion === "0.1.0") {
-      const color = node.moduleId === "anae.white-noise" ? "white" : "pink";
+    if ((node.moduleId === "anae.white-noise" || node.moduleId === "anae.pink-noise" || node.moduleId === "anae.noise-burst")
+      && node.moduleVersion === "0.1.0") {
+      const color = node.moduleId === "anae.pink-noise" ? "pink" : "white";
       const signal: NoiseSignal = { kind: "noise", color, seed: noiseSeed(`${graph.seed}:${node.id}:${color}`) };
+      if (node.moduleId === "anae.noise-burst") {
+        const duration = node.parameters.duration;
+        if (duration === undefined || !Number.isFinite(duration) || duration < 0.005 || duration > 0.08) {
+          return failure("INVALID_GRAPH", "Noise burst duration must be between 0.005 and 0.08 seconds.");
+        }
+        signal.burstSeconds = duration;
+      }
       cache.set(id, signal);
       return { ok: true, value: signal };
     }
@@ -763,9 +772,10 @@ interface EndInfo {
 }
 
 function signalEndInfo(signal: Signal): EndInfo {
-  if (signal.kind === "voice" || signal.kind === "fm" || signal.kind === "noise" || signal.kind === "lfo") {
+  if (signal.kind === "voice" || signal.kind === "fm" || signal.kind === "lfo") {
     return { seconds: null, latency: 0 };
   }
+  if (signal.kind === "noise") return { seconds: signal.burstSeconds ?? null, latency: 0 };
   // A filter (low-pass, high-pass, band-pass, notch, parametric EQ) is a linear
   // stage: silence in gives silence out, so the end of a filtered chain is the
   // end of its input. Listing it with the oscillators made a short burst with a
@@ -1204,12 +1214,16 @@ function buildSignal(
     return { ok: true, value: gate };
   }
   if (signal.kind === "noise") {
-    const length = Math.max(1, Math.ceil(duration * audio.sampleRate));
+    const burstFrames = signal.burstSeconds === undefined ? undefined : Math.ceil(signal.burstSeconds * audio.sampleRate);
+    const length = Math.max(1, Math.ceil(Math.min(duration, signal.burstSeconds ?? duration) * audio.sampleRate));
     const buffer = audio.createBuffer(1, length, audio.sampleRate);
     const data = buffer.getChannelData(0);
     const random = randomSequence(signal.seed);
     if (signal.color === "white") {
-      for (let index = 0; index < length; index += 1) data[index] = (random() * 2 - 1) * 0.25;
+      for (let index = 0; index < length; index += 1) {
+        const amplitude = burstFrames === undefined ? 0.25 : 0.7 * (1 - index / Math.max(1, burstFrames - 1)) ** 2;
+        data[index] = (random() * 2 - 1) * amplitude;
+      }
     } else {
       let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
       for (let index = 0; index < length; index += 1) {

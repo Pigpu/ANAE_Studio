@@ -19,7 +19,10 @@ export type AgentTaskStatus = "running" | "succeeded" | "failed" | "cancelled";
 export const AGENT_INSTRUCTION = "在输出前加一个增益，把音量调低";
 
 /** Modules the editor offers in addition to the ones already on the graph. */
-export const AGENT_CANDIDATE_MODULES = ["anae.gain", "anae.reverb", "anae.lowpass", "anae.delay", "anae.pan"] as const;
+export const AGENT_CANDIDATE_MODULES = [
+  "anae.gain", "anae.reverb", "anae.lowpass", "anae.highpass", "anae.delay", "anae.pan",
+  "anae.white-noise", "anae.noise-burst", "anae.fm", "anae.lfo", "anae.modal-resonator", "anae.mixer",
+] as const;
 
 export const TERMINAL_EVENT_TYPES = ["agent.succeeded", "agent.failed", "agent.cancelled"] as const;
 

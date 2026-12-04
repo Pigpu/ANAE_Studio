@@ -74,7 +74,10 @@ export const agentSystemPrompt = [
   "For a follow-up edit, keep the existing graph and change only what the instruction asks. Keep locked nodes and their parameters untouched.",
   "Example follow-up edit: {\"tools\":[{\"tool\":\"add-node\",\"nodeId\":\"space-reverb\",\"moduleId\":\"anae.reverb\",\"moduleVersion\":\"0.1.0\",\"parameters\":{\"wet\":0.25,\"tailSeconds\":0.8}},{\"tool\":\"connect\",\"connectionId\":\"amp-reverb\",\"from\":{\"nodeId\":\"gain-lower\",\"portId\":\"audioOut\"},\"to\":{\"nodeId\":\"space-reverb\",\"portId\":\"audioIn\"}},{\"tool\":\"set-output\",\"output\":{\"nodeId\":\"space-reverb\",\"portId\":\"audioOut\"}}]}",
   "graph.output is the current output endpoint, or null when the graph is empty. It is not a node: never use it as a nodeId.",
-  "When graph.nodeCount is 0, build the requested sound from source modules in graph.catalog: add the source, add effects, connect them in order, then set-output to the final audioOut.",
+  "When asked to make a new sound, build a self-contained chain, use fresh node and connection IDs, and set-output to a newly added node. If several branches need mixing, add a new mixer with the required input count. Leave existing nodes and wires intact.",
+  "The existing output and other existing nodes may have occupied inputs. The connect tool adds a wire and never replaces one. For a follow-up that adds an output effect, use the existing output as the source of a wire into a new effect.",
+  "For a design with an activation and sustain, create two branches into a new mixer: a finite noise burst and resonator as the activation, and a quieter continuous oscillator (such as FM) through gain as the sustained layer. The activation should decay while the sustained layer remains audible. A fixed oscillator through an LFO on gain does not sweep pitch.",
+  "For a single metallic strike, prefer anae.noise-burst (duration in seconds) into anae.modal-resonator when both are in the catalog. A short burst followed by a resonator creates the hit and its decaying ring. Sustained white noise excites the resonator for the entire preview, so do not substitute it for a single hit.",
   "Every audio input you connect must receive exactly one audio output from another node. Do not add an effect that has no source feeding it.",
   "Prefer the smallest graph that produces the requested sound. If the request cannot be expressed with these tools and modules, return an empty tools array.",
   "Never invent tools or fields.",
@@ -190,6 +193,24 @@ function contentOf(body: unknown): string | undefined {
   return typeof content === "string" ? content : undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Resolve a missing model field using the request's exact SDK module catalog. */
+function resolveOmittedModuleVersions(proposal: unknown, catalog: readonly ModuleCatalogEntry[]): unknown {
+  if (!isRecord(proposal) || !Array.isArray(proposal.tools) || catalog.length === 0) return proposal;
+  return {
+    ...proposal,
+    tools: proposal.tools.map((tool: unknown) => {
+      if (!isRecord(tool) || tool.tool !== "add-node" || typeof tool.moduleId !== "string" || Object.hasOwn(tool, "moduleVersion")) return tool;
+      const versions = new Set(catalog.filter(entry => entry.id === tool.moduleId).map(entry => entry.version));
+      if (versions.size !== 1) return tool;
+      return { ...tool, moduleVersion: versions.values().next().value };
+    }),
+  };
+}
+
 export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions): TextProvider {
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
@@ -257,7 +278,10 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       } catch {
         return failure("INVALID_SCHEMA", "Assistant content is not a JSON proposal.");
       }
-      const proposal = parseProposal(parsed);
+      // Some models return the tool array without its envelope. Validate the
+      // very same tools after restoring the wrapper at the provider boundary.
+      const wrapped = Array.isArray(parsed) ? { tools: parsed } : parsed;
+      const proposal = parseProposal(resolveOmittedModuleVersions(wrapped, input.graph.catalog ?? []));
       if (!proposal.ok) return proposal;
       return {
         ok: true,

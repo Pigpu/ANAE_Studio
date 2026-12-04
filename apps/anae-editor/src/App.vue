@@ -14,10 +14,10 @@ import {
   generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
-import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, type DraftToolCall } from "./agent-draft.ts";
+import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall } from "./agent-draft.ts";
 import {
   AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
-  reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type ReplyCheckpoint,
+  reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type CreateTaskInput, type ReplyCheckpoint, type TaskSnapshot,
 } from "./agent-client.ts";
 import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
@@ -41,7 +41,7 @@ import {
   lockedSampleBindingChange, resolveSampleBindings, sameSampleBindings, snapshotSampleBindings, type SampleBindingSnapshot,
 } from "./sample-history.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "./clipboard.ts";
-import { nodesInRect, rectFromPoints, type NodeBox } from "./selection.ts";
+import { nodesInRect, placeNodeCards, rectFromPoints, type NodeBox, type Rect } from "./selection.ts";
 import { shortcutAction } from "./shortcuts.ts";
 import AudioMonitor from "./AudioMonitor.vue";
 import LocalModelSettings from "./LocalModelSettings.vue";
@@ -108,6 +108,7 @@ const agentDraft = ref<{
   readonly source: AgentSource;
   readonly taskId: string;
   readonly model: string;
+  readonly layoutArea: Pick<Rect, 'x' | 'y' | 'width'>;
 }>();
 /**
  * M4-04b comparison window: one duration, sample rate and channel count shared
@@ -747,18 +748,44 @@ const agentDraftChangedNodeIds = computed(() => {
   }
   return changed;
 });
-const agentDraftPositions = computed<Record<string, Point>>(() => {
-  const map: Record<string, Point> = { ...positions.value };
-  const draft = agentDraft.value?.draft;
-  if (draft === undefined) return map;
-  let index = 0;
-  for (const node of draft.nodes) {
-    if (map[node.id] !== undefined) continue;
-    map[node.id] = { x: 120 + index * 270, y: 340 };
-    index += 1;
-  }
-  return map;
+function agentCardHeight(node: NodeInstance): number {
+  const parameterCount = defFor(node.moduleId, node.moduleVersion)?.parameters.length ?? 0;
+  return Math.max(nodeCardHeight(node), 88 + parameterCount * 90);
+}
+function draftLayoutArea(): Pick<Rect, 'x' | 'y' | 'width'> {
+  const element = viewport.value;
+  if (!element) return { x: 35, y: 65, width: 1050 };
+  const origin = viewportOrigin();
+  const start = screenToWorld({ x: origin.left + 32, y: origin.top + 28 }, origin, viewState.value);
+  return { ...start, width: Math.max(220, (element.clientWidth - 64) / viewState.value.zoom) };
+}
+const agentDraftNewPositions = computed<Record<string, Point>>(() => {
+  const pending = agentDraft.value;
+  if (pending === undefined || agentDraftNodes.value.length === 0) return {};
+  const occupied = (graph.value?.nodes ?? []).map(node => ({
+    id: node.id, ...(positions.value[node.id] ?? { x: 20, y: 20 }), width: 220, height: agentCardHeight(node),
+  }));
+  const output = positions.value['$output'] ?? { x: 1010, y: 110 };
+  occupied.push({ id: '$output', ...output, width: 220, height: 155 });
+  return placeNodeCards(agentDraftNodes.value.map(node => ({ id: node.id, height: agentCardHeight(node) })), occupied, pending.layoutArea);
 });
+const agentDraftPositions = computed(() => ({ ...positions.value, ...agentDraftNewPositions.value }));
+function revealAgentCards(newPositions: Record<string, Point>): void {
+  const element = viewport.value;
+  const points = Object.values(newPositions);
+  const first = points[0];
+  if (!element || first === undefined) return;
+  const visible = points.some(point => {
+    const x = pan.value.x + (point.x + 16) * zoom.value;
+    const y = pan.value.y + (point.y + 14) * zoom.value;
+    return x >= 12 && x <= element.clientWidth - 16 && y >= 12 && y <= element.clientHeight - 48;
+  });
+  if (visible) return;
+  pan.value = {
+    x: element.clientWidth * 0.55 - (first.x + 110) * zoom.value,
+    y: Math.min(96, element.clientHeight * 0.25) - first.y * zoom.value,
+  };
+}
 function draftCoords(id: string, side: 'in' | 'out'): Point {
   const point = agentDraftPositions.value[id] ?? { x: 20, y: 20 };
   return side === 'out' ? { x: point.x + 220, y: point.y + 80 } : { x: point.x, y: point.y + 80 };
@@ -855,7 +882,9 @@ function setAgentDraft(
     source,
     taskId,
     model,
+    layoutArea: draftLayoutArea(),
   };
+  revealAgentCards(agentDraftNewPositions.value);
   agentNotice.value = `草稿已生成，基于修订 ${built.source.revision}；来源：${sourceLabel(source)}${taskId === '' ? '' : `（${taskId}）`}，原工程未改变。`;
   const changes = draftChangeLines();
   const plan = planLines(built.operations).join(' → ');
@@ -869,6 +898,41 @@ function setAgentDraft(
       if (agentDraft.value === replayFor && agentDraftStale.value === null) agentReplayCount.value = step;
     }, step * 320);
   }
+}
+async function requestAgentTask(
+  client: AgentTaskClient, input: CreateTaskInput, baseline: ReplyCheckpoint, serial: number,
+): Promise<TaskSnapshot | undefined> {
+  agentTaskId.value = '';
+  const created = await client.createTask(input);
+  if (!created.ok) {
+    if (agentGeneration.value === baseline.generation) {
+      agentError.value = `${sourceLabel(agentSource.value)} 任务提交失败：${created.error.code} · ${created.error.message}`;
+    }
+    return;
+  }
+  // Cancel a late ID even when a newer request owns the panel.
+  if (agentGeneration.value !== baseline.generation || agentCancelRequested.value) {
+    await settleCancelled(client, created.value.taskId, serial, true);
+    return;
+  }
+  agentTaskId.value = created.value.taskId;
+  agentProgress.value = emptyProgress(created.value.taskId);
+  const snapshot = await waitForTaskWithProgress(client, created.value.taskId, serial);
+  if (agentGeneration.value !== baseline.generation) return;
+  if (!snapshot.ok) {
+    if (snapshot.error.code === 'CANCELLED') await settleCancelled(client, created.value.taskId, serial, false);
+    else agentError.value = `${sourceLabel(agentSource.value)} 任务读取失败（${snapshot.error.code}）：${snapshot.error.message}`;
+    return;
+  }
+  const terminal = snapshot.value;
+  agentSource.value = terminal.source;
+  agentProvider.value = terminal.provider;
+  if (!replyStillValid(baseline)) {
+    agentNotice.value = '结果返回时工程已变化，草稿未采用。';
+    return;
+  }
+  agentModel.value = terminal.result?.model ?? 'unknown';
+  return terminal;
 }
 async function generateAgentDraft() {
   if (agentBusy.value || graph.value === undefined) return;
@@ -931,67 +995,51 @@ async function generateAgentDraft() {
       agentError.value = `${listed.error.code} · ${listed.error.message}`;
       return;
     }
-    const created = await client.createTask({
-      instruction,
-      summary: buildGraphSummary(
-        current,
-        listed.value,
-        current.nodes.length === 0 ? listed.value.map(definition => definition.id) : undefined,
-      ),
-    });
-    if (!created.ok) {
-      if (agentGeneration.value === generation) {
-        agentError.value = `${sourceLabel(health.value.source)} 任务提交失败：${created.error.code} · ${created.error.message}`;
-      }
-      return;
-    }
-    // The ID belongs to this request even if cancel arrived first. Cancelling a
-    // late ID here stops the backend even when a newer request owns the panel;
-    // `serial` keeps the old request from rewriting the new one's UI.
-    if (agentGeneration.value !== generation || agentCancelRequested.value) {
-      await settleCancelled(client, created.value.taskId, serial, true);
-      return;
-    }
-    agentTaskId.value = created.value.taskId;
-    agentProgress.value = emptyProgress(created.value.taskId);
-    const snapshot = await waitForTaskWithProgress(client, created.value.taskId, serial);
-    if (agentGeneration.value !== generation) return;
-    if (!snapshot.ok) {
-      if (snapshot.error.code === 'CANCELLED') {
-        await settleCancelled(client, created.value.taskId, serial, false);
+    const summary = buildGraphSummary(
+      current,
+      listed.value,
+      current.nodes.length === 0 ? listed.value.map(definition => definition.id) : undefined,
+    );
+    let modelInstruction = instruction;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '工程已变化，请按当前工程重新发送。';
         return;
       }
-      agentError.value = `${sourceLabel(agentSource.value)} 任务读取失败（${snapshot.error.code}）：${snapshot.error.message}`;
+      const terminal = await requestAgentTask(client, { instruction: modelInstruction, summary }, baseline, serial);
+      if (terminal === undefined) return;
+      const built = terminal.status === 'succeeded'
+        ? await buildDraftFromProposal(engine, current.graphId, { tools: terminal.result?.tools })
+        : { ok: false as const, error: terminal.error ?? { code: 'INTERNAL' as const, message: '模型任务未完成。' } };
+      if (agentGeneration.value !== generation) return;
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '草稿构建完成时工程已变化，未采用。';
+        return;
+      }
+      if (!built.ok) {
+        const correction = attempt === 0 && terminal.source === 'real'
+          ? repairDraftInstruction(instruction, built.error)
+          : null;
+        if (correction !== null) {
+          modelInstruction = correction;
+          agentNotice.value = '模型建议没有通过校验，正在重新规划一次。';
+          agentProgress.value = undefined;
+          pushChat('system', agentNotice.value);
+          continue;
+        }
+        agentError.value = terminal.status === 'succeeded'
+          ? `${sourceLabel(terminal.source)} 建议未通过校验：${built.error.code} · ${built.error.message}`
+          : `${sourceLabel(terminal.source)} 任务结束于 ${terminal.status}（${built.error.code}）：${built.error.message}`;
+        return;
+      }
+      const compensated = await compensateDraftLevel(built.value);
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
+        return;
+      }
+      setAgentDraft(compensated.draft, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction, compensated.note);
       return;
     }
-    const terminal = snapshot.value;
-    agentSource.value = terminal.source;
-    agentProvider.value = terminal.provider;
-    if (!replyStillValid(baseline)) {
-      agentNotice.value = '结果返回时工程已变化，草稿未采用。';
-      return;
-    }
-    if (terminal.status !== 'succeeded') {
-      agentError.value = `${sourceLabel(terminal.source)} 任务结束于 ${terminal.status}（${terminal.error?.code ?? 'INTERNAL'}）：${terminal.error?.message ?? ''}`;
-      return;
-    }
-    agentModel.value = terminal.result?.model ?? 'unknown';
-    const built = await buildDraftFromProposal(engine, current.graphId, { tools: terminal.result?.tools });
-    if (agentGeneration.value !== generation) return;
-    if (!built.ok) {
-      agentError.value = `${sourceLabel(terminal.source)} 建议未通过校验：${built.error.code} · ${built.error.message}`;
-      return;
-    }
-    if (!replyStillValid(baseline)) {
-      agentNotice.value = '草稿构建完成时工程已变化，未采用。';
-      return;
-    }
-    const compensated = await compensateDraftLevel(built.value);
-    if (!replyStillValid(baseline)) {
-      agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
-      return;
-    }
-    setAgentDraft(compensated.draft, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction, compensated.note);
   } catch (error) {
     if (agentGeneration.value === generation) {
       agentError.value = `生成草稿失败：${error instanceof Error ? error.message : String(error)}`;
@@ -1111,7 +1159,7 @@ async function compensateDraftLevel(
   },
 ): Promise<{ draft: typeof built; note: string }> {
   const added = built.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
-  const plan = planReverbLevelCompensation(built.draft, added);
+  const plan = planReverbLevelCompensation(built.draft, added, built.source.output);
   if (plan === null) return { draft: built, note: '' };
   const rate = audioSampleRate.value;
   const channels = audioChannels.value;
@@ -1219,17 +1267,21 @@ async function applyAgentDraft() {
   agentError.value = '';
   stopAgentPreview();
   try {
+    const newPositions = agentDraftNewPositions.value;
     const ok = await commit(
       pending.operations as [GraphOperation, ...GraphOperation[]],
       '应用 Agent 草稿',
       () => {
+        positions.value = { ...positions.value, ...newPositions };
         agentDraft.value = undefined;
+        revealAgentCards(newPositions);
         if (agentCompare.value !== undefined) {
           agentCompare.value = { ...agentCompare.value, applied: true, appliedRevision: graph.value?.revision };
         }
         agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）；可用 Ctrl+Z 撤销。`;
       },
-      graph => (graph.revision !== pending.baseRevision ? '工程已修改，草稿已过期。' : null),
+      graph => agentDraft.value !== pending || graph.graphId !== pending.baseGraphId || graph.revision !== pending.baseRevision
+        ? '工程已修改，草稿已过期。' : null,
     );
     if (!ok) agentError.value = message.value;
   } finally {
@@ -1600,7 +1652,13 @@ async function removeMixerInput(id: string) {
 }
 function dropModule(event: DragEvent) { event.preventDefault(); const id = event.dataTransfer?.getData('text/plain'); if (id && isBlankCanvasTarget(event.target)) void addModule(id, canvasPoint(event)); pendingModule.value = undefined; }
 function placeModule(event: MouseEvent) { if (!pendingModule.value || !isBlankCanvasTarget(event.target)) return; const id = pendingModule.value; pendingModule.value = undefined; void addModule(id, canvasPoint(event)); }
-function beginNode(event: PointerEvent, id: string) { if (event.button !== 0) return; event.preventDefault(); const p = canvasPoint(event); const pos = positions.value[id]!; nodeDrag.value = { id, offset: { x: p.x - pos.x, y: p.y - pos.y }, beforePositions: snapshotPositions() }; }
+function beginNode(event: PointerEvent, id: string) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const pointer = canvasPoint(event);
+  const position = positions.value[id] ?? { x: 20, y: 20 };
+  nodeDrag.value = { id, offset: { x: pointer.x - position.x, y: pointer.y - position.y }, beforePositions: snapshotPositions() };
+}
 function beginWire(event: PointerEvent, nodeId: string, portId: string) { if (event.button !== 0) return; event.preventDefault(); event.stopPropagation(); wireDrag.value = { from: { nodeId, portId }, point: coords(nodeId, 'out', portId) }; message.value = '拖到输入端口，松开空白处可取消。'; }
 function move(event: PointerEvent) {
   if (envelopeDrag.value) { moveEnvelopeDrag(event); return; }

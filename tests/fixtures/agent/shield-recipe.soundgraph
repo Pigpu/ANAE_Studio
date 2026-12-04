@@ -1,0 +1,324 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "shield-recipe",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "rise",
+        "moduleId": "anae.fm",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 150,
+          "ratio": 2.4,
+          "depth": 1.8
+        },
+        "envelopes": {
+          "frequency": [
+            {
+              "timeSeconds": 0,
+              "value": 150
+            },
+            {
+              "timeSeconds": 0.16,
+              "value": 300
+            },
+            {
+              "timeSeconds": 0.45,
+              "value": 640
+            }
+          ]
+        }
+      },
+      {
+        "id": "rise-level",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0
+            },
+            {
+              "timeSeconds": 0.06,
+              "value": 0.16
+            },
+            {
+              "timeSeconds": 0.38,
+              "value": 0.22
+            },
+            {
+              "timeSeconds": 0.45,
+              "value": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "bright",
+        "moduleId": "anae.white-noise",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      },
+      {
+        "id": "bright-band",
+        "moduleId": "anae.bandpass",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 520,
+          "q": 0.6
+        },
+        "envelopes": {
+          "frequency": [
+            {
+              "timeSeconds": 0,
+              "value": 520
+            },
+            {
+              "timeSeconds": 0.45,
+              "value": 3200
+            }
+          ]
+        }
+      },
+      {
+        "id": "bright-level",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0
+            },
+            {
+              "timeSeconds": 0.08,
+              "value": 0.14
+            },
+            {
+              "timeSeconds": 0.4,
+              "value": 0.13
+            },
+            {
+              "timeSeconds": 0.45,
+              "value": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "hold",
+        "moduleId": "anae.fm",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 88,
+          "ratio": 1.5,
+          "depth": 0.5
+        }
+      },
+      {
+        "id": "hold-motion",
+        "moduleId": "anae.lfo",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "rate": 2.6,
+          "depth": 0.22
+        }
+      },
+      {
+        "id": "hold-level",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.06
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.06
+            },
+            {
+              "timeSeconds": 1.75,
+              "value": 0.06
+            },
+            {
+              "timeSeconds": 1.9,
+              "value": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "mix",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "inputs": 3
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "rise-level-in",
+        "from": {
+          "nodeId": "rise",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "rise-level",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "rise-mix",
+        "from": {
+          "nodeId": "rise-level",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in1"
+        }
+      },
+      {
+        "id": "bright-band-in",
+        "from": {
+          "nodeId": "bright",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "bright-band",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "band-level",
+        "from": {
+          "nodeId": "bright-band",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "bright-level",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "bright-mix",
+        "from": {
+          "nodeId": "bright-level",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in2"
+        }
+      },
+      {
+        "id": "hold-level-in",
+        "from": {
+          "nodeId": "hold",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "hold-level",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "motion-level",
+        "from": {
+          "nodeId": "hold-motion",
+          "portId": "controlOut"
+        },
+        "to": {
+          "nodeId": "hold-level",
+          "portId": "modulationIn"
+        }
+      },
+      {
+        "id": "hold-mix",
+        "from": {
+          "nodeId": "hold-level",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in3"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "mix",
+      "portId": "audioOut"
+    }
+  },
+  "layout": {
+    "$output": {
+      "x": 1150,
+      "y": 110
+    },
+    "rise": {
+      "x": 30,
+      "y": 40
+    },
+    "rise-level": {
+      "x": 300,
+      "y": 40
+    },
+    "bright": {
+      "x": 30,
+      "y": 290
+    },
+    "bright-band": {
+      "x": 300,
+      "y": 290
+    },
+    "bright-level": {
+      "x": 560,
+      "y": 290
+    },
+    "hold": {
+      "x": 30,
+      "y": 520
+    },
+    "hold-motion": {
+      "x": 300,
+      "y": 520
+    },
+    "hold-level": {
+      "x": 560,
+      "y": 520
+    },
+    "mix": {
+      "x": 850,
+      "y": 250
+    }
+  }
+}
