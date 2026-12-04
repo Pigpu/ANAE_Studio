@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Result } from '../../packages/contracts/src/index.ts';
 import type { GraphDuration } from '../../packages/renderer-webaudio/src/index.ts';
-import { planExportDuration, settleDuration, silentDurationMessage } from '../../apps/anae-editor/src/export-duration.ts';
+import { planDraftDuration, planExportDuration, settleDuration, silentDurationMessage } from '../../apps/anae-editor/src/export-duration.ts';
 
 const duration = (value: GraphDuration): Result<GraphDuration> => ({ ok: true, value });
 
@@ -56,4 +56,13 @@ test('a finite graph outside the export range is an error with the measured valu
 test('an analysis failure keeps the renderer error message', () => {
   const plan = planExportDuration({ ok: false, error: { code: 'INVALID_GRAPH', message: 'The graph has no output.' } });
   assert.deepEqual(plan, { mode: 'error', message: 'The graph has no output.' });
+});
+test('draft duration follows the formal plan for short sounds, tails and continuous tones', () => {
+  assert.equal(planDraftDuration(duration({ kind: 'finite', seconds: 0.5 }), 48000, 0.5), 0.5);
+  assert.equal(planDraftDuration(duration({ kind: 'finite', seconds: 1.16 }), 48000, 0.5), 1.16);
+  assert.equal(planDraftDuration(duration({ kind: 'finite', seconds: 1.8 }), 48000, 0.5), 1.8);
+  assert.equal(planDraftDuration(duration({ kind: 'continuous' }), 48000, 1.5), 1.5);
+  assert.equal(planDraftDuration(duration({ kind: 'continuous' }), 48000, 0.01), 0.5, 'an invalid manual value falls back to the default');
+  assert.equal(planDraftDuration(duration({ kind: 'finite', seconds: 0 }), 48000, 0.5), 0.5);
+  assert.equal(planDraftDuration({ ok: false, error: { code: 'INVALID_GRAPH', message: 'no output' } }, 48000, 0.5), 0.5);
 });

@@ -1,0 +1,41 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "space-fixture-b",
+    "revision": 0,
+    "seed": 7,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      {
+        "id": "tone-b", "moduleId": "anae.square", "moduleVersion": "0.1.0",
+        "layerId": "main", "parameters": { "frequency": 880 }, "locked": true
+      },
+      {
+        "id": "level-b", "moduleId": "anae.gain", "moduleVersion": "0.1.0",
+        "layerId": "main", "parameters": { "gain": 0.3 },
+        "envelopes": {
+          "gain": [
+            { "timeSeconds": 0, "value": 0.3 },
+            { "timeSeconds": 0.12, "value": 0.3 },
+            { "timeSeconds": 0.16, "value": 0 }
+          ]
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "tone-b-level-b",
+        "from": { "nodeId": "tone-b", "portId": "audioOut" },
+        "to": { "nodeId": "level-b", "portId": "audioIn" }
+      }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "level-b", "portId": "audioOut" }
+  },
+  "layout": {
+    "$output": { "x": 1010, "y": 110 },
+    "tone-b": { "x": 60, "y": 110 },
+    "level-b": { "x": 360, "y": 110 }
+  }
+}

@@ -26,7 +26,7 @@ import {
   type NodeNames, type ProjectAsset,
 } from "./project-file.ts";
 import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
-import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planExportDuration } from "./export-duration.ts";
+import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planDraftDuration, planExportDuration } from "./export-duration.ts";
 import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
 import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
 import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
@@ -595,6 +595,12 @@ function replyStillValid(expected: ReplyCheckpoint): boolean {
     expected,
   );
 }
+/** Draft preview and export share the formal canvas duration plan. */
+const agentDraftSeconds = computed<number>(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return defaultManualDuration;
+  return planDraftDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value, Number(exportDuration.value));
+});
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 const agentDraftStale = computed<string | null>(() => {
   const pending = agentDraft.value;
@@ -978,7 +984,7 @@ async function toggleAgentPreview() {
   const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const started = await built.value.startPreview({
-    render: { graph: pending.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2 },
+    render: { graph: pending.draft, durationSeconds: agentDraftSeconds.value, sampleRateHz: 48000, channels: 2 },
     gain: 1,
   });
   if (!started.ok) { agentError.value = `${started.error.code} · ${started.error.message}`; return; }
@@ -1006,8 +1012,8 @@ async function exportAgentDraftWav() {
   const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const rendered = await built.value.render({
-    // Long enough to cover a reverb tail when a suggestion adds space.
-    graph: pending.draft, durationSeconds: 1.5, sampleRateHz: 48000, channels: 2,
+    // Same plan as the formal export: finite sounds include their tail.
+    graph: pending.draft, durationSeconds: agentDraftSeconds.value, sampleRateHz: 48000, channels: 2,
   });
   if (!rendered.ok) { agentError.value = `${rendered.error.code} · ${rendered.error.message}`; return; }
   // Take the blob out of the engine store even when the draft went stale, so a

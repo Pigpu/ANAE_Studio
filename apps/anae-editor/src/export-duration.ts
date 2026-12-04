@@ -35,3 +35,23 @@ export function planExportDuration(analysis: Result<GraphDuration>, sampleRateHz
   }
   return { mode: "auto", seconds };
 }
+
+/**
+ * Draft preview and export use the same duration plan as the formal canvas:
+ * finite sounds take the analyzed end (including a reverb tail), continuous
+ * sounds use the manual export duration, and silent/error drafts keep a short
+ * default so the UI still has something to render.
+ */
+export function planDraftDuration(
+  analysis: Result<GraphDuration>, sampleRateHz: number, manualSeconds: number,
+): number {
+  const plan = planExportDuration(analysis, sampleRateHz);
+  if (plan.mode === "auto") return plan.seconds;
+  if (plan.mode === "manual") {
+    return Number.isFinite(manualSeconds)
+      && manualSeconds >= exportDurationMinimum && manualSeconds <= exportDurationMaximum
+      ? manualSeconds
+      : defaultManualDuration;
+  }
+  return defaultManualDuration;
+}

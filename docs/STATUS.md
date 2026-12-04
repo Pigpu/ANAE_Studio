@@ -1,13 +1,13 @@
 # 项目状态
 
-最近更新于 2026-12-04。四态回放高亮、同页重复计数与混响替身的电平对照已独立复验。真实混响在固定夹具下降 3.96 dB，草稿和应用后导出时长不一致，两项待修。包络离线渲染已复验，Agent 工具及工程摘要扩展待评审。多模态与 v4 走独立评审，公共图、命令与事件契约为 0.2.0。 [独立复验](PROGRESS.md#2026-12-04--混响时长与回放独立复验) · [Developer B 部署交接](development/developer-b-handoff.md#from-main-deploy)
+最近更新于 2026-12-04。两组真实 Qwen 混响的草稿与应用后 WAV 均为 1.16 秒，撤销恢复原 WAV。有声段分别下降 3.19、2.63 dB，保持原音量未通过。参数均衡误判持续音、导出设置及比较窗待修。包络工具、真实多模态和 v4 各自等待评审。公共图、命令与事件契约为 0.2.0。 [独立复验](PROGRESS.md#2026-12-04--两组真实混响独立复验) · [Developer B 部署交接](development/developer-b-handoff.md#from-main-deploy)
 
 | 部分 | 当前状态 | 核验依据 |
 | --- | --- | --- |
 | 产品与架构 | 使用 ANAE 品牌，优先游戏音效。SoundGraph 升级完成源码审计与草案，待人工评审。当前产品实现仍以现有浏览器工作流为准。 | [PROJECT](PROJECT.md) · [架构审计](development/soundgraph-upgrade.md) |
 | 研究与许可 | 已完成 CTAG、InstructFX2FX 文献及许可核查。三种初始化对照已有 9 组真实评分与可试听样本。 | [研究报告](research/technical-feasibility.md) |
 | 公共契约 | 0.2.0 图、命令和事件契约已评审并实施。保留 0.1.0 Schema、示例和迁移。SDK 的离线渲染时长恢复为按请求渲染，导出所需的额外长度改由调用方读取 `analyzeExportDuration` 决定。端口类型 `control` 与环路校验沿用现有契约。子图正式工程包装建议 `fileVersion: 4`，仅是评审提案，未改 SoundGraph／SDK。 | [公共契约](contracts/README.md) · [ADR 0003](adr/0003-node-locking-and-graph-0.2.0.md) · [ADR 0005 提案](adr/0005-editor-project-subgraphs.md) |
-| 本地检查 | 408 项 TypeScript、11 项契约、34 项定向检查、契约类型检查和编辑器构建通过。替身的有声窗 RMS 差 +0.008 dB，真实任务下降 3.96 dB。独立 Chrome 核对四态回放，同页普通事件和终态的重复计数均通过。 | [独立复验](PROGRESS.md#2026-12-04--混响时长与回放独立复验) |
+| 本地检查 | 409 项 TypeScript、11 项契约、15 项定向检查、契约类型检查和编辑器构建通过。两组真实混响的导出、尾部及撤销均已测量。 | [独立复验](PROGRESS.md#2026-12-04--两组真实混响独立复验) |
 | 声源与共振节点 | 新增可调载波频率、调制比和调制指数的 `anae.fm`，以及可调共振频率、T60 和增益的 `anae.modal-resonator`。FM 深度为零与同频正弦逐字节一致；模态改为能量归一化后，低电平同频样例零触顶，两档短激励保留主峰和尾音。 | [M2-29](development/tasks/m2-29-fm-synth.md) · [M2-30](development/tasks/m2-30-modal-resonator.md) · [M2-30b](development/tasks/m2-30b-modal-resonator-headroom.md) |
 | 执行计划与编辑器入口 | Web Audio 新增计划入口，按依赖顺序准备输出信号，旧路径保留；默认编辑器试听、独听、时长和导出使用计划路径，可用 `?render=legacy` 回退。无输出时直接试听／渲染的错误码和消息已与旧路径一致，断开输出仍可编辑。 | [M2-43](development/tasks/m2-43-render-plan-adapter.md) · [M2-44](development/tasks/m2-44-editor-compiled-render-entry.md) · [M2-44b](development/tasks/m2-44b-render-output-diagnostic.md) |
 | 默认入口 | ANAE 编辑器是默认开发和构建入口，支持项目编辑、试听监测、WAV／MP3 导出与带素材工程重开。v4 只在隔离页 `pilot-v4.html` 验证，正常画布打开／另存尚未接线；验收材料已准备，等待格式批准和 Studio 审阅。 | [README](../README.md) · [v4 验收材料](development/v4-editor-acceptance.md) · [交接夹具](../tests/fixtures/handoff/README.md) |

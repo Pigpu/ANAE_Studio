@@ -2,7 +2,7 @@
 
 - **负责人** A，Tech Leader 独立复验。
 - **前置** [M4-06d](m4-06d-reverb-level-preservation.md) 的替身对照与 [M4-04b](m4-04b-agent-draft-render-duration.md) 的统一比较窗。
-- **状态** 真实复验下降 3.96 dB，待修。
+- **状态** 保留真实复验下降 3.96 dB 的记录。完成条件与后续复测统一回到 [M4-06d](m4-06d-reverb-level-preservation.md)。
 
 ## 执行交接
 
