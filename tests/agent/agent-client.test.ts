@@ -204,6 +204,10 @@ test('duplicates and out-of-order pages are handled without re-delivering', () =
   const replayTerminal = mergeEvents([], [ev('t', 4, 'agent.succeeded')], terminalOnce.cursor);
   assert.equal(terminalEventCount(terminalOnce.events), 1);
   assert.equal(terminalEventCount(replayTerminal.events), 0, 'a terminal event is consumed once');
+
+  const samePage = mergeEvents([], [ev('t', 1, 'agent.started'), ev('t', 2, 'agent.plan'), ev('t', 2, 'agent.plan')], 0);
+  assert.deepEqual(samePage.events.map(event => event.sequence), [1, 2], 'a repeated sequence is delivered once');
+  assert.equal(samePage.duplicates, 1, 'a repeated sequence inside one page is counted');
 });
 
 function routedFetch(routes: { health?: unknown; task?: unknown; snapshot?: unknown; events?: unknown; cancel?: number }): typeof fetch {

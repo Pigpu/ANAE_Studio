@@ -42,6 +42,33 @@ export function createScriptedProvider(options: ScriptedProviderOptions = {}): T
       if (output === null) {
         return { ok: false, error: { code: "INVALID_GRAPH", message: "The graph has no output to insert a gain before." } };
       }
+      if (/空间感|混响/.test(input.instruction)) {
+        const tools: AgentToolCall[] = [
+          {
+            tool: "add-node", nodeId: "space-reverb", moduleId: "anae.reverb", moduleVersion: "0.1.0",
+            parameters: { wet: 0.3, tailSeconds: 1 },
+          },
+          {
+            tool: "connect", connectionId: `${output.nodeId}-space-reverb`,
+            from: { nodeId: output.nodeId, portId: output.portId },
+            to: { nodeId: "space-reverb", portId: "audioIn" },
+          },
+          {
+            tool: "add-node", nodeId: "space-makeup", moduleId: "anae.parametric-eq", moduleVersion: "0.1.0",
+            parameters: { frequency: 330, q: 0.5, gain: 3.2 },
+          },
+          {
+            tool: "connect", connectionId: "space-reverb-makeup",
+            from: { nodeId: "space-reverb", portId: "audioOut" },
+            to: { nodeId: "space-makeup", portId: "audioIn" },
+          },
+          { tool: "set-output", output: { nodeId: "space-makeup", portId: "audioOut" } },
+        ];
+        return {
+          ok: true,
+          value: { tools, model, latencyMs: Date.now() - started, rawText: JSON.stringify({ tools }) },
+        };
+      }
       const tools: AgentToolCall[] = [
         {
           tool: "add-node", nodeId: "agent-gain", moduleId: "anae.gain", moduleVersion: "0.1.0",

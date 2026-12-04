@@ -55,3 +55,9 @@ node --test work/m4-15c/envelope-contract.test.ts
 公共工具仍未评审：本轮未改 `agent-tools` 类型/校验，未发真实包络请求。离线对照 3 项继续通过；M4-06c 已证明真实输入正确送达，M4-06b 的 `wet` 修正也已落地。包络版激光声（下扫＋淡出、保存重开、一次撤销）保持待验，等评审通过后接入 `set-envelope` 并补真实 WAV。
 
 Tech Leader 已独立确认真实激光声指令原样到达后端，三项现有 SDK 对照复跑通过。本次真实模型用 LFO、滤波或增益等已有节点给出草稿；实际建议仍缺频率和增益包络。评审点为向 Agent 工具新增可选能力 `set-envelope`，复用 Core 的 `envelope.set` 和现有工程格式。
+
+## 2026-12-04 · 仍未评审（本轮）
+
+公共工具仍未批准。本轮未改 `agent-tools` 类型/校验、未发真实包络请求；3 项离线包络对照继续通过，真实包络激光保持待验。
+
+Tech Leader 独立复跑三项 SDK 测试通过。真实激光验收前，补 [M4-04b](m4-04b-agent-draft-render-duration.md) 的时长对齐，避免把半秒音效固定导出为 1.5 秒。工具评审继续采用新增可选 `set-envelope` 并映射现有 `envelope.set` 的方案。

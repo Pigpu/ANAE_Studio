@@ -202,6 +202,11 @@ export function mergeEvents(
       duplicates += 1;
       continue;
     }
+    if (pool.has(event.sequence)) {
+      // The same page can repeat a sequence; count it without delivering again.
+      duplicates += 1;
+      continue;
+    }
     pool.set(event.sequence, event);
   }
   const events: ExecutionEvent[] = [];
