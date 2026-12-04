@@ -284,3 +284,43 @@
     padding: 6px 12px;
   }
 }
+
+.agent-endpoint{display:flex;gap:8px;align-items:center;font-size:12px;color:#a8bcb3}
+.agent-endpoint input{min-width:220px;padding:5px 7px;border:1px solid #5b7269;border-radius:4px;background:#111b1e;color:#e8f2ee}
+
+/* M4-15b: bottom-left Agent chat dock and canvas draft overlay */
+.agent-dock-toggle{position:fixed;left:16px;bottom:16px;z-index:40}
+.agent-dock{position:fixed;left:16px;bottom:16px;z-index:40;width:420px;max-width:calc(100vw - 32px);max-height:70vh;display:flex;flex-direction:column;gap:8px;overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.45)}
+.agent-chat{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;padding:8px;border:1px solid #2c3a40;border-radius:6px;background:#0d1619}
+.agent-message{display:flex;gap:8px;font-size:12px;line-height:1.45}
+.agent-message p{margin:0;white-space:pre-wrap}
+.agent-message-time{color:#6f847c;flex:0 0 auto;font-variant-numeric:tabular-nums}
+.agent-message.user p{color:#e8f2ee}
+.agent-message.assistant p{color:#b9d6c9}
+.agent-message.system p{color:#d0b26a}
+.agent-chat-empty{margin:0;color:#6f847c;font-size:12px}
+.agent-compose{display:flex;gap:8px}
+.agent-compose .agent-instruction-input{flex:1;min-width:0;padding:5px 7px;border:1px solid #5b7269;border-radius:4px;background:#111b1e;color:#e8f2ee}
+.draft-wire{fill:none;stroke:#d8b45a;stroke-width:2;stroke-dasharray:6 4;opacity:.9}
+.draft-output{stroke:#7fc7a3}
+.node.draft-node{border:1px dashed #d8b45a;background:#15201d;opacity:.95;pointer-events:none}
+.node.draft-node .draft-badge{margin-left:6px;padding:1px 6px;border-radius:999px;background:#d8b45a;color:#1b1a10;font-size:10px;font-weight:600}
+.node.draft-node .draft-parameters{display:block;margin-top:6px;color:#c9d8cf;font-size:11px}
+.node.draft-changed{outline:2px solid #d8b45a;outline-offset:2px}
+.draft-change-badge{padding:1px 5px;border-radius:999px;background:#3d3520;color:#e8c979;font-size:10px}
+
+/* M4-07: task progress and draft replay */
+.agent-progress{list-style:none;margin:0;padding:6px 8px;border:1px solid #2c3a40;border-radius:6px;background:#0b1417;display:flex;flex-direction:column;gap:4px}
+.agent-progress li{display:flex;gap:8px;font-size:11px;color:#9fb6ac}
+.agent-progress li strong{color:#dbe9e2;font-weight:600}
+.agent-progress li small{color:#7d948a;white-space:pre-wrap}
+.agent-progress li.running strong::before{content:"… ";color:#d8b45a}
+.agent-progress li.done strong::before{content:"✓ ";color:#7fc7a3}
+.agent-progress li.failed strong::before{content:"✕ ";color:#e08a7a}
+.agent-progress li.cancelled strong::before{content:"⊘ ";color:#d0b26a}
+.agent-replay{margin:0;font-size:11px;color:#d8b45a}
+
+/* M4-07b: step-driven replay highlight */
+.node.draft-node.replay-active{outline:2px solid #7fc7a3;outline-offset:2px}
+.draft-wire.replay-active{stroke:#7fc7a3;stroke-width:3}
+.node.replay-parameter{outline:2px dashed #7fc7a3;outline-offset:2px}

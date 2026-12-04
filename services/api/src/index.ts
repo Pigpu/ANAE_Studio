@@ -1,12 +1,15 @@
 import { createProviderFromEnv } from "../../agent-runtime/src/provider.ts";
 import { AgentTaskService } from "../../agent-runtime/src/service.ts";
 import { startApiServer } from "./server.ts";
+import { taskTerminalLogLine } from "./task-log.ts";
 
 /**
  * Real entry: one provider configured from backend environment variables.
  * A missing or unusable configuration stops the process with a clear message.
  * Secrets are never printed.
  */
+
+const log = (line: Record<string, unknown>) => console.log(JSON.stringify({ at: new Date().toISOString(), ...line }));
 
 const provider = createProviderFromEnv(process.env);
 if (!provider.ok) {
@@ -25,6 +28,20 @@ if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
   process.exit(1);
 }
 
-const service = new AgentTaskService({ provider: provider.value, timeoutMs, mode: "real" });
-const started = await startApiServer({ service, providerId: provider.value.id, mode: "real", port });
-console.log(`[anae-agent-api] listening on http://127.0.0.1:${started.port} provider=${provider.value.id} stage=suggestions-only`);
+const service = new AgentTaskService({
+  provider: provider.value,
+  timeoutMs,
+  mode: "real",
+  onTerminal: snapshot => log(taskTerminalLogLine(snapshot)),
+});
+const started = await startApiServer({
+  service, providerId: provider.value.id, mode: "real", port, log,
+});
+log({
+  event: "server.ready",
+  port: started.port,
+  provider: provider.value.id,
+  mode: "real",
+  source: "real",
+  stage: "suggestions-only",
+});

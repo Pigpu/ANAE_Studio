@@ -1,7 +1,7 @@
 # M4-08 · Agent 原型整体验收
 
 - **负责人** A。
-- **前置** [M4-07](m4-07-task-events-and-recovery.md)、[M2-31](m2-31-manual-prototype-acceptance.md)。
+- **前置** [M4-07](m4-07-task-events-and-recovery.md)、[M4-15](m4-15-generate-soundgraph.md)、[M2-31](m2-31-manual-prototype-acceptance.md)。
 - **状态** 已规划。
 
 ## 执行交接

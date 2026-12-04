@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ExecutionEvent } from '../../../packages/contracts/src/index.ts';
+import type { ExecutionEvent, Result } from '../../../packages/contracts/src/index.ts';
 import type { ProviderReply, TextProvider } from '../src/provider.ts';
 import { AgentTaskService, type AgentTaskRequest, type ServiceClock } from '../src/service.ts';
+
+function valueOfTask(result: Result<{ taskId: string }>): string {
+  if (!result.ok) assert.fail(`${result.error.code}: ${result.error.message}`);
+  return result.value.taskId;
+}
 
 class ManualClock implements ServiceClock {
   private time = 0;
@@ -170,4 +175,27 @@ test('an empty instruction is rejected before a task is created', async () => {
   const invalid = await service.start({ ...REQUEST, instruction: '   ' });
   assert.equal(invalid.ok, false);
   if (!invalid.ok) assert.equal(invalid.error.code, 'INVALID_SCHEMA');
+});
+
+test('snapshots label the task source from mode and provider', async () => {
+  const realService = new AgentTaskService({ provider: stub(async () => ({ ok: true, value: REPLY })), mode: 'real' });
+  const realTask = valueOfTask(await realService.start(REQUEST));
+  const realSnapshot = realService.snapshot(realTask);
+  assert.equal(realSnapshot.ok, true);
+  if (realSnapshot.ok) {
+    assert.equal(realSnapshot.value.source, 'real');
+    assert.equal(realSnapshot.value.mode, 'real');
+    assert.equal(realSnapshot.value.provider, 'stub');
+  }
+
+  const scripted = { id: 'scripted', complete: async () => ({ ok: true as const, value: REPLY }) };
+  const scriptedService = new AgentTaskService({ provider: scripted, mode: 'mock' });
+  const scriptedTask = valueOfTask(await scriptedService.start(REQUEST));
+  const scriptedSnapshot = scriptedService.snapshot(scriptedTask);
+  assert.equal(scriptedSnapshot.ok, true);
+  if (scriptedSnapshot.ok) {
+    assert.equal(scriptedSnapshot.value.source, 'scripted');
+    assert.equal(scriptedSnapshot.value.mode, 'mock');
+    assert.equal(scriptedSnapshot.value.provider, 'scripted');
+  }
 });

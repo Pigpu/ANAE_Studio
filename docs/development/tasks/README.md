@@ -12,16 +12,43 @@ Tech Leader 和 Programmer 共用下面的任务卡。两个对话的职责和�
 
 ## 当前顺序
 
-当前编辑器交给 Developer B 试用。M4-01 本地后端、M4-02 工具校验和 M4-03 模拟草稿已独立复验。Agent 主开发优先完成已授权 Provider 的真实连通，再接入正常画布草稿。v4 走独立评审。 [发布验收](../../PROGRESS.md#2026-12-04--编辑器部署体验交接与-agent-验收)
+实际输入转发与延迟进度隔离已独立复验。真实模型能加混响，保持原音量的要求转 M4-06d；回放输出高亮与同页事件计数转 M4-07c。M4-15c 的包络已通过本地渲染，Agent 工具待评审。真实多模态调用和 v4 走各自评审。 [本轮独立复验](../../PROGRESS.md#2026-12-04--输入混响与进度隔离独立复验)
 
 | 顺序 | 任务 | 状态与通过条件 |
 | --- | --- | --- |
-| 1 | [M4-01 真实文本 API](m4-01-agent-service.md) | 本地服务独立复验通过；真实凭据与一次实际请求待验。 |
-| 2 | [M4-02 真实建议转隔离草稿](m4-02-agent-tool-calling.md) | 模拟和本地 HTTP 测试通过；待真实回复通过同一路径。 |
-| 3 | [M4-03 手动确认应用](m4-03-draft-and-commit.md) | 正常编辑器的模拟草稿已验收，待接上真实建议。 |
+| 1 | [M4-03c 并行请求状态隔离](m4-03c-agent-request-isolation.md) | 独立复验通过，旧任务不再覆盖新草稿的提示。 |
+| 2 | [M4-14b 事件跳号与连续游标](m4-14b-agent-event-cursor.md) | 独立复验通过缺号恢复。同页重复计数转 [M4-14c](m4-14c-event-duplicate-count.md)，B 接入复验待进行。 |
+| 3 | [M4-20 模型服务设置与密钥恢复](m4-20-provider-settings-persistence.md) | 本机设置已配置并记住；画布真实任务已用该配置验证。 |
+| 4 | [M4-01 Agent 后端与模型适配](m4-01-agent-service.md#本轮任务-1--真实文本连通与来源) | 真实建议、界面来源和单一终态通过独立复验。本机任务日志见 M4-01c。 |
+| 5 | [M4-03 草稿、应用与自动提交](m4-03-draft-and-commit.md#本轮任务-2--确认应用和撤销) | 手动草稿、试听、一次应用与一次撤销通过独立复验。 |
+| 6 | [M4-04 Agent 真实渲染与 DSP 测量](m4-04-render-and-dsp.md#本轮任务-3--从实际-wav-验证衰减与恢复) | 两组各四份真实 WAV 独立复算通过。 |
+
+### 下一阶段三项任务
+
+| 顺序 | 任务 | 状态与通过条件 |
+| --- | --- | --- |
+| 1 | [M4-06d 加混响并保持原音量](m4-06d-reverb-level-preservation.md) | 在同一测量窗核对 RMS，完整导出混响尾部，同时保留手调和锁定。 |
+| 2 | [M4-07c 回放输出高亮与事件计数](m4-07c-replay-output-and-duplicate-events.md) | 补准备、设置输出的画布表现与同页重复计数，回归旧事件隔离。 |
+| 3 | [M4-15c Agent 参数包络与激光声复验](m4-15c-agent-automation.md) | 离线对照与影响说明已交付；工具评审通过后再验证真实下扫、淡出和 WAV。 |
+
+[基线审计与验收交接](../agent-real-model-handoff.md)
+
+### Agent 后续验收
+
+Agent 任务统一用 M4 编号。既有 M4-01 至 M4-08 沿用原编号，原 M5-01 至 M5-05 依次并入 M4-09 至 M4-13，任务名称沿用原名。编号用于认领，开工顺序按前置验收安排。
+
+| 阶段 | 任务与顺序 | 通过条件 |
+| --- | --- | --- |
+| 公共契约与前端协作 | [M4-14](m4-14-agent-sdk-contract.md) 已交付客户端；[M4-14b](m4-14b-agent-event-cursor.md) 已修正连续游标，待 B 复验接入样例。 | 同一客户端可读真实任务和测试样例，任务来源、事件次序和重复事件处理一致。 |
+| 自然语言到声音图 | [M4-20 模型服务设置](m4-20-provider-settings-persistence.md) → [M4-01 真实 API 补验](m4-01-agent-service.md) → [M4-15](m4-15-generate-soundgraph.md)。 | 刷新后继续使用原模型配置，真模型能修改当前工程，也能从空画布建立可播放、可编辑的声音程序。 |
+| 多轮编辑与恢复 | [M4-06](m4-06-multi-turn-and-locks.md) → [M4-07](m4-07-task-events-and-recovery.md) → [M4-08](m4-08-agent-prototype-acceptance.md)。 | 连续改图保留用户手调和锁定声层。取消、断线与重连后，画布跟工程修订一致。 |
+| 音频评价与优化 | [M4-09 至 M4-12](#advanced-与原型交接)涵盖评价、参数搜索、候选和盲听。[M4-05](m4-05-multimodal-audio.md) 为可选听评，[M4-16](m4-16-structure-optimization.md) 补结构优化。 | 从真实音频测量、比较和选择候选。优化在预算内结束，结果可复跑。 |
+| 声音程序复用 | [M4-17](m4-17-agent-subgraph-reuse.md) → [M4-18](m4-18-sound-asset-library.md)。 | 在一个工程封装，在另一个工程发现、调参、保存和重开，再次渲染结果可核对。 |
+| Studio 交接与发布准备 | [M4-13](m4-13-prototype-handoff.md) 交接可运行原型，B 据此正式接入。完成资产路径和接入核验后做 [M4-19](m4-19-agent-release-readiness.md)。 | 第三方按公开文档运行离线演示，并用自己的后端配置跑通真实案例。 |
 
 ### 后续编辑器任务
 
+- [M2-53 自动保存并恢复上次工程](m2-53-last-project-recovery.md) 可用现有 v1／v2 工程验收，刷新和重开同一站点后恢复上次画布。
 - [M2-28 声音变体](m2-28-seeded-variants.md) 和采纳保护已通过试用复验。正式接入随工程格式评审推进。
 - [M2-31 手动编辑器整体验收](m2-31-manual-prototype-acceptance.md) 从空画布制作、保存重开及旧工程回归已通过技术复验，待听感确认。
 
@@ -153,42 +180,71 @@ Tech Leader 和 Programmer 共用下面的任务卡。两个对话的职责和�
 | [M2-51 Core／SDK 升级交接](m2-51-core-sdk-upgrade-handoff.md) | A、B | M2-31、M2-49、M2-50 | 验收清单、SDK 和测试替身回归、Agent 前置基线。 | SDK 复验通过，样例已由 M2-51b 移植 |
 | [M2-51b 可移植 SDK 交接](m2-51b-portable-sdk-handoff.md) | A、B | M2-51、M2-50b | 不依赖历史本地样例即可复跑。 | 独立技术复验通过，待 B 审阅 |
 | [M2-52 v4 正式接入](m2-52-formal-project-editor-entry.md) | A、B | M2-49、M2-51b、ADR 0005 | 正常编辑器显式打开与另存，旧工程回归。 | 验收材料与旧工程回归通过，接线待审批 |
+| [M2-53 自动保存并恢复上次工程](m2-53-last-project-recovery.md) | A，B 接入 | M2-23、M2-35 | 刷新和重开后恢复声音图、布局和素材。 | 已规划 |
 
 ## ANAE Agent 原型
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
-| [M4-01 Agent 后端与模型适配](m4-01-agent-service.md) | A | Core 技术稳定性验收、M2-31、M4-01b，主开发由项目负责人确认 | 后端与离线错误路径自测通过；真实调用待授权凭据。 |
+| [M4-01 Agent 后端与模型适配](m4-01-agent-service.md) | A | Core 技术稳定性验收、M2-31、M4-01b，主开发由项目负责人确认 | 真实建议、界面来源和单终态独立复验通过，本机日志待 M4-01c。 |
 | [M4-01b 取消与提交一致性](m4-01b-agent-commit-boundary.md) | A | M4-01 本地验证 | 取消、超时和真实提交事件已通过独立复验。 |
-| [M4-02 模块发现与受限建图](m4-02-agent-tool-calling.md) | A | M4-01、M2-26 | 工具白名单与缺字段校验自测通过；模拟与本地服务草稿一致，真实模型待凭据。 |
-| [M4-03 草稿、应用与自动提交](m4-03-draft-and-commit.md) | A | M4-02、M2-08 | 手动试听、应用与丢弃自测通过（应用一次，一次撤销恢复原 WAV）；自动提交待后续。 |
-| [M4-04 Agent 真实渲染与 DSP 测量](m4-04-render-and-dsp.md) | A | M4-03、M2-24 | 试听真实产物并核对 DSP 指标。 |
+| [M4-01c 本机真实 Agent 任务日志](m4-01c-local-agent-task-logging.md) | A | M4-01、M4-20 | 本机任务创建、终态和失败码可按任务 ID 排查。 |
+| [M4-02 模块发现与受限建图](m4-02-agent-tool-calling.md) | A | M4-01、M2-26 | 真实建议链路已接入正常画布；脚本化来源自测通过，真实来源由 M4-01 验证。 |
+| [M4-03 草稿、应用与自动提交](m4-03-draft-and-commit.md) | A | M4-02、M2-08 | 真实草稿的试听、应用一次与一次撤销已独立复验；自动提交待后续。 |
+| [M4-03b 草稿过期与在途取消](m4-03b-draft-lifecycle.md) | A | M4-02／03／04 脚本化链路 | 原两处问题独立复验通过，并行请求提示归 M4-03c。 |
+| [M4-03c 并行请求状态隔离](m4-03c-agent-request-isolation.md) | A | M4-03b | 已独立复验旧请求的提示与新草稿隔离。 |
+| [M4-04 Agent 真实渲染与 DSP 测量](m4-04-render-and-dsp.md) | A | M4-03、M2-24 | 两组真实来源 WAV 已独立复算，峰值和 RMS 减半，应用后同草稿，撤销逐字节恢复。 |
 | [M4-05 参考音频与模型听评](m4-05-multimodal-audio.md) | A | M4-04、M2-22 | 用参考音频和生成片段改善下一次编辑。 |
-| [M4-06 多轮编辑与锁定保护](m4-06-multi-turn-and-locks.md) | A | M4-05、M2-25、M2-27 | 保留手调和锁定内容，多轮修改工程。 |
-| [M4-07 真实任务事件、取消和恢复](m4-07-task-events-and-recovery.md) | A | M4-04、M4-06 | 真实操作可观察、可取消、可重放。 |
-| [M4-08 Agent 原型整体验收](m4-08-agent-prototype-acceptance.md) | A | M4-07、M2-31 | 自然语言生成多层声音，可手调、复听和导出。 |
+| [M4-06 多轮编辑与锁定保护](m4-06-multi-turn-and-locks.md) | A | M4-04、M2-25、M2-27 | 保留手调和锁定内容，多轮修改工程。可选的模型听评由 M4-05 验收。 |
+| [M4-07 真实任务事件、取消和恢复](m4-07-task-events-and-recovery.md) | A | M4-04、M4-06、M4-14 | 真实操作可观察、可取消、可重放。 |
+| [M4-08 Agent 原型整体验收](m4-08-agent-prototype-acceptance.md) | A | M4-07、M4-15、M2-31 | 自然语言生成多层声音，可手调、复听和导出。 |
 
 ## Advanced 与原型交接
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
-| [M5-01 CLAP 接入实际音频](m5-01-clap-runtime-scorer.md) | A | M4-08、M1-02 | 核对文字、CLAP 分数与实际音频版本。 |
-| [M5-02 有预算的音频参数搜索](m5-02-bounded-optimizer.md) | A | M5-01、M1-04、M2-28 | 限定搜索次数和参数范围，可试听每个候选。 |
-| [M5-03 Advanced 模式与候选对照](m5-03-advanced-mode.md) | A | M5-02、M4-03 | 在同一编辑器切换模式、比较并采纳候选。 |
-| [M5-04 基准、盲听与效果结论](m5-04-benchmark-and-listening.md) | A | M5-03、M1-05 | 用留出样例和盲听比较真实效果。 |
-| [M5-05 整体原型验收与 Studio 交接](m5-05-prototype-handoff.md) | A、B | M2-31、M4-08、M5-04 | 交接可运行基线、公共接口和示例。 |
+| [M4-09 CLAP 接入实际音频](m4-09-clap-runtime-scorer.md) | A | M4-08、M1-02 | 核对文字、CLAP 分数与实际音频版本。 |
+| [M4-10 有预算的音频参数搜索](m4-10-bounded-optimizer.md) | A | M4-09、M1-04、M2-28 | 限定搜索次数和参数范围，可试听每个候选。 |
+| [M4-11 Advanced 模式与候选对照](m4-11-advanced-mode.md) | A | M4-10、M4-03 | 在同一编辑器切换模式、比较并采纳候选。 |
+| [M4-12 基准、盲听与效果结论](m4-12-benchmark-and-listening.md) | A | M4-11、M4-16、M1-05 | 用留出样例和盲听比较初始、参数优化和结构优化的真实效果。 |
+| [M4-13 整体原型验收与 Studio 交接](m4-13-prototype-handoff.md) | A、B | M2-31、M4-08、M4-12 | 交接可运行基线、公共接口和示例。 |
 
-## 正式 Studio 与插件工作台
-
-Developer B 可以在批准的契约上提前准备 Mock、主题、交互原型和插件示例。M5-05 确认交接后接入正式 Studio。M3-06 使用 M6-01 的插件示例验收。
+## Agent SDK、声音程序复用与交付
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
-| [M3-01 Studio 与 Mock](sk-020-studio-mock.md) | B | Mock 可先用批准的 Runtime 契约，正式接入等 M5-05 | 独立启动，完成一次改参和事件重放。 |
+| [M4-14 Agent SDK 与任务事件契约](m4-14-agent-sdk-contract.md) | A，B 评审 | M4-01 本地服务、M4-01b | SDK 本地正常路径独立复验通过，缺口恢复待 M4-14b。 |
+| [M4-14b 事件跳号与连续游标](m4-14b-agent-event-cursor.md) | A，B 评审 | M4-14 | 跳号、补齐与空页的连续游标已独立复验。 |
+| [M4-14c 同页重复事件计数](m4-14c-event-duplicate-count.md) | A | M4-14b | 同页重复事件只交付一次，计数准确。 |
+| [M4-15 从空画布生成声音图](m4-15-generate-soundgraph.md) | A | M4-01 真实连通、M4-04、M4-14b | 一句话生成可试听、手调、保存的声音图。 |
+| [M4-16 音频反馈驱动结构优化](m4-16-structure-optimization.md) | A | M4-10、M4-15 | 候选用真实音频比较，结构修改遵守授权和预算。 |
+| [M4-17 Agent 子图封装与模块复用](m4-17-agent-subgraph-reuse.md) | A，B 评审 | M4-08、M2-50c；正式入口依赖 M2-52 | 从一个工程封装，在另一个工程发现并调用子图。 |
+| [M4-18 声音资产、变体与用户库](m4-18-sound-asset-library.md) | A、B | M4-17、M2-28 | 资产可带依赖导出，在新工程重开并按种子复现。 |
+| [M4-19 Agent 发布准备](m4-19-agent-release-readiness.md) | A、B | M4-13、M4-18、M3-05 | 第三方按文档接入，复跑离线演示与授权真实案例。 |
+| [M4-20 模型服务设置与密钥恢复](m4-20-provider-settings-persistence.md) | A，B 评审 | M4-01 文本适配、M4-14b | 本机刷新和重启恢复已用替身复验。实际密钥连接由项目负责人在本机发起。 |
+
+## 多模态声音设计
+
+待媒体接口评审和真实文本补验后推进。视频预留输入角色，图片与参考音频通过后再单独验证视频。
+
+| 编号 | 任务 | 通过条件 |
+| --- | --- | --- |
+| M4-21 | [多模态 Provider 与输入契约试验](m4-21-multimodal-provider-context.md) | 记录 Qwen 支持的组合与工具路径，复验旧文本客户端。 |
+| M4-22 | [图片引导生成和局部改图](m4-22-image-to-soundgraph.md) | 图片生成可编辑声音，用一张材质图修改目标处理链。 |
+| M4-23 | [参考脚步与四种材质变体](m4-23-material-footstep-variants.md) | 钢板、木板、泥土、碎石候选共享源节奏，可分别试听、调参和导出。 |
+| M4-24 | [场景图片引导空间声效](m4-24-visual-space-acoustics.md) | 在固定声源与材质下比较两个空间，以实际 WAV 验证区别。 |
+
+## 正式 Studio 与插件工作台
+
+Developer B 可以在批准的契约上提前准备 Mock、主题、交互原型和插件示例。M4-13 确认交接后接入正式 Studio。M3-06 使用 M6-01 的插件示例验收。
+
+| 编号 | 负责人 | 前置任务 | 交付与验收 |
+| --- | --- | --- | --- |
+| [M3-01 Studio 与 Mock](sk-020-studio-mock.md) | B | Mock 可先用批准的 Runtime 契约，正式接入等 M4-13 | 独立启动，完成一次改参和事件重放。 |
 | [M3-02 接入双运行时](sk-030-runtime-integration.md) | A、B | M0-02、M1-01、M3-01 | 同一界面对 Mock 和真实引擎执行相同编辑，真实模式可试听。 |
 | [M3-03 正式 Studio 节点画布](m3-03-studio-canvas.md) | B | M3-02、M2-31 | 正式 Studio 自由摆点、连线、锁定并真实试听。 |
 | [M3-04 Studio 工程、试听与监测](m3-04-studio-project-workflow.md) | B | M3-03、M2-31 | 重开原型工程，接入撤销、试听、监测和导出。 |
-| [M3-05 Studio 的 Agent 画布反馈](m3-05-studio-agent-workflow.md) | B，A 评审 | M3-03、M4-08、M5-03 | 用真实事件展示 Agent 操作、候选和差异。 |
+| [M3-05 Studio 的 Agent 画布反馈](m3-05-studio-agent-workflow.md) | B，A 评审 | M3-03、M4-08、M4-11 | 用真实事件展示 Agent 操作、候选和差异。 |
 | [M3-06 插件开发与诊断工作台](m3-06-plugin-workbench.md) | B，A 评审 | M3-02、M6-01 | 校验插件清单，调参、试听并显示诊断。 |
 | [M3-07 正式 Studio 整体验收](m3-07-studio-acceptance.md) | B、A | M3-04、M3-05 | 在正式 Studio 验收手动、Agent 和 Advanced。 |
 
@@ -198,13 +254,13 @@ M6-08 对应首个开源版本。FL Studio 分轨导入有独立验收。M6-09 �
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
-| [M6-01 官方插件与可运行插件示例](m6-01-official-and-example-plugins.md) | B，A 评审 | M5-05、M3-02 | 同一注册表发现、试听和渲染官方与示例插件。 |
-| [M6-02 领域包与授权示例工程](m6-02-domain-packs.md) | B，A 评审 | M5-05、M6-01 | 不同用途各有授权样例、宏和可调配方。 |
-| [M6-03 WAV 分轨与参数清单](m6-03-wav-stems.md) | B，A 评审 | M5-05、M2-25 | 导出对齐的分轨、混音和参数清单。 |
+| [M6-01 官方插件与可运行插件示例](m6-01-official-and-example-plugins.md) | B，A 评审 | M4-13、M3-02 | 同一注册表发现、试听和渲染官方与示例插件。 |
+| [M6-02 领域包与授权示例工程](m6-02-domain-packs.md) | B，A 评审 | M4-13、M6-01 | 不同用途各有授权样例、宏和可调配方。 |
+| [M6-03 WAV 分轨与参数清单](m6-03-wav-stems.md) | B，A 评审 | M4-13、M2-25 | 导出对齐的分轨、混音和参数清单。 |
 | [M6-04 FL Studio 分轨导入验证](m6-04-flstudio-adapter.md) | B，A 评审 | M6-03、M3-04 | 在经过实测的版本导入相同分轨。 |
 | [M6-05 插件本地打包、校验与发布流程](m6-05-plugin-packaging.md) | B，A 评审 | M3-06、M6-01 | 打包并在干净环境显式注册一个插件。 |
 | [M6-06 公开文档与快速上手](m6-06-public-docs.md) | A、B | M3-07、M6-02、M6-05 | 新用户可照文档建图、试听、导出和注册插件。 |
-| [M6-07 持续集成与发布候选回归](m6-07-continuous-integration.md) | A、B | M3-07、M5-04、M6-01 | 干净环境自动回归契约、构建和关键流程。 |
+| [M6-07 持续集成与发布候选回归](m6-07-continuous-integration.md) | A、B | M3-07、M4-12、M6-01 | 干净环境自动回归契约、构建和关键流程。 |
 | [M6-08 许可核查与首个开源发布](m6-08-release-review.md) | A、B，用户批准发布 | M6-05、M6-06、M6-07 | 从发布候选安装，核对许可及版本后由用户批准发布。 |
 | [M6-09 可编辑的 FL Studio 工程可行性](m6-09-editable-flstudio-feasibility.md) | B，A 评审 | M6-04、M6-08 | 实测模板、Patcher 和可编辑工程能否继续修改。 |
 | [M6-10 下一种 DAW 适配验证](m6-10-additional-daw-adapter.md) | B，A 评审 | M6-03、M6-08 | 选定下一种 DAW 后实测分轨和参数映射。 |

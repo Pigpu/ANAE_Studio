@@ -4,7 +4,7 @@
 
 ## 从 main 部署并试用当前编辑器
 
-从 `cks-aoba/AudioForge` 的 `main` 创建独立副本。在仓库根目录使用 Node.js 24 执行：
+从 `cks-aoba/ANAE_Studio` 的 `main` 创建独立副本。本轮部署试用使用已核对的 `13c0d32ed2a4c68353d3ad2499775a65410c5678`。在仓库根目录使用 Node.js 24 执行：
 
 ```text
 npm ci
@@ -22,7 +22,7 @@ npm run dev:editor
 
 记录用到的提交、浏览器、窗口大小、复现步骤、预期和实际表现；音频问题附可重开的工程与 WAV。此次是编辑器部署体验，Studio 正式接入按下方交接条件推进。
 
-**正式接入条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 接入 ANAE Studio 的真实运行时。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。在此之前，B 可从已批准的公共契约开独立分支，准备 Mock、主题、交互原型及插件示例。 [SoundGraph 升级](soundgraph-upgrade.md)
+**正式接入条件** [M4-13](tasks/m4-13-prototype-handoff.md) 验收后，B 接入 ANAE Studio 的真实运行时。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。在此之前，B 可从已批准的公共契约开独立分支，准备 Mock、主题、交互原型及插件示例。 [SoundGraph 升级](soundgraph-upgrade.md)
 
 ## 只需先读这几份
 

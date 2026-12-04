@@ -1,7 +1,7 @@
 # M6-02 · 领域包与授权示例工程
 
 - **负责人** B，A 评审。
-- **前置** [M5-05](m5-05-prototype-handoff.md)、[M6-01](m6-01-official-and-example-plugins.md)。
+- **前置** [M4-13](m4-13-prototype-handoff.md)、[M6-01](m6-01-official-and-example-plugins.md)。
 - **状态** 已规划。
 
 ## 执行交接

@@ -1,7 +1,7 @@
 # M6-01 · 官方插件与可运行插件示例
 
 - **负责人** B，A 评审。
-- **前置** [M5-05](m5-05-prototype-handoff.md)、[M3-02](sk-030-runtime-integration.md)。
+- **前置** [M4-13](m4-13-prototype-handoff.md)、[M3-02](sk-030-runtime-integration.md)。
 - **状态** 已规划。
 
 ## 执行交接

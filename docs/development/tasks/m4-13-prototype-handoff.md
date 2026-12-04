@@ -1,7 +1,7 @@
-# M5-05 · 整体原型验收与 Studio 交接
+# M4-13 · 整体原型验收与 Studio 交接
 
 - **负责人** A、B。
-- **前置** [M2-31](m2-31-manual-prototype-acceptance.md)、[M4-08](m4-08-agent-prototype-acceptance.md)、[M5-04](m5-04-benchmark-and-listening.md)。
+- **前置** [M2-31](m2-31-manual-prototype-acceptance.md)、[M4-08](m4-08-agent-prototype-acceptance.md)、[M4-12](m4-12-benchmark-and-listening.md)。
 - **状态** 已规划。
 
 ## 执行交接

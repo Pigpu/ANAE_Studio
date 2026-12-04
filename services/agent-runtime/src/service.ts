@@ -40,10 +40,26 @@ export interface AgentTaskResult {
 
 export type AgentTaskStatus = "running" | "succeeded" | "failed" | "cancelled";
 
+/**
+ * Where a task's suggestion came from. `real` means the configured provider
+ * answered; `scripted` is the explicit HTTP test double; `mock` is anything
+ * else that is not a real provider. The label is attached to every snapshot so
+ * the UI and logs can tell them apart, including failed tasks.
+ */
+export type AgentSource = "real" | "scripted" | "mock";
+
+export function sourceOf(mode: "mock" | "real", providerId: string): AgentSource {
+  if (mode === "real") return "real";
+  return providerId === "scripted" ? "scripted" : "mock";
+}
+
 export interface AgentTaskSnapshot {
   readonly taskId: Id;
   readonly status: AgentTaskStatus;
   readonly terminal: boolean;
+  readonly mode: "mock" | "real";
+  readonly provider: string;
+  readonly source: AgentSource;
   readonly events: readonly ExecutionEvent[];
   readonly result?: AgentTaskResult;
   readonly error?: ContractError;
@@ -68,6 +84,8 @@ export interface AgentTaskServiceOptions {
   readonly timeoutMs?: number;
   readonly clock?: ServiceClock;
   readonly mode?: "mock" | "real";
+  /** Optional observer for logs; receives no request bodies or secrets. */
+  readonly onTerminal?: (snapshot: AgentTaskSnapshot) => void;
 }
 
 function failure(code: ContractError["code"], message: string): Result<never> {
@@ -83,6 +101,7 @@ export class AgentTaskService implements ExecutionEventSource {
   private readonly timeoutMs: number;
   private readonly clock: ServiceClock;
   private readonly mode: "mock" | "real";
+  private readonly onTerminal: ((snapshot: AgentTaskSnapshot) => void) | undefined;
   private readonly tasks = new Map<Id, TaskState>();
   private counter = 0;
 
@@ -91,6 +110,7 @@ export class AgentTaskService implements ExecutionEventSource {
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.clock = options.clock ?? realServiceClock;
     this.mode = options.mode ?? "real";
+    this.onTerminal = options.onTerminal;
   }
 
   async start(request: AgentTaskRequest): Promise<Result<{ taskId: Id }>> {
@@ -180,6 +200,9 @@ export class AgentTaskService implements ExecutionEventSource {
         taskId: state.id,
         status: state.status,
         terminal: state.terminal,
+        mode: this.mode,
+        provider: this.provider.id,
+        source: sourceOf(this.mode, this.provider.id),
         events: state.events,
         ...(state.result === undefined ? {} : { result: state.result }),
         ...(state.error === undefined ? {} : { error: state.error }),
@@ -250,6 +273,8 @@ export class AgentTaskService implements ExecutionEventSource {
     }
     state.events.push(item);
     this.wake(state);
+    const snapshot = this.snapshot(state.id);
+    if (snapshot.ok) this.onTerminal?.(snapshot.value);
   }
 
   private append(state: TaskState, item: ExecutionEvent): void {

@@ -14,7 +14,11 @@ import {
   generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
-import { DRAFT_INSTRUCTION, buildDraft, draftStaleReason, mockToolCallsFor } from "./agent-draft.ts";
+import { DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor } from "./agent-draft.ts";
+import {
+  AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
+  reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type ReplyCheckpoint,
+} from "./agent-client.ts";
 import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
 import {
@@ -35,6 +39,8 @@ import { copyNodes, planPaste, type ClipboardSnapshot } from "./clipboard.ts";
 import { nodesInRect, rectFromPoints, type NodeBox } from "./selection.ts";
 import { shortcutAction } from "./shortcuts.ts";
 import AudioMonitor from "./AudioMonitor.vue";
+import LocalModelSettings from "./LocalModelSettings.vue";
+import { localAgentPath } from "../../../packages/agent-client/src/local-model-settings.ts";
 import {
   dominantFrequency, downsampleWaveform, FFT_SIZE, peakDb, type MonitorFrame,
 } from "./audio-monitor.ts";
@@ -69,8 +75,23 @@ const agentOpen = ref(false);
 const agentBusy = ref(false);
 const agentApplying = ref(false);
 const agentPreviewing = ref(false);
+const agentRequesting = ref(false);
 const agentError = ref('');
 const agentNotice = ref('');
+const agentEndpoint = ref(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('agentApi') ?? '' : '');
+const agentInstruction = ref(AGENT_INSTRUCTION);
+function connectLocalModel(endpoint: string, explicit: boolean) {
+  if (explicit || agentEndpoint.value === '') agentEndpoint.value = endpoint;
+}
+const agentSource = ref<AgentSource>('mock');
+const agentTaskId = ref('');
+const agentProvider = ref('');
+const agentModel = ref('');
+const agentGeneration = ref(0);
+/** UI ownership token: only the newest request may write notices or status. */
+const agentSerial = ref(0);
+const agentCancelRequested = ref(false);
+const agentBackendStatus = ref('');
 const agentDraft = ref<{
   readonly summary: string;
   readonly operations: readonly GraphOperation[];
@@ -78,8 +99,13 @@ const agentDraft = ref<{
   readonly baseGraphId: string;
   readonly baseRevision: number;
   readonly instruction: string;
+  readonly source: AgentSource;
+  readonly taskId: string;
+  readonly model: string;
 }>();
 let agentPreviewSession: PreviewSession | undefined;
+let agentController: AbortController | undefined;
+let agentClient: AgentTaskClient | undefined;
 const layers = computed<readonly Layer[]>(() => graph.value?.layers ?? []);
 const activeLayer = computed(() => layers.value.find(layer => layer.id === activeLayerId.value));
 const activeLayerLabel = computed(() => activeLayer.value?.name ?? '未选择');
@@ -529,14 +555,27 @@ function stopAgentPreview() {
   agentPreviewSession = undefined;
   agentPreviewing.value = false;
 }
+function abortAgentRequest() {
+  agentGeneration.value += 1;
+  agentCancelRequested.value = true;
+  agentController?.abort();
+  agentController = undefined;
+  agentRequesting.value = false;
+}
 function clearAgentDraft() {
   const hadDraft = agentDraft.value !== undefined;
   stopAgentPreview();
+  agentSerial.value += 1;
+  abortAgentRequest();
   agentDraft.value = undefined;
   agentError.value = '';
   agentNotice.value = hadDraft ? '工程已切换，未应用的 Agent 草稿已丢弃。' : '';
+  if (hadDraft) pushChat('system', '工程已切换，未应用的 Agent 草稿已丢弃。');
   agentBusy.value = false;
   agentApplying.value = false;
+  agentTaskId.value = '';
+  agentModel.value = '';
+  agentBackendStatus.value = '';
 }
 async function openAgentDraft() {
   agentOpen.value = true;
@@ -545,30 +584,384 @@ async function openAgentDraft() {
   await nextTick();
   workspaceInspector.value?.scrollTo({ top: 0 });
 }
+function agentCheckpoint(generation: number, graphId: string, revision: number): ReplyCheckpoint {
+  return { generation, projectSession: projectSession.value, graphId, revision };
+}
+function replyStillValid(expected: ReplyCheckpoint): boolean {
+  const current = graph.value;
+  if (current === undefined) return false;
+  return canAcceptReply(
+    agentCheckpoint(agentGeneration.value, current.graphId, current.revision),
+    expected,
+  );
+}
+const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+const agentDraftStale = computed<string | null>(() => {
+  const pending = agentDraft.value;
+  const current = graph.value;
+  if (pending === undefined || current === undefined) return null;
+  return draftStaleReason(
+    { graphId: current.graphId, revision: current.revision },
+    { graphId: pending.baseGraphId, revision: pending.baseRevision },
+  );
+});
+/**
+ * Wait for the task while reading events by cursor. A failed page keeps the
+ * cursor, so the next poll resumes instead of replaying or skipping steps.
+ */
+async function waitForTaskWithProgress(
+  client: AgentTaskClient, taskId: string, serial: number,
+): Promise<Awaited<ReturnType<AgentTaskClient["snapshot"]>>> {
+  const deadline = Date.now() + 32000;
+  const session = projectSession.value;
+  // Every async response must still belong to this request, task and session.
+  const stillMine = () => agentSerial.value === serial
+    && !agentCancelRequested.value
+    && projectSession.value === session
+    && agentProgress.value?.taskId === taskId;
+  const cancelled = { ok: false as const, error: { code: "CANCELLED" as const, message: "The suggestion request was cancelled." } };
+  let failures = 0;
+  while (Date.now() < deadline) {
+    if (!stillMine()) return cancelled;
+    const progress = agentProgress.value;
+    if (progress !== undefined && progress.taskId === taskId) {
+      const page = await client.events(taskId, progress.cursor);
+      if (!stillMine()) return cancelled;
+      if (page.ok && agentProgress.value !== undefined) {
+        agentProgress.value = reduceProgress(agentProgress.value, page.value.events);
+      }
+    }
+    const snapshot = await client.snapshot(taskId);
+    if (!stillMine()) return cancelled;
+    if (!snapshot.ok) {
+      // A dropped connection is not a failed task: keep the cursor and retry.
+      if (snapshot.error.code === "CANCELLED" || snapshot.error.code === "NOT_FOUND") return snapshot;
+      failures += 1;
+      if (failures > 30) return snapshot;
+      await sleep(300);
+      continue;
+    }
+    failures = 0;
+    if (snapshot.value.terminal) {
+      const current = agentProgress.value;
+      if (current !== undefined && current.taskId === taskId) {
+        // The snapshot carries the full event list of this task; reducing it is
+        // race-free even when the last events page is fetched a moment early.
+        const withSnapshot = reduceProgress(current, snapshot.value.events);
+        const tail = await client.events(taskId, withSnapshot.cursor);
+        if (!stillMine()) return cancelled;
+        agentProgress.value = tail.ok ? reduceProgress(withSnapshot, tail.value.events) : withSnapshot;
+      }
+      return snapshot;
+    }
+    await sleep(220);
+  }
+  return { ok: false, error: { code: "INTERNAL", message: "Agent task did not finish in time." } };
+}
+type AgentChatMessage = { role: 'user' | 'assistant' | 'system'; text: string; at: string };
+const agentChat = ref<AgentChatMessage[]>([]);
+/** Live, de-duplicated task progress for the current request only. */
+const agentProgress = ref<AgentProgress>();
+const agentReplayCount = ref(0);
+const agentReplaySteps = computed(() => agentDraft.value === undefined
+  ? []
+  : replaySteps(agentDraft.value.operations as unknown as Record<string, unknown>[]));
+const agentReplayActive = computed(() => agentReplaySteps.value[Math.max(0, agentReplayCount.value - 1)]);
+function pushChat(role: AgentChatMessage['role'], text: string): void {
+  const at = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  agentChat.value = [...agentChat.value, { role, text, at }].slice(-40);
+}
+/** Draft nodes that do not exist in the formal graph yet. */
+const agentDraftNodes = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const formal = new Set((graph.value?.nodes ?? []).map(node => node.id));
+  return draft.nodes.filter(node => !formal.has(node.id));
+});
+/** Draft connections that are not in the formal graph. */
+const agentDraftConnections = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const known = new Set((graph.value?.connections ?? []).map(connection => connection.id));
+  return draft.connections.filter(connection => !known.has(connection.id));
+});
+/** Formal nodes whose parameters or envelopes the draft would change. */
+const agentDraftChangedNodeIds = computed(() => {
+  const draft = agentDraft.value?.draft;
+  const current = graph.value;
+  if (draft === undefined || current === undefined) return new Set<string>();
+  const changed = new Set<string>();
+  for (const node of draft.nodes) {
+    const before = current.nodes.find(candidate => candidate.id === node.id);
+    if (before === undefined) continue;
+    if (JSON.stringify(before.parameters) !== JSON.stringify(node.parameters)) changed.add(node.id);
+    if (JSON.stringify(before.envelopes ?? {}) !== JSON.stringify(node.envelopes ?? {})) changed.add(node.id);
+  }
+  return changed;
+});
+const agentDraftPositions = computed<Record<string, Point>>(() => {
+  const map: Record<string, Point> = { ...positions.value };
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return map;
+  let index = 0;
+  for (const node of draft.nodes) {
+    if (map[node.id] !== undefined) continue;
+    map[node.id] = { x: 120 + index * 270, y: 340 };
+    index += 1;
+  }
+  return map;
+});
+function draftCoords(id: string, side: 'in' | 'out'): Point {
+  const point = agentDraftPositions.value[id] ?? { x: 20, y: 20 };
+  return side === 'out' ? { x: point.x + 220, y: point.y + 80 } : { x: point.x, y: point.y + 80 };
+}
+function draftParameterText(node: SoundGraph['nodes'][number]): string {
+  const parameters = Object.entries(node.parameters).map(([key, value]) => `${key}=${value}`);
+  return parameters.length === 0 ? '无参数' : parameters.join('，');
+}
+function draftChangeLines(): string[] {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const current = graph.value;
+  const before = new Map((current?.nodes ?? []).map(node => [node.id, node]));
+  const lines: string[] = [];
+  for (const node of agentDraftNodes.value) {
+    lines.push(`新增 ${node.id}（${node.moduleId}，${draftParameterText(node)}）`);
+  }
+  for (const connection of agentDraftConnections.value) {
+    lines.push(`连线 ${connection.from.nodeId}.${connection.from.portId} → ${connection.to.nodeId}.${connection.to.portId}`);
+  }
+  for (const node of draft.nodes) {
+    const old = before.get(node.id);
+    if (old === undefined) continue;
+    for (const [key, value] of Object.entries(node.parameters)) {
+      if (old.parameters[key] !== value) lines.push(`参数 ${node.id}.${key}：${old.parameters[key] ?? '默认'} → ${value}`);
+    }
+    if (JSON.stringify(old.envelopes ?? {}) !== JSON.stringify(node.envelopes ?? {})) lines.push(`包络 ${node.id} 有变化`);
+  }
+  const output = draft.output;
+  if (output !== null && (current?.output === null || current?.output?.nodeId !== output.nodeId || current?.output?.portId !== output.portId)) {
+    lines.push(`输出 → ${output.nodeId}.${output.portId}`);
+  }
+  return lines;
+}
+type PendingDraft = NonNullable<typeof agentDraft.value>;
+function draftStillCurrent(pending: PendingDraft, generation: number): boolean {
+  return agentDraft.value === pending
+    && agentGeneration.value === generation
+    && agentDraftStale.value === null;
+}
+function staleActionBlocked(action: string): boolean {
+  const reason = agentDraftStale.value;
+  if (reason === null) return false;
+  agentError.value = `${reason}（${action}已阻止）`;
+  return true;
+}
+/**
+ * Cancel the backend task bound to the request that owns `serial`. The backend
+ * call always happens; the UI is only updated while that request still owns the
+ * panel. A late task ID is cancelled here as soon as it arrives.
+ */
+async function settleCancelled(
+  client: AgentTaskClient, taskId: string, serial: number, announce: boolean,
+): Promise<void> {
+  const cancelled = await client.cancel(taskId);
+  let statusText = 'unknown';
+  if (cancelled.ok && cancelled.value.terminal !== undefined) statusText = cancelled.value.terminal;
+  else {
+    const settled = await client.waitForTerminal(taskId, { timeoutMs: 1500, pollMs: 120 });
+    if (settled.ok) statusText = settled.value.status;
+  }
+  // A newer request owns the panel: keep the backend cancellation, drop the UI.
+  if (agentSerial.value !== serial) return;
+  agentBackendStatus.value = statusText;
+  if (!announce) return;
+  if (statusText === 'cancelled') {
+    agentNotice.value = `已取消 ${taskId}；后端任务已结束（cancelled），结果已丢弃。`;
+  } else if (statusText === 'succeeded' || statusText === 'failed') {
+    agentNotice.value = `已请求取消 ${taskId}，但后端任务已结束（${statusText}），结果已丢弃。`;
+  } else {
+    agentNotice.value = `已请求取消 ${taskId}，暂时无法确认后端状态，结果已丢弃。`;
+  }
+  // Pull the final events for this task only, so progress ends at its real
+  // terminal state without touching a newer task's progress.
+  if (agentProgress.value?.taskId === taskId) {
+    const page = await client.events(taskId, agentProgress.value.cursor);
+    if (page.ok) agentProgress.value = reduceProgress(agentProgress.value, page.value.events);
+  }
+}
+function setAgentDraft(
+  built: { summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph },
+  source: AgentSource, taskId: string, model: string, instruction: string,
+): void {
+  agentDraft.value = {
+    summary: built.summary,
+    operations: built.operations,
+    draft: built.draft,
+    baseGraphId: built.source.graphId,
+    baseRevision: built.source.revision,
+    instruction,
+    source,
+    taskId,
+    model,
+  };
+  agentNotice.value = `草稿已生成，基于修订 ${built.source.revision}；来源：${sourceLabel(source)}${taskId === '' ? '' : `（${taskId}）`}，原工程未改变。`;
+  const changes = draftChangeLines();
+  const plan = planLines(built.operations).join(' → ');
+  pushChat('assistant', `制作计划（按草稿操作顺序回放）：${plan}。生效内容：${changes.length === 0 ? built.summary : changes.join('；')}。试听和导出不会改动工程，确认后再应用。`);
+  const replayFor = agentDraft.value;
+  const total = built.operations.length;
+  agentReplayCount.value = 0;
+  for (let step = 1; step <= total; step += 1) {
+    setTimeout(() => {
+      if (agentDraft.value === replayFor && agentDraftStale.value === null) agentReplayCount.value = step;
+    }, step * 320);
+  }
+}
 async function generateAgentDraft() {
   if (agentBusy.value || graph.value === undefined) return;
   const current = graph.value;
+  const instruction = agentInstruction.value.trim() || AGENT_INSTRUCTION;
+  pushChat('user', instruction);
+  const endpoint = agentEndpoint.value.trim();
+  const generation = ++agentGeneration.value;
+  const serial = ++agentSerial.value;
+  const baseline = agentCheckpoint(generation, current.graphId, current.revision);
   agentBusy.value = true;
+  agentRequesting.value = endpoint !== '';
   agentError.value = '';
   agentNotice.value = '';
+  agentTaskId.value = '';
+  agentModel.value = '';
+  agentBackendStatus.value = '';
+  agentCancelRequested.value = false;
   stopAgentPreview();
+  const controller = new AbortController();
+  agentController = controller;
   try {
-    const calls = mockToolCallsFor(DRAFT_INSTRUCTION, current);
-    if (!calls.ok) { agentError.value = `${calls.error.code} · ${calls.error.message}`; return; }
-    const built = await buildDraft(engine, current.graphId, calls.value);
-    if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
-    agentDraft.value = {
-      summary: built.value.summary,
-      operations: built.value.operations,
-      draft: built.value.draft,
-      baseGraphId: built.value.source.graphId,
-      baseRevision: built.value.source.revision,
-      instruction: DRAFT_INSTRUCTION,
-    };
-    agentNotice.value = `草稿已生成，基于修订 ${built.value.source.revision}；来源为模拟建议，原工程未改变。`;
+    if (endpoint === '') {
+      agentSource.value = 'mock';
+      const calls = mockToolCallsFor(instruction, current);
+      if (!calls.ok) {
+        agentError.value = `${sourceLabel('mock')} · ${calls.error.code} · ${calls.error.message}`;
+        return;
+      }
+      const built = await buildDraft(engine, current.graphId, calls.value);
+      if (!built.ok) {
+        agentError.value = `${sourceLabel('mock')} · ${built.error.code} · ${built.error.message}`;
+        return;
+      }
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '请求期间的工程变动使结果失效，未采用。';
+        return;
+      }
+      setAgentDraft(built.value, 'mock', '', 'local-mock', instruction);
+      return;
+    }
+    const client = new AgentTaskClient({ endpoint, ...(endpoint.endsWith(localAgentPath) ? { timeoutMs: 32000 } : {}) });
+    agentClient = client;
+    const health = await client.health();
+    if (agentGeneration.value !== generation) return;
+    if (!health.ok) {
+      agentError.value = `无法连接 Agent 后端：${health.error.message}`;
+      return;
+    }
+    agentSource.value = health.value.source;
+    agentProvider.value = health.value.provider;
+    const listed = await engine.listModules();
+    if (agentGeneration.value !== generation) return;
+    if (!listed.ok) {
+      agentError.value = `${listed.error.code} · ${listed.error.message}`;
+      return;
+    }
+    const created = await client.createTask({
+      instruction,
+      summary: buildGraphSummary(
+        current,
+        listed.value,
+        current.nodes.length === 0 ? listed.value.map(definition => definition.id) : undefined,
+      ),
+    });
+    if (!created.ok) {
+      if (agentGeneration.value === generation) {
+        agentError.value = `${sourceLabel(health.value.source)} 任务提交失败：${created.error.code} · ${created.error.message}`;
+      }
+      return;
+    }
+    // The ID belongs to this request even if cancel arrived first. Cancelling a
+    // late ID here stops the backend even when a newer request owns the panel;
+    // `serial` keeps the old request from rewriting the new one's UI.
+    if (agentGeneration.value !== generation || agentCancelRequested.value) {
+      await settleCancelled(client, created.value.taskId, serial, true);
+      return;
+    }
+    agentTaskId.value = created.value.taskId;
+    agentProgress.value = emptyProgress(created.value.taskId);
+    const snapshot = await waitForTaskWithProgress(client, created.value.taskId, serial);
+    if (agentGeneration.value !== generation) return;
+    if (!snapshot.ok) {
+      if (snapshot.error.code === 'CANCELLED') {
+        await settleCancelled(client, created.value.taskId, serial, false);
+        return;
+      }
+      agentError.value = `${sourceLabel(agentSource.value)} 任务读取失败（${snapshot.error.code}）：${snapshot.error.message}`;
+      return;
+    }
+    const terminal = snapshot.value;
+    agentSource.value = terminal.source;
+    agentProvider.value = terminal.provider;
+    if (!replyStillValid(baseline)) {
+      agentNotice.value = '结果返回时工程已变化，草稿未采用。';
+      return;
+    }
+    if (terminal.status !== 'succeeded') {
+      agentError.value = `${sourceLabel(terminal.source)} 任务结束于 ${terminal.status}（${terminal.error?.code ?? 'INTERNAL'}）：${terminal.error?.message ?? ''}`;
+      return;
+    }
+    agentModel.value = terminal.result?.model ?? 'unknown';
+    const built = await buildDraftFromProposal(engine, current.graphId, { tools: terminal.result?.tools });
+    if (agentGeneration.value !== generation) return;
+    if (!built.ok) {
+      agentError.value = `${sourceLabel(terminal.source)} 建议未通过校验：${built.error.code} · ${built.error.message}`;
+      return;
+    }
+    if (!replyStillValid(baseline)) {
+      agentNotice.value = '草稿构建完成时工程已变化，未采用。';
+      return;
+    }
+    setAgentDraft(built.value, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction);
+  } catch (error) {
+    if (agentGeneration.value === generation) {
+      agentError.value = `生成草稿失败：${error instanceof Error ? error.message : String(error)}`;
+    }
   } finally {
-    agentBusy.value = false;
+    if (agentController === controller) agentController = undefined;
+    if (agentGeneration.value === generation) {
+      agentBusy.value = false;
+      agentRequesting.value = false;
+      if (agentError.value !== '') pushChat('assistant', `没有生成草稿：${agentError.value}`);
+    }
   }
+}
+function cancelAgentRequest() {
+  const endpoint = agentEndpoint.value.trim();
+  const taskId = agentTaskId.value;
+  const client = agentClient;
+  const serial = agentSerial.value;
+  abortAgentRequest();
+  agentBusy.value = false;
+  agentBackendStatus.value = '';
+  pushChat('system', '已请求取消，等待后端确认。');
+  if (endpoint === '') {
+    agentNotice.value = '已取消建议请求，工程未改变。';
+    return;
+  }
+  if (taskId !== '' && client !== undefined) {
+    agentNotice.value = `正在取消 ${taskId}…`;
+    void settleCancelled(client, taskId, serial, true);
+    return;
+  }
+  agentNotice.value = '正在取消请求；任务编号尚未返回，返回后会立即取消原任务。';
 }
 async function toggleAgentPreview() {
   if (agentDraft.value === undefined) return;
@@ -577,13 +970,21 @@ async function toggleAgentPreview() {
     agentNotice.value = '已停止试听草稿。';
     return;
   }
-  const built = previewEngineFor(agentDraft.value.draft);
+  if (staleActionBlocked('试听')) return;
+  const pending = agentDraft.value;
+  const generation = agentGeneration.value;
+  const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const started = await built.value.startPreview({
-    render: { graph: agentDraft.value.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2 },
+    render: { graph: pending.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2 },
     gain: 1,
   });
   if (!started.ok) { agentError.value = `${started.error.code} · ${started.error.message}`; return; }
+  if (!draftStillCurrent(pending, generation)) {
+    started.value.stop();
+    agentNotice.value = '草稿已失效，试听已停止。';
+    return;
+  }
   const session = started.value;
   agentPreviewSession = session;
   agentPreviewing.value = true;
@@ -595,18 +996,36 @@ async function toggleAgentPreview() {
     }
   });
 }
+async function exportAgentDraftWav() {
+  const pending = agentDraft.value;
+  if (pending === undefined) return;
+  if (staleActionBlocked('导出')) return;
+  const generation = agentGeneration.value;
+  const built = previewEngineFor(pending.draft);
+  if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
+  const rendered = await built.value.render({
+    graph: pending.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2,
+  });
+  if (!rendered.ok) { agentError.value = `${rendered.error.code} · ${rendered.error.message}`; return; }
+  // Take the blob out of the engine store even when the draft went stale, so a
+  // superseded render does not leak; it is never downloaded in that case.
+  const wav = takeWav(rendered.value.artifact.id);
+  if (!draftStillCurrent(pending, generation)) {
+    agentError.value = '草稿已失效，导出已取消。';
+    return;
+  }
+  if (wav === undefined) { agentError.value = '找不到草稿 WAV。'; return; }
+  downloadBlob(wav, `${pending.baseGraphId}-agent-draft.wav`);
+  agentNotice.value = '已导出未应用草稿 WAV，原工程未改变。';
+}
 async function applyAgentDraft() {
   const pending = agentDraft.value;
   const current = graph.value;
   if (pending === undefined || current === undefined || agentApplying.value) return;
-  const stale = draftStaleReason(
-    { graphId: current.graphId, revision: current.revision },
-    { graphId: pending.baseGraphId, revision: pending.baseRevision },
-  );
+  const stale = agentDraftStale.value;
   if (stale !== null) {
-    const switched = current.graphId !== pending.baseGraphId;
-    if (switched) clearAgentDraft();
-    agentError.value = stale;
+    if (current.graphId !== pending.baseGraphId) clearAgentDraft();
+    agentError.value = `${stale}（应用已阻止）`;
     return;
   }
   agentApplying.value = true;
@@ -617,7 +1036,10 @@ async function applyAgentDraft() {
     const ok = await commit(
       pending.operations as [GraphOperation, ...GraphOperation[]],
       '应用 Agent 草稿',
-      () => { agentDraft.value = undefined; agentNotice.value = '已应用草稿；可用 Ctrl+Z 撤销。'; },
+      () => {
+        agentDraft.value = undefined;
+        agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）；可用 Ctrl+Z 撤销。`;
+      },
       graph => (graph.revision !== pending.baseRevision ? '工程已修改，草稿已过期。' : null),
     );
     if (!ok) agentError.value = message.value;
@@ -629,8 +1051,11 @@ async function applyAgentDraft() {
 function discardAgentDraft() {
   if (agentDraft.value === undefined) return;
   stopAgentPreview();
+  agentSerial.value += 1;
+  abortAgentRequest();
   agentDraft.value = undefined;
   agentError.value = '';
+  agentBackendStatus.value = '';
   agentNotice.value = '已丢弃草稿，工程未改变。';
 }
 function snapshotNames(): NodeNames { return { ...nodeNames.value }; }
@@ -1759,7 +2184,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><button class="agent-draft-button" @click="openAgentDraft">Agent 草稿</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
   <main class="editor-workbench">
   <aside class="node-library">
     <h2 id="node-library-title">添加模块</h2>
@@ -1772,9 +2197,9 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
     </div>
   </aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
-  <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
-    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
-      <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
+  <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><g v-if="agentDraft" class="draft-wires"><path v-for="c in agentDraftConnections" :key="`draft-${c.id}`" class="draft-wire" :class="{ 'replay-active': agentReplayActive?.connectionId === c.id }" :d="path(draftCoords(c.from.nodeId, 'out'), draftCoords(c.to.nodeId, 'in'))"/><path v-if="agentDraft.draft.output" class="draft-wire draft-output" :d="path(draftCoords(agentDraft.draft.output.nodeId, 'out'), draftCoords('$output', 'in'))"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
+    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id), 'draft-changed': agentDraftChangedNodeIds.has(node.id), 'replay-parameter': agentReplayActive?.kind === 'parameter' && agentReplayActive.nodeId === node.id }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
+      <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span v-if="agentDraftChangedNodeIds.has(node.id)" class="draft-change-badge" title="草稿会修改此节点的参数">草稿改参</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
       <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }} · {{ nodeLayerLabel(node) }}声层{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
       <template v-if="defFor(node.moduleId, node.moduleVersion)">
         <div class="ports" :class="{ mixer: node.moduleId === 'anae.mixer' }">
@@ -1810,24 +2235,36 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
         </div>
       </template>
     </article>
-    <article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
+    <article v-for="node in agentDraftNodes" :key="`draft-${node.id}`" class="node draft-node" :class="{ 'replay-active': agentReplayActive?.nodeId === node.id }" :data-draft-node-id="node.id" :style="{ left: `${agentDraftPositions[node.id]?.x ?? 120}px`, top: `${agentDraftPositions[node.id]?.y ?? 340}px`, minHeight: '110px' }"><div class="node-top"><span>{{ node.id }}</span><span class="draft-badge">草稿</span></div><small class="node-id">{{ moduleName(node.moduleId) }} · 未应用</small><small class="draft-parameters">{{ draftParameterText(node) }}</small></article><article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
   </div></div>
   <p class="status" role="status">{{ message }}</p>
   <div ref="workspaceInspector" class="workspace-inspector" role="region" aria-label="试听与工程信息" tabindex="0">
-  <section v-if="agentOpen" class="agent-panel" aria-label="Agent 草稿">
-    <div class="agent-head"><strong>Agent 草稿</strong><span class="agent-source">来源：模拟建议（未配置真实 API）</span></div>
-    <p class="agent-instruction">指令：{{ agentDraft?.instruction ?? '在输出前加一个增益，把音量调低' }}</p>
+  <section v-if="agentOpen" class="agent-panel agent-dock" aria-label="Agent 对话">
+    <div class="agent-head"><strong>Agent 对话</strong><span class="agent-source">来源：{{ sourceLabel(agentSource) }}{{ agentProvider === '' ? '' : ` · ${agentProvider}` }}{{ agentTaskId === '' ? '' : ` · ${agentTaskId}` }}{{ agentModel === '' ? '' : ` · ${agentModel}` }}{{ agentBackendStatus === '' ? '' : ` · 后端 ${agentBackendStatus}` }}</span></div>
+    <div class="agent-chat" role="log" aria-label="Agent 消息记录">
+      <div v-for="(message, index) in agentChat" :key="index" class="agent-message" :class="message.role"><span class="agent-message-time">{{ message.at }}</span><p>{{ message.text }}</p></div>
+      <p v-if="!agentChat.length" class="agent-chat-empty">输入一句声音需求，例如「做一个半秒的科幻激光声，音高从高到低，尾部淡出」。</p>
+    </div>
+    <ol v-if="agentProgress && agentProgress.steps.length" class="agent-progress" aria-label="任务进度">
+      <li v-for="step in agentProgress.steps" :key="step.sequence" :class="step.status"><strong>{{ step.title }}</strong><small v-if="step.detail">{{ step.detail }}</small></li>
+    </ol>
+    <p v-if="agentDraft" class="agent-replay">草稿回放 {{ agentReplayCount }}/{{ agentDraft.operations.length }} · {{ agentReplayActive?.label ?? '准备中' }}（按操作顺序）</p>
     <p v-if="agentError" class="agent-error" role="alert">{{ agentError }}</p>
     <p v-else-if="agentNotice" class="agent-note">{{ agentNotice }}</p>
+    <p v-if="agentDraftStale" class="agent-error agent-stale" role="status">{{ agentDraftStale }}（试听、导出和应用已停用；请重新生成草稿）</p>
     <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
+    <label class="agent-endpoint"><span>后端地址（留空使用内置模拟）</span><input v-model.trim="agentEndpoint" type="text" class="agent-endpoint-input" aria-label="Agent 后端地址" placeholder="http://127.0.0.1:8787" :disabled="agentBusy"></label>
+    <div class="agent-compose"><input v-model.trim="agentInstruction" class="agent-instruction-input" type="text" maxlength="200" :disabled="agentBusy" aria-label="Agent 指令" @keydown.enter.prevent="generateAgentDraft"><button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">发送</button></div>
     <div class="agent-actions">
-      <button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">生成建议草稿</button>
-      <button type="button" class="agent-preview" :disabled="agentDraft === undefined" @click="toggleAgentPreview">{{ agentPreviewing ? '停止试听' : '试听草稿' }}</button>
-      <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy" @click="applyAgentDraft">应用</button>
+      <button type="button" class="agent-cancel" :disabled="!agentRequesting" @click="cancelAgentRequest">取消请求</button>
+      <button type="button" class="agent-preview" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="toggleAgentPreview">{{ agentPreviewing ? '停止试听' : '试听草稿' }}</button>
+      <button type="button" class="agent-export-draft" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="exportAgentDraftWav">导出草稿 WAV</button>
+      <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy || agentDraftStale !== null" @click="applyAgentDraft">应用</button>
       <button type="button" class="agent-discard" :disabled="agentDraft === undefined" @click="discardAgentDraft">丢弃</button>
       <button type="button" class="agent-close" @click="agentOpen = false">收起</button>
     </div>
   </section>
+  <button v-if="!agentOpen" type="button" class="agent-draft-button agent-dock-toggle" @click="openAgentDraft">Agent 对话</button>
   <AudioMonitor :state="monitorState" :frame="monitorFrame" />
   <div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
   <div class="timeline-panel">

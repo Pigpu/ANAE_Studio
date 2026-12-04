@@ -35,7 +35,16 @@ async function canned(handler: (body: unknown, res: ServerResponse) => void): Pr
 function input(overrides: Partial<ProviderInput> = {}): ProviderInput {
   return {
     instruction: '在输出前加一个增益，把音量调低',
-    graph: { graphId: 'agent-draft', revision: 0, nodeCount: 1, modules: ['anae.sine@0.1.0'], output: { nodeId: 'osc', portId: 'audioOut' } },
+    graph: {
+      graphId: 'agent-draft', revision: 0, nodeCount: 1, modules: ['anae.sine@0.1.0'],
+      catalog: [{
+        id: 'anae.gain', version: '0.1.0',
+        inputs: [{ id: 'audioIn', kind: 'audio' }],
+        outputs: [{ id: 'audioOut', kind: 'audio' }],
+        parameters: [{ id: 'gain', minimum: 0, maximum: 1, default: 0.5, unit: 'linear' }],
+      }],
+      output: { nodeId: 'osc', portId: 'audioOut' },
+    },
     signal: new AbortController().signal,
     ...overrides,
   };
@@ -61,7 +70,9 @@ test('a configured provider returns the parsed tool proposal and model metadata'
     assert.ok(result.value.latencyMs >= 0);
     const body = server.requests[0] as { model?: string; messages?: { content?: string }[] };
     assert.equal(body.model, 'test-model');
+    assert.match(body.messages?.[0]?.content ?? '', /graph\.catalog/, 'the prompt tells the model to use the catalog');
     assert.match(body.messages?.[1]?.content ?? '', /在输出前加一个增益/);
+    assert.match(body.messages?.[1]?.content ?? '', /"catalog":\[\{"id":"anae\.gain"/, 'the SDK catalog is sent to the model');
     assert.equal(JSON.stringify(result.value).includes('secret-key'), false, 'the API key must not appear in the result');
   } finally {
     server.server.close();

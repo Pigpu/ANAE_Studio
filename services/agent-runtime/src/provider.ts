@@ -3,16 +3,33 @@ import type { AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import { parseProposal } from "../../../packages/agent-tools/src/index.ts";
 
 /**
- * Text provider adapter. Configuration comes from backend environment
- * variables; the API key is only ever sent in the request header and never
- * appears in errors, logs or the task record.
+ * Text provider adapter. The backend sends the API key in the request header
+ * and keeps it out of errors, logs and task records.
  */
+
+/** One module the model may reference, with the exact ports and ranges the SDK reports. */
+export interface ModuleCatalogEntry {
+  readonly id: string;
+  readonly version: string;
+  readonly inputs: readonly { readonly id: string; readonly kind: string }[];
+  readonly outputs: readonly { readonly id: string; readonly kind: string }[];
+  readonly parameters: readonly {
+    readonly id: string;
+    readonly minimum: number;
+    readonly maximum: number;
+    readonly default: number;
+    readonly unit: string;
+  }[];
+}
 
 export interface GraphSummary {
   readonly graphId: string;
   readonly revision: number;
   readonly nodeCount: number;
+  /** Modules already used by the graph. Kept for existing clients. */
   readonly modules: readonly string[];
+  /** Modules the model may add, queried from the public SDK before the request. */
+  readonly catalog?: readonly ModuleCatalogEntry[];
   readonly output: { readonly nodeId: string; readonly portId: string } | null;
 }
 
@@ -49,7 +66,18 @@ export const agentSystemPrompt = [
   "- {\"tool\":\"add-node\",\"nodeId\":\"...\",\"moduleId\":\"...\",\"moduleVersion\":\"...\",\"parameters\":{\"...\":number}}",
   "- {\"tool\":\"connect\",\"connectionId\":\"...\",\"from\":{\"nodeId\":\"...\",\"portId\":\"...\"},\"to\":{\"nodeId\":\"...\",\"portId\":\"...\"}}",
   "- {\"tool\":\"set-output\",\"output\":{\"nodeId\":\"...\",\"portId\":\"...\"}}",
-  "Use only modules from the supplied graph summary. Never invent tools.",
+  "Use only modules listed under graph.catalog, with the exact id and version given there.",
+  "Every add-node MUST include moduleId and moduleVersion copied from graph.catalog. Never omit moduleVersion.",
+  "Every connect MUST include connectionId, from and to. Every set-output MUST include output.",
+  "For add-node, every parameter must be declared by that module and stay within its minimum and maximum.",
+  "Connect only ports that the catalog lists for the two nodes (outputs for from, inputs for to).",
+  "For a follow-up edit, keep the existing graph and change only what the instruction asks. Keep locked nodes and their parameters untouched.",
+  "Example follow-up edit: {\"tools\":[{\"tool\":\"add-node\",\"nodeId\":\"space-reverb\",\"moduleId\":\"anae.reverb\",\"moduleVersion\":\"0.1.0\",\"parameters\":{\"wet\":0.25,\"tailSeconds\":0.8}},{\"tool\":\"connect\",\"connectionId\":\"amp-reverb\",\"from\":{\"nodeId\":\"gain-lower\",\"portId\":\"audioOut\"},\"to\":{\"nodeId\":\"space-reverb\",\"portId\":\"audioIn\"}},{\"tool\":\"set-output\",\"output\":{\"nodeId\":\"space-reverb\",\"portId\":\"audioOut\"}}]}",
+  "graph.output is the current output endpoint, or null when the graph is empty. It is not a node: never use it as a nodeId.",
+  "When graph.nodeCount is 0, build the requested sound from source modules in graph.catalog: add the source, add effects, connect them in order, then set-output to the final audioOut.",
+  "Every audio input you connect must receive exactly one audio output from another node. Do not add an effect that has no source feeding it.",
+  "Prefer the smallest graph that produces the requested sound. If the request cannot be expressed with these tools and modules, return an empty tools array.",
+  "Never invent tools or fields.",
 ].join("\n");
 
 function failure(code: "INTERNAL" | "INVALID_SCHEMA" | "UNSUPPORTED_CAPABILITY" | "CANCELLED", message: string): Result<never> {
@@ -92,6 +120,64 @@ export interface OpenAiCompatibleOptions {
   readonly apiKey: string;
   readonly timeoutMs: number;
   readonly fetchImpl?: typeof fetch;
+  readonly qwenOmniText?: boolean;
+}
+
+export const qwenOmniTextRequest = {
+  modalities: ["text"], reasoning_effort: "none", stream: true, stream_options: { include_usage: true },
+};
+
+export async function readQwenOmniText(response: Response): Promise<{ content: string; model: string | undefined }> {
+  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+    throw new Error("Expected a Qwen text stream.");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let content = "";
+  let model: string | undefined;
+  let bytes = 0;
+  let finished = false;
+
+  function readLine(line: string): boolean {
+    if (!line.startsWith("data:")) return false;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") return true;
+    const chunk = JSON.parse(data) as {
+      error?: unknown; model?: string;
+      choices?: { delta?: { content?: string }; finish_reason?: string }[];
+    };
+    if (chunk.error) throw new Error("Qwen reported a stream error.");
+    if (typeof chunk.model === "string") model = chunk.model;
+    const choice = chunk.choices?.[0];
+    if (typeof choice?.delta?.content === "string") content += choice.delta.content;
+    if (choice?.finish_reason) finished = choice.finish_reason === "stop";
+    return false;
+  }
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        readLine(pending + decoder.decode());
+        break;
+      }
+      bytes += value.byteLength;
+      if (bytes > 256 * 1024) throw new Error("Qwen text stream exceeds the response limit.");
+      const lines = (pending + decoder.decode(value, { stream: true })).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (readLine(line)) {
+          if (!finished) throw new Error("Qwen text stream did not finish successfully.");
+          return { content, model };
+        }
+      }
+    }
+    if (!finished) throw new Error("Qwen text stream did not finish successfully.");
+    return { content, model };
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 function contentOf(body: unknown): string | undefined {
@@ -122,10 +208,12 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       try {
         response = await fetchImpl(endpoint, {
           method: "POST",
+          ...(options.qwenOmniText ? { redirect: "error" as const } : {}),
           headers: { "content-type": "application/json", authorization: `Bearer ${options.apiKey}` },
           body: JSON.stringify({
             model: options.model,
             temperature: 0,
+            ...(options.qwenOmniText ? qwenOmniTextRequest : {}),
             messages: [
               { role: "system", content: agentSystemPrompt },
               { role: "user", content: JSON.stringify({ instruction: input.instruction, graph: input.graph }) },
@@ -139,18 +227,29 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
         return failure("INTERNAL", `Provider request failed: ${error instanceof Error ? error.name : "unknown error"}.`);
       }
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         if (response.status === 401 || response.status === 403) {
           return failure("INTERNAL", `provider authentication failed (${response.status}).`);
         }
         return failure("INTERNAL", `Provider responded with HTTP ${response.status}.`);
       }
-      let body: unknown;
+      let content: string | undefined;
+      let model = options.model;
       try {
-        body = await response.json();
+        if (options.qwenOmniText) {
+          const stream = await readQwenOmniText(response);
+          content = stream.content;
+          model = stream.model ?? model;
+        } else {
+          const body = await response.json() as { model?: unknown };
+          content = contentOf(body);
+          if (typeof body?.model === "string") model = body.model;
+        }
       } catch {
-        return failure("INVALID_SCHEMA", "Provider reply is not JSON.");
+        if (input.signal.aborted) return failure("CANCELLED", "The provider request was cancelled.");
+        if (timeout.aborted) return failure("INTERNAL", `timeout: provider did not answer within ${options.timeoutMs} ms.`);
+        return failure("INVALID_SCHEMA", options.qwenOmniText ? "Provider text stream is invalid." : "Provider reply is not JSON.");
       }
-      const content = contentOf(body);
       if (content === undefined) return failure("INVALID_SCHEMA", "Provider reply has no assistant content.");
       let parsed: unknown;
       try {
@@ -160,9 +259,6 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       }
       const proposal = parseProposal(parsed);
       if (!proposal.ok) return proposal;
-      const model = typeof (body as { model?: unknown }).model === "string"
-        ? (body as { model: string }).model
-        : options.model;
       return {
         ok: true,
         value: { tools: proposal.value.tools, model, latencyMs: Date.now() - started, rawText: content },

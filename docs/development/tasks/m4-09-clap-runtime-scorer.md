@@ -1,4 +1,4 @@
-# M5-01 · CLAP 接入实际音频
+# M4-09 · CLAP 接入实际音频
 
 - **负责人** A。
 - **前置** [M4-08](m4-08-agent-prototype-acceptance.md)、[M1-02](m1-02-clap-baseline.md)。

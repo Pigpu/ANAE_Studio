@@ -65,6 +65,14 @@ flowchart LR
 
 ## Runtime 替换与事件可视化
 
+Agent 的长期任务编排、框架依赖和复评条件见 [ADR 0006 提案](adr/0006-agent-task-orchestration.md)。
+
+### 多模态声音设计
+
+Agent SDK 提交文本和带角色的媒体引用。后端在任务上下文中验证资源、授权和所选 Provider 的输入能力。视觉和参考音频分析产出声源、接触材质和空间传播的设计依据。编排器将计划转成受限 SDK 工具建议，Studio 在基线工程副本中试听与渲染。用户确认后才写入正式工程。图片或视频的分析结果随任务与候选流转。确认用于播放的参考音频由编辑器按工程素材保存。 [Agent Specification](contracts/agent-specification.md) · [Agent SDK Specification](contracts/agent-sdk-specification.md)
+
+多条件变体可共享声源、时间轴和锁定声层，每个候选将变化限定到相关材质或空间处理链。先用已经注册的 DSP 交付可编辑图。可复用子图和外部 Runtime 按各自的格式及能力验收。空间建议标为视觉推断，DSP 指标以实际音频为依据。
+
 现有公共契约中的 `Runtime` 是设计工作台的组装接口，提供 `AudioEngine`、`AgentRuntime` 和按游标读取的 `ExecutionEventSource`。未来 ANAE Runtime 是声音程序执行系统，两者的接口在评审时分别命名。Studio 可在应用入口注入 Mock 或真实实现，并以同一方式读图、改图、订阅事件。Mock 从明确标记的示例重放，真实任务只发布实际执行事件。
 
 每条任务流统一分配递增序号。Studio 用 `graph.committed` 更新已提交的图，工具事件、渲染进度和决策摘要驱动相应视图。屏幕边缘光环依据任务生命周期变化，自动建点、连线和参数动画依据已提交补丁展示。模型内部思维链不属于协议。遇到重复或缺失序号时，客户端按契约去重、重放或重新读取工程。[契约与替换规则](contracts/README.md)

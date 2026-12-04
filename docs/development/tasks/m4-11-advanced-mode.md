@@ -1,7 +1,7 @@
-# M5-03 · Advanced 模式与候选对照
+# M4-11 · Advanced 模式与候选对照
 
 - **负责人** A。
-- **前置** [M5-02](m5-02-bounded-optimizer.md)、[M4-03](m4-03-draft-and-commit.md)。
+- **前置** [M4-10](m4-10-bounded-optimizer.md)、[M4-03](m4-03-draft-and-commit.md)。
 - **状态** 已规划。
 
 ## 执行交接

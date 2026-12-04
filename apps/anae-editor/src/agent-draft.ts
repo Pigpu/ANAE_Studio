@@ -2,6 +2,7 @@ import type {
   Connection, Endpoint, GraphOperation, Id, NodeDefinition, NodeInstance, Result, SoundGraph, Version,
 } from "../../../packages/contracts/src/index.ts";
 import { createAnaeCore } from "../../../packages/anae-core/src/index.ts";
+import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
 import { parseProposal, parseToolCalls, type AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 
@@ -240,15 +241,24 @@ export async function buildDraft(
   }
 
   if (operations.length === 0) return failure("INVALID_GRAPH", "草稿没有任何修改。");
-  // Reuse Core on a copy so the draft is validated by the same command path as
-  // a normal edit, while the source engine stays untouched.
+  // Build the draft on a copy, then write through the public SDK engine entry
+  // (`createPreviewEngine.apply`) instead of calling Core directly. The copy
+  // never touches the editor's engine, so the formal graph stays read-only.
   const draftCore = createAnaeCore(
     JSON.parse(JSON.stringify(source.value)) as SoundGraph,
     modules.value,
     { allowNodeLock: true, allowLayerLock: true },
   );
   if (!draftCore.ok) return draftCore;
-  const applied = draftCore.value.apply({
+  const draftEngine = createPreviewEngine(draftCore.value, {
+    async startPreview() {
+      return {
+        ok: true,
+        value: { stop() { /* drafts are not previewed through this engine */ }, finished: Promise.resolve({ ok: true, value: undefined }) },
+      };
+    },
+  });
+  const applied = await draftEngine.apply({
     schemaVersion: "0.2.0",
     type: "graph.apply",
     commandId: "agent-draft",
