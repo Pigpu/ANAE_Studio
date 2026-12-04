@@ -12,6 +12,8 @@ ANAE starts with game sound effects and procedural game audio. The engine is des
 
 The architecture follows a programming model. Basic DSP is the instruction set, SoundGraph is the programming language, ANAE Core is the execution environment, ANAE Studio is the IDE, ANAE Agent is the programmer, and the community sound library is the standard library.
 
+ANAE Literature Review and Technical Report：https://persona.yuris.top/entry/3062fa86-5765-4cf5-a12f-4fe5c5613219
+
 ## Repository status
 
 The browser editor is the current ANAE Studio prototype and the default application. It edits SoundGraph projects, previews the actual stereo output with peak, waveform and spectrum monitoring, and exports WAV or MP3. Projects can carry their WAV and MP3 assets. The [SoundGraph upgrade proposal](docs/development/soundgraph-upgrade.md) is under review. The [status page](docs/STATUS.md) records verification and open issues.
