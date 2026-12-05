@@ -15,7 +15,7 @@
 
 ## 编号任务
 
-开发按 [编号任务表](development/tasks/README.md) 领任务。每个里程碑都有独立阶段页，写明交付、开工条件和验收。当前只领 [M3-04 · 五秒洗衣机声](development/tasks/plan/m3-text-agent.md#m3-04--持续五秒的滚筒洗衣机声)。M5 的页面和 Mock 可以并行准备。
+[开发任务总表](development/tasks/README.md) 逐行列出 M1 至 M6 的编号、负责人、前置、交付和验收。每项原任务的证据可以从同一行打开。当前只领 [M3-04 · 五秒洗衣机声](development/tasks/plan/m3-text-agent.md#m3-04--持续五秒的滚筒洗衣机声)。M5 的页面和 Mock 可以并行准备。
 
 <a id="m6--开源发布"></a>
 
