@@ -1,0 +1,54 @@
+{
+  "audioCases": 8,
+  "allAudioCasesPassed": true,
+  "wavBytesMatchBaseline": true,
+  "wavMatches": [
+    {
+      "id": "white-continuous-3s",
+      "exact": true
+    },
+    {
+      "id": "white-continuous-3s-seed2",
+      "exact": true
+    },
+    {
+      "id": "white-continuous-3s-repeat",
+      "exact": true
+    },
+    {
+      "id": "white-gain-0.2-1s",
+      "exact": true
+    },
+    {
+      "id": "burst-60ms",
+      "exact": true
+    },
+    {
+      "id": "burst-default",
+      "exact": true
+    },
+    {
+      "id": "burst-80ms",
+      "exact": true
+    },
+    {
+      "id": "burst-60ms-repeat",
+      "exact": true
+    }
+  ],
+  "submittedMetricsMatch": true,
+  "failureDiagnosticsMatch": true,
+  "unmeasuredBackendReportedStatus": "verified",
+  "recordSeedInputs": [
+    [
+      "graph.seed",
+      "node.id",
+      "module.id"
+    ],
+    [
+      "graph.seed",
+      "node.id",
+      "module.id"
+    ]
+  ]
+}

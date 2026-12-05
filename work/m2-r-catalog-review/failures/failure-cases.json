@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-12-05T10:35:45.258Z",
+  "browser": "Chrome/158.0.8127.108",
+  "cases": {
+    "burst-missing-duration": {
+      "engineOpened": true,
+      "openError": null,
+      "render": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      }
+    },
+    "unknown-module": {
+      "engineOpened": false,
+      "openError": {
+        "code": "UNKNOWN_MODULE",
+        "message": "Unknown module anae.nope@0.1.0."
+      },
+      "render": null
+    },
+    "unknown-version": {
+      "engineOpened": false,
+      "openError": {
+        "code": "UNKNOWN_MODULE",
+        "message": "Unknown module anae.white-noise@0.2.0."
+      },
+      "render": null
+    }
+  }
+}
