@@ -2,7 +2,7 @@
 
 ## 2026-12-05 · 展开开发任务总表
 
-- 总表按 M1 到 M6 依次展开 35 项主任务与 163 项原有任务明细。每项都有交付与验收、负责人、前置或排期及状态。已有验收与原卡路径随对应明细保留。 表内使用普通编号和 Markdown 链接，避免阅读器显示 HTML 标记。 [开发任务总表](development/tasks/README.md)
+- 总表按 M1 到 M6 依次展开 35 项主任务与 163 项原有任务明细。每项都有交付与验收、负责人、前置或排期及状态。后续把 35 项主任务压成一张五列表，163 项原任务明细按主任务另列，可从每一行直接打开。 [开发任务总表](development/tasks/README.md)
 
 ## 2026-12-05 · 六阶段编号任务落地
 
@@ -225,7 +225,7 @@
 - M4-02 的本地草稿通过。独立 Chrome 生成草稿并从页面下载原图和草稿两个 48 kHz 双声道 WAV，均为 24,000 帧，峰值由 32768 降至 8192。原工程保持修订 0、一个节点、零连线、原输出。另发现当前试验构建器会把带 `output` 的未知工具误当成改输出，缺端点的连线会抛异常。接真实响应前在 M4-02 补工具白名单和运行时结构校验。 [浏览器状态](../work/tech-leader-m4-api-gate/m4-02/m4-02-result.json) · [WAV 对照](../work/tech-leader-m4-api-gate/wav-review.json) · [异常工具复现](../work/tech-leader-m4-api-gate/agent/tool-boundary.json)
 - M2-52 兼容复验通过。旧工程打开与 WAV 对照通过，v4 隔离页另存重开通过，正常画布仍明确拒绝 v4 并保留工程。正常画布接入仍待审。 [浏览器回归](../work/tech-leader-m4-api-gate/m2-52/m2-52-result.json)
 - 362 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和两套构建通过。音频验收为文件及峰值对照，主观听感待确认。
-- 下一轮先接真实文本 API，再验证真实建议转化为隔离草稿，最后验收用户确认应用及撤销。此路径使用现有图与 SDK，v4 格式审批独立推进。 [任务表](development/tasks/README.md#当前顺序)
+- 下一轮先接真实文本 API，再验证真实建议转化为隔离草稿，最后验收用户确认应用及撤销。此路径使用现有图与 SDK，v4 格式审批独立推进。 [任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · v4 接入复核、Agent 取消边界与本地草稿
 
@@ -240,7 +240,7 @@
 - M2-50c 通过。独立 Chrome 复跑不同输出的两份定义导入、四实例调参、拒绝坏定义、撤销和保存重开。两份定义 ID 不同，四类错误给出字段路径，重开保留定义、输出和调过的 316 Hz。旧四实例参考与三次重复导出逐字节一致。新混音保存前后有 10/48,000 个 16 位声道样本相差 1，同一修订连续导出也出现 6、8 个样本相差 1。该工程只在格式、帧数和工程语义相同的前提下接受这类差值，保留逐字节结果。其余可稳定复现的基线保留逐字节要求。浮点差异成因尚未独立定位。 [浏览器与 WAV](../work/tech-leader-m2-50c-52/m2-50c/m2-50c-result.json)
 - M2-52 在当前版本的独立浏览器回归通过：正常画布仍拒绝 v4，原项目保留；普通 v1 WAV 与参考一致，v2 编辑、素材、保存重开和导出一致，隔离页 v4 改参并重开 WAV 一致。正式画布的打开及另存依旧待 ADR 0005 评审。 [回归结果](../work/tech-leader-m2-50c-52/m2-52/m2-52-result.json)
 - M4-01 的七个离线测试和五条事件录制独立复跑通过。追加把提交暂停在写入前再触发取消或超时，随后放行：事件已经出现取消或失败，工程却从修订 0 变为 1，且无提交事件。缺节点字段的新增命令也通过初步校验。新用例转 M4-01b。 [事件记录](../work/tech-leader-m2-50c-52/agent/events.json) · [竞态复现](../work/tech-leader-m2-50c-52/agent-commit-race.json)
-- 346 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查及编辑器与 CLAP 构建通过。主观听感待项目负责人确认。下一轮按 M2-52、M4-01b、M4-02 推进，Agent 项限本地测试。 [任务表](development/tasks/README.md#当前顺序)
+- 346 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查及编辑器与 CLAP 构建通过。主观听感待项目负责人确认。下一轮按 M2-52、M4-01b、M4-02 推进，Agent 项限本地测试。 [任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-50c、M2-52、M4-01 本地自测
 
@@ -256,7 +256,7 @@
 - M2-50b 的原复现通过。220／330 Hz 两份定义使用不同 ID，同一试用画布可导入四实例、分别调参，重开 WAV 与保存前及参考文件逐字节相同。缺整项 `nodes` 的文件明确提示。另发现仅改变同一选区的输出，子图仍共用 ID；直出与经过增益的真实 WAV 峰值分别为 1.0 和 0.4。文件中 `nodes: [null]` 仍会抛出未处理异常。两项转 M2-50c。 [浏览器主流程](../work/tech-leader-m2-52-review/result.json) · [边界](../work/tech-leader-m2-52-edge/edge-result.json) · [WAV](../work/tech-leader-m2-52-review/wav-review.json)
 - M2-51b 技术复验通过。隔离源码副本未带历史 `work/`，从仓库夹具重跑 14 项定向测试、335 项全套、11 项契约、类型检查和构建。真正的 Chrome Web Audio 导出 v1 两层工程及 v4 试验工程，与仓库 WAV 逐字节相同。Developer B 审阅待完成。 [干净副本 WAV](../work/tech-leader-m2-52-review/clean-handoff.json)
 - M2-52 验收材料通过审阅。实际用默认画布打开 v4，提示「不支持的工程文件版本：4」，当前工程未切换。正常画布的 v4 打开和另存有待项目负责人确认格式及 Developer B 审阅。调整验收文档，让隔离验证指向仓库内的复跑指南。 [验收材料](development/v4-editor-acceptance.md)
-- 当前工作区的 335 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和两套构建均通过。音频结论基于实际 WAV，主观听感待人工确认。下一轮 M2-50c、M2-52、M4-01 本地验证。 [任务表](development/tasks/README.md#当前顺序)
+- 当前工作区的 335 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和两套构建均通过。音频结论基于实际 WAV，主观听感待人工确认。下一轮 M2-50c、M2-52、M4-01 本地验证。 [任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-50b、M2-51b、M2-52 统一自测
 
@@ -293,7 +293,7 @@
 - M2-49 隔离试运行通过。子图内采样的定向用例通过，坏绑定被拒且当前项目保留。Chrome 实测 v4 两个子图与顶层采样共存，只改 A 后右声道 24,000 个样本一致，新 Chrome 配置重开 WAV 逐字节一致。v1、v2、v3 与各自的旧 WAV 基线一致，正式生产构建未包含隔离页。 [浏览器](../work/tech-leader-m2-49-51/verified/pilot/pilot-result.json) · [新配置](../work/tech-leader-m2-49-51/verified/fresh/fresh-result.json) · [旧工程](../work/tech-leader-m2-49-51/legacy/legacy-result.json)
 - M2-50 单定义主流程通过。实际从画布封装，在第二工程放两份、连线、调其中一份并导出。另一声道 24,000 个样本一致，保存重开 WAV 逐字节相同。用两份不同源工程分别导出 220、330 Hz 的子图，却得到同一 ID 和版本，第二份导入被拒。文件导入缺字段的 JSON 会抛异常，页面没有新提示。两项由 M2-50b 返修。 [主流程](../work/tech-leader-m2-49-51/verified/author/result.json) · [边界复现](../work/tech-leader-m2-49-51/edge-retry/checks/author-boundaries.json) · [WAV 对照](../work/tech-leader-m2-49-51/wav-review.json)
 - M2-51 的 SDK 流程通过。测试替身与浏览器真实后端均复验模块发现、改参、提交事件、修订冲突和锁定拒绝，真实后端输出 48 kHz WAV。交接文档有 9 个本地 `work/` 路径未纳入 Git，当前只能在持有旧产物的工作区完整复跑，移植转 M2-51b。 [真实 SDK](../work/tech-leader-m2-49-51/sdk/real/sdk-real.json) · [交接样例核对](../work/tech-leader-m2-49-51/handoff-paths.json)
-- 333 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和编辑器／CLAP 构建通过。12 项本轮定向测试通过。WAV 已实测，主观听感待项目负责人确认。下一轮按 M2-50b、M2-51b、M2-52 推进。 [任务表](development/tasks/README.md#当前顺序)
+- 333 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查和编辑器／CLAP 构建通过。12 项本轮定向测试通过。WAV 已实测，主观听感待项目负责人确认。下一轮按 M2-50b、M2-51b、M2-52 推进。 [任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-49、M2-50、M2-51 统一自测
 
@@ -329,7 +329,7 @@
 - M2-48b 原故障通过复验。迁移的 6 项定向测试从仓库外运行通过；旧有损顶层采样、损坏字段和挂空绑定被拒绝。v3 和 v4 合法样例在 Chrome 渲染的 48 kHz 双声道 WAV 逐字节一致。另发现采样节点放在子图定义内部时仍会被放行，展开成两个没有绑定的采样节点。正式接入前由 M2-49 补齐。 [迁移复验](../work/tech-leader-m2-31/migration/result.json) · [子图内采样复现](../work/tech-leader-m2-31/migration/nested-sample-boundary.json)
 - M2-28b 独立复验通过。连续采纳只有一次提交，一次撤销恢复原 WAV；队列前的手工编辑保留，换同 ID、同修订工程后旧候选清空。变体另存重开 WAV 与保存前一致。 [浏览器结果](../work/tech-leader-m2-31/variant/result.json)
 - M2-31 技术复验通过。用独立 Chrome 从空画布制作两层、七节点工程，复验拖线、包络、锁定、独奏、复制、删除和撤销重做。用新的 Chrome 配置打开该次实际保存的工程，48 kHz 双声道、12,000 帧 WAV 逐字节相同。带素材 v2、试用变体和坏文件保护通过。FM 与模态共振 WAV 已复跑并测量；项目负责人听感待确认。 [画布操作](../work/tech-leader-m2-31/main/build-result.json) · [重开](../work/tech-leader-m2-31/fresh-verified/fresh-result.json) · [兼容](../work/tech-leader-m2-31/compat/compat-result.json) · [WAV 对照](../work/tech-leader-m2-31/wav-review.json)
-- 全套 326 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查、编辑器与 CLAP 构建通过。下一轮按 M2-49、M2-50、M2-51 推进；正式 v4 接入和 Agent 主开发各有评审关口。 [任务表](development/tasks/README.md#当前顺序)
+- 全套 326 项 TypeScript、11 项 Python 契约、11 项 CLAP、契约类型检查、编辑器与 CLAP 构建通过。下一轮按 M2-49、M2-50、M2-51 推进；正式 v4 接入和 Agent 主开发各有评审关口。 [任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-48b、M2-28b、M2-31 统一自测
 
@@ -366,7 +366,7 @@
 - M2-48 的合法迁移样例通过。v3 与 v4 只读样例各渲染 48 kHz 双声道 5,760 帧，WAV 逐字节相同。复验发现修复前已丢素材的 v3 仍可被迁移并标为成功，v4 读取器也接受类型错误的名称、绑定与素材条目。迁移定向测试从仓库外单独运行时，3 项因样例定位报 `ENOENT`。需完成 M2-48b 后再评审正式接入。 [合法迁移](../work/tech-leader-m2-28-48/m2-48/result.json) · [失败边界](../work/tech-leader-m2-28-48/migration-boundaries.json)
 - M2-28 主流程通过。同种子两次生成一致，试听和丢弃保持父图；单次采纳与撤销、保存重开均通过真实 WAV 对照。在同一浏览器回调内连续提交两个候选，修订从 7 跳到 9，一次撤销只回到第一个候选。整项等待 M2-28b。 [浏览器结果](../work/tech-leader-m2-28-48/m2-28/result.json) · [重复采纳](../work/tech-leader-m2-28-48/edges/duplicate-adoption.json) · [WAV 对照](../work/tech-leader-m2-28-48/wav-review.json)
 - 324 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查、编辑器与 CLAP 构建均通过。独立复验覆盖播放控制及实际文件内容；主观听感留给项目负责人。
-- 下一轮依次修复迁移边界、保护变体采纳，然后用现有入口准备多层音效的手动整体验收。 [当前顺序](development/tasks/README.md#当前顺序)
+- 下一轮依次修复迁移边界、保护变体采纳，然后用现有入口准备多层音效的手动整体验收。 [当前顺序](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-47b、M2-48、M2-28 统一自测
 
@@ -403,7 +403,7 @@
 - M2-47 无素材主流程及 M2-27 试用交付复验通过。Chrome 从磁盘打开两个子图实例，实测开始／停止、单项改参、锁定、撤销和重做。48 kHz 双声道 WAV 共 5,760 帧。只改 A 音高时，其左声道约 659.9 → 550.0 Hz，B 右声道 5,760 个样本完全相同。新 Chrome 配置重开后，WAV 与保存前逐字节相同。默认入口提示使用试用入口，普通和带素材旧工程的导出均与各自基线逐字节相同。播放操作及文件内容已复验，主观听感未评估。 [浏览器结果](../work/tech-leader-m2-47-160745/result.json) · [新配置重开](../work/tech-leader-m2-47-160745/fresh-profile.json) · [WAV 测量](../work/tech-leader-m2-47-160745/wav-review.json)
 - M2-47 整体待返修。试用项目导入 WAV 后，采样卡片显示文件名，导出提示成功。重开后同一节点显示「未绑定」。候选文件没有素材字节和绑定，素材必须重新绑定。普通 v2 带素材工程的既有样例复验通过。 [浏览器复现](../work/tech-leader-m2-47-asset/asset-loss.json) · [M2-47b](development/tasks/m2-47b-trial-save-guard.md)
 - 独立运行 TypeScript 315 项、Python 契约 11 项、CLAP 11 项、契约 TypeScript 类型检查、编辑器与 CLAP 构建，全部通过。
-- 下一轮按 M2-47b → M2-48 → M2-28 自测交付。正式工程格式需评审，声音变体先在试用入口交付。 [当前顺序](development/tasks/README.md#当前顺序)
+- 下一轮按 M2-47b → M2-48 → M2-28 自测交付。正式工程格式需评审，声音变体先在试用入口交付。 [当前顺序](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-46b、M2-47、M2-27 试用交付统一自测
 
@@ -438,7 +438,7 @@
 
 - 独立复跑 311 项 TypeScript、11 项 Python 契约、11 项 CLAP 测试、契约类型检查和两套构建，全部通过。实际操作默认编辑器断开输出、改参和重接导出，WAV 与旧基线逐字节一致。
 - M2-45b 的单实例直连及双实例经 Mixer 均通过 0.2.0 Schema，Chrome 实际 WAV 与手动图一致。M2-27b 的 A 左声道约 440→660 Hz，峰值保持约 0.186，B 右声道 24,000 个采样与独立渲染一致。两项技术复验通过。 [本机 WAV 测量](../work/tech-leader-m2-46/wav-review.json)
-- 有效候选保存至磁盘后，在新的 Chrome 会话重新读取、构建执行计划并渲染，WAV 逐字节一致。另复现候选图缺必需字段和显式 `null` 参数被读取器误收。候选单测有两项读取未纳入 Git 的临时文件，模拟缺少 `work/` 目录时失败。下一批先修 M2-46b，再接入试用编辑器。 [复现结果](../work/tech-leader-m2-46/candidate-boundaries.json) · [三项任务](development/tasks/README.md#当前顺序)
+- 有效候选保存至磁盘后，在新的 Chrome 会话重新读取、构建执行计划并渲染，WAV 逐字节一致。另复现候选图缺必需字段和显式 `null` 参数被读取器误收。候选单测有两项读取未纳入 Git 的临时文件，模拟缺少 `work/` 目录时失败。下一批先修 M2-46b，再接入试用编辑器。 [复现结果](../work/tech-leader-m2-46/candidate-boundaries.json) · [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-45b、M2-27b、M2-46 统一自测复跑
 
@@ -475,7 +475,7 @@
 
 - 303 项 TypeScript、10 项 Python 契约、11 项 CLAP 测试、契约类型检查和两套构建通过。独立操作默认编辑器断开输出、编辑参数、重接、试听和导出。新旧路径缺输出时的直接调用诊断一致，重接后的 WAV 与旧基线逐字节一致。M2-44b 通过，执行计划接入完成技术验收。
 - Chrome 独立渲染，两份能量脉冲展开后与手动平面图的 WAV 逐字节一致。A 参数改动后频率约 440→660 Hz、峰值 0.743→0.372；B 的 24,000 个声道采样和单独渲染完全一致。 [本机 WAV 测量](../work/tech-leader-m2-45/wav-review.json)
-- 扩展复验中，0.2.0 Schema 拒绝展开结果中含冒号的标识；子图直连最终输出时，展开结果仍引用原调用节点。单独把音高改至 660 Hz 时，批量操作还会把强度从 0.2 改为默认 0.8。正式保存格式前先完成 M2-45b 和 M2-27b，再试做候选保存与重开。 [子图标识和输出](development/tasks/m2-45b-subgraph-ids-and-output.md) · [单参数更新](development/tasks/m2-27b-macro-partial-update.md) · [三项任务](development/tasks/README.md#当前顺序)
+- 扩展复验中，0.2.0 Schema 拒绝展开结果中含冒号的标识；子图直连最终输出时，展开结果仍引用原调用节点。单独把音高改至 660 Hz 时，批量操作还会把强度从 0.2 改为默认 0.8。正式保存格式前先完成 M2-45b 和 M2-27b，再试做候选保存与重开。 [子图标识和输出](development/tasks/m2-45b-subgraph-ids-and-output.md) · [单参数更新](development/tasks/m2-27b-macro-partial-update.md) · [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-44b、M2-45、M2-27 统一自测复跑
 
@@ -510,7 +510,7 @@
 
 - 独立复跑 293 项 TypeScript、10 项契约、11 项 CLAP 测试、契约类型检查和两套构建，全部通过。M2-30b 在构建版编辑器导出低电平同频输入，48／44.1 kHz 峰值分别为 0.399／0.382，零触顶。原两档短噪声、静默和零增益通过复验。
 - M2-43 六组旧／计划 WAV 逐字节一致。M2-44 默认编辑器实测普通试听、停止、独听、带素材工程重开和五类 WAV 导出，另复跑显式回退。一共 13 组文件对照一致。新计划路径双路播放时，停止 A 后 A 归零、B 保持信号，四路重叠离线渲染与独立基线一致。 [WAV 数据](../work/tech-leader-m2-44/wav-review.json) · [隔离数据](../work/tech-leader-m2-44/isolation-audio/result.json)
-- 无输出工程两路都能编辑，导出面板都禁用。直接调用试听或渲染时，旧与新路径的错误码和消息不同，M2-44 待 M2-44b。接下来验证能量脉冲的子图展开和工程宏参数映射原型。 [诊断复现](development/tasks/m2-44b-render-output-diagnostic.md) · [三项任务](development/tasks/README.md#当前顺序)
+- 无输出工程两路都能编辑，导出面板都禁用。直接调用试听或渲染时，旧与新路径的错误码和消息不同，M2-44 待 M2-44b。接下来验证能量脉冲的子图展开和工程宏参数映射原型。 [诊断复现](development/tasks/m2-44b-render-output-diagnostic.md) · [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-30b、M2-43、M2-44 统一复跑
 
@@ -547,7 +547,7 @@
 - 独立复跑 287 项 TypeScript、10 项契约、11 项 CLAP 测试、契约类型检查和两套构建，全部通过。
 - FM 在构建版编辑器中通过放置、接线、试听、停止、改参和保存重开。深度 0 与同频正弦逐字节一致，非零深度在 44.1／48 kHz 测得约定边带。旧快照赋值用例现报三个只读错误；重渲染的固定种子 WAV 与旧基线一致。
 - 模态共振原两档的主峰约 440／660 Hz，保存重开 WAV 一致。另用峰值 0.01 的同频输入测试，40,800 个湿声样本中有 10,806 个达到满幅。M2-30 待增益返修。 [本机 WAV 数据](../work/tech-leader-m2-29-30/wav-review.json) · [M2-30b](development/tasks/m2-30b-modal-resonator-headroom.md)
-- 下一批先返修共振增益，再把执行计划接到 Web Audio 及编辑器正常入口。 [三项任务](development/tasks/README.md#当前顺序)
+- 下一批先返修共振增益，再把执行计划接到 Web Audio 及编辑器正常入口。 [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-29、M2-30、M2-40b 统一自测复跑
 
@@ -578,7 +578,7 @@
 
 - 独立复跑 268 项 TypeScript、10 项契约、11 项 CLAP 测试、契约类型检查和两套构建，全部通过。
 - 在 Chrome 实测三份原图与计划快照的 WAV 对照，缺素材诊断一致。测量两个预览输出，停止 A 后 A 峰值归零，B 仍有信号。额外记录四路离线渲染确实重叠，四份 WAV 与单独基线一致。重新操作构建版编辑器，四份旧工程导出与相应基线一致。触发样例的两路均达到满幅，字节完全相同。 [本机 WAV 测量](../work/tech-leader-m2-42/wav-checks.json) · [本机隔离记录](../work/tech-leader-m2-42/isolation/result.json)
-- M2-41、M2-42 的专项通过。M2-40 的运行时冻结有效，但严格 TypeScript 检查允许给快照里的端口、参数和时间线字段赋值，仍需通过 M2-40b。下一轮按约先交付 M2-29、M2-30，再修快照类型。 [返修卡](development/tasks/m2-40b-snapshot-deep-readonly-types.md) · [三项任务](development/tasks/README.md#当前顺序)
+- M2-41、M2-42 的专项通过。M2-40 的运行时冻结有效，但严格 TypeScript 检查允许给快照里的端口、参数和时间线字段赋值，仍需通过 M2-40b。下一轮按约先交付 M2-29、M2-30，再修快照类型。 [返修卡](development/tasks/m2-40b-snapshot-deep-readonly-types.md) · [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-41 实测原图与计划快照的 Web Audio 输出
 
@@ -602,7 +602,7 @@
 
 - Tech Leader 复验通过 M2-36b、M2-38 和 M2-39。旧空字符碰撞样例恢复正确接线和时长分析，含点号的不同目标均能连接，同一输入的真正重复连线仍被拒绝。独立核对计划顺序、缺输出草稿和快照隔离。 [本机复验](../work/tech-leader-m2-39/endpoint-and-plan.json)
 - 261 项 TypeScript、10 项 Python 契约、11 项 CLAP 测试、契约类型检查和两套构建通过。在构建版 Chrome 分别试听、停止并导出单声道、无素材立体声、带素材立体声和共享声源，与各自基线逐字节一致。 [本机 WAV 测量](../work/tech-leader-m2-39/wav-checks.json)
-- 下一轮补计划的渲染数据、做真实 Web Audio 对照、验证同一计划的两次运行互相隔离。 [三项任务](development/tasks/README.md#当前顺序)
+- 下一轮补计划的渲染数据、做真实 Web Audio 对照、验证同一计划的两次运行互相隔离。 [三项任务](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · M2-36b、M2-38 与 M2-39 合并复测
 
@@ -635,7 +635,7 @@
 
 ## 2026-12-03 · 两处端点问题的返修交接
 
-- 图校验复现了另一处端点误判。两个含点号的合法目标通过 0.2.0 JSON Schema，内部校验把它们误当成同一个输入。下一轮修接线表和图校验，再生成声音图的内部执行顺序。三项完成后复跑真实 WAV。 [M2-38 复现](development/tasks/m2-38-graph-input-endpoint-validation.md) · [三项任务交接](development/tasks/README.md#当前顺序)
+- 图校验复现了另一处端点误判。两个含点号的合法目标通过 0.2.0 JSON Schema，内部校验把它们误当成同一个输入。下一轮修接线表和图校验，再生成声音图的内部执行顺序。三项完成后复跑真实 WAV。 [M2-38 复现](development/tasks/m2-38-graph-input-endpoint-validation.md) · [三项任务交接](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · 旧工程与接线表独立复验
 
@@ -672,11 +672,11 @@
 - 用构建版 Chrome 编辑器重新操作并导出。声层锁能保存重开，独立解锁和撤销可用。默认 SDK 的直接编辑、解锁和同批绕过均被拒绝。四次独奏、手动停止和快速重播只使用一个音频上下文，换工程后旧上下文关闭；监测故障后恢复。
 - 旧 Mixer 以两路打开，增至三路后可撤销和重做，锁定第三路的来源时拒绝缩路，解锁后缩路并可保存重开。最初样例的基准 WAV 达到满幅，追加低电平样例复验。低电平样例的初始、缩路后及重开 WAV 为 48 kHz、双声道、24,000 帧，逐字节一致。
 - 独奏前后的整体 WAV 逐字节一致。带素材旧工程的立体声 WAV（48 kHz、19,200 帧）与存档一致，单声道导出为同采样率和帧数且实测有信号。 [本机 WAV 测量](../work/tech-leader-stability/wav-checks.json)
-- 下一轮按顺序固定旧工程的读写和 WAV 行为、生成渲染用的接线表、接入试听和导出。三项完成后统一复验。 [本轮任务表](development/tasks/README.md#当前顺序)
+- 下一轮按顺序固定旧工程的读写和 WAV 行为、生成渲染用的接线表、接入试听和导出。三项完成后统一复验。 [本轮任务表](development/tasks/README.md#当前验收组)
 
 ## 2026-12-03 · SoundGraph 升级前的稳定性批次
 
-- 项目负责人同意开始下一阶段。任务索引将声层锁、独奏资源释放和 Mixer 端口校验排在本轮。每项自测后继续，三项完成后统一复验旧工程和 WAV。[本轮任务表](development/tasks/README.md#当前顺序)
+- 项目负责人同意开始下一阶段。任务索引将声层锁、独奏资源释放和 Mixer 端口校验排在本轮。每项自测后继续，三项完成后统一复验旧工程和 WAV。[本轮任务表](development/tasks/README.md#当前验收组)
 - 后续表列出兼容读取、执行计划、子图与公开参数，以及 SDK 与手动编辑验收。正式 Studio 的接入与可提前开展的 Mock 原型已区分。FL Studio 分轨验证有自己的验收。
 - 两处工作区的开发规则和个人沟通规范已拆开。规范使用本地 `Personal_AGENTS.md`。本轮核对了任务表列数、链接和本地规则配置，并复跑 235 项 TypeScript、10 项公共契约、11 项 CLAP 测试和契约类型检查，均通过。三项修复待实现和独立复验。
 
@@ -1062,7 +1062,7 @@
 
 ## 2026-11-30 · 下一批三轮执行交接
 
-- 依次规划 M2-32b 自动时长返修、M2-11 白噪声与粉红噪声、M2-12 四种基础滤波。噪声和滤波沿用内建节点注册、SDK 发现和同一套试听与导出路径。各卡补了分轮验收、种子与分路回归、滤波参数和时长行为。[任务索引](development/tasks/README.md#当前顺序)
+- 依次规划 M2-32b 自动时长返修、M2-11 白噪声与粉红噪声、M2-12 四种基础滤波。噪声和滤波沿用内建节点注册、SDK 发现和同一套试听与导出路径。各卡补了分轮验收、种子与分路回归、滤波参数和时长行为。[任务索引](development/tasks/README.md#当前验收组)
 
 ## 2026-11-30 · 三项集中验收
 
@@ -1088,7 +1088,7 @@
 ## 2026-11-30 · 导出时长方案确认
 
 - M2-32 按 GameSynth 的规则交付。有限工程自动按结束时间导出，持续工程填写时长。现有增益包络可用于复验自动导出。画布编辑包络、延迟和混响的尾音在对应节点任务验收。[M2-32 执行交接](development/tasks/m2-32-audio-export-duration.md#执行交接)
-- 本批建议依次完成 M2-08b、M2-09b 和 M2-32，每轮提交技术验证记录供集中验收。[任务索引](development/tasks/README.md#当前顺序)
+- 本批建议依次完成 M2-08b、M2-09b 和 M2-32，每轮提交技术验证记录供集中验收。[任务索引](development/tasks/README.md#当前验收组)
 
 ## 2026-11-30 · M2-08 至 M2-10 集中验收
 
@@ -1115,7 +1115,7 @@
 ## 2026-11-30 · M2-07 技术复验与三轮交接
 
 - 独立复跑 90 项测试、契约类型检查及两套构建。浏览器复验锁定、拒绝删除和解锁，修订 0→1→2，拒绝期间保持 1。用户最终体验结果待记录。[M2-07 技术复验](development/tasks/m2-07-node-locking.md#2026-11-30--tech-leader-技术复验)
-- 补充 M2-08 历史与锁定边界、M2-09 工程封装、M2-10 本地音频编码方案。三轮可在用户授权后连续执行。每轮验证并回填任务卡，三轮完成后集中验收。[任务顺序](development/tasks/README.md#当前顺序)
+- 补充 M2-08 历史与锁定边界、M2-09 工程封装、M2-10 本地音频编码方案。三轮可在用户授权后连续执行。每轮验证并回填任务卡，三轮完成后集中验收。[任务顺序](development/tasks/README.md#当前验收组)
 
 ## 2026-11-30 · 完整开发任务规划
 
