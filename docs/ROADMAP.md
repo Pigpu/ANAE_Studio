@@ -1,30 +1,28 @@
 # ANAE 开发路线
 
-2026-12-05 整理。**目前在 M04，唯一在做的产品目标是从一句话生成一份能辨认的五秒洗衣机声。** 浏览器里的手动编辑和 Agent 草稿流程已经跑通。正式 Studio 可以并行准备，正式接入等原型交接。 [当前状态](STATUS.md) · [执行顺序](development/tasks/README.md)
+**当前主线是 M3 Text Agent。** 浏览器已经能把文字指令变成可编辑的草稿。当前验收目标是一份能听出持续翻滚的五秒洗衣机声。 [当前状态](STATUS.md) · [当前任务](development/tasks/README.md#当前验收组)
 
-## M01 到 M06
+## M1 到 M6
 
-日期取自 Git 和验收记录。预计工期是前置条件满足后所需的工作日，用来排顺序，开工时再确认。M03 的准备可以与 M04 并行。历史任务卡继续用原编号，避免旧链接和提交失去对应。
-
-| 阶段 | 做什么 | 时间与状态 | 怎样算过 |
+| 里程碑 | 制作内容 | 时间与状态 | 验收 |
 | --- | --- | --- | --- |
-| **M01 声音原型** | 浏览器播放、停播和导出 WAV。用激光短声验证参数、文字与声音评分，以及有限次数的搜索。原 M0 作为本阶段前置。 | 2026-11-29 至 11-30，技术验证完成，留有一组人工盲听。 | 同一工程能复跑试听和 WAV，短音评分及搜索有可复查的结果。 [播放](development/tasks/m0-01-preview.md) · [试听对照](development/tasks/m1-05-initialization-comparison.md) |
-| **M02 核心与手动编辑器** | 建立 SoundGraph、引擎和共用 SDK。支持手动接线、调参、锁定、撤销、试听、保存和导出。验证旧工程、素材及子图。 | 2026-11-30 至 12-04，手动编辑原型技术通过。正式 v4 工程接线待审批，按独立任务推进。 | 从空画布做一个两层声音，保存后用新的浏览器配置重开，核对图、素材和 WAV。 [手动验收](development/tasks/m2-31-manual-prototype-acceptance.md) · [v4 接入](development/tasks/m2-52-formal-project-editor-entry.md) |
-| **M03 正式 Studio** | Developer B 负责正式画布、工程面板和任务反馈。先做能独立运行的模拟工作台，再接真实 SDK 和渲染。 | 本分支只有 Studio 协作说明。B 可并行试用现有编辑器和准备 Mock。估计准备 2–4 个工作日，交接后最小真实接入 5–10 个工作日。 | Mock 能脱离密钥运行并重放事件。真实 Studio 能打开授权示例，手动改图、试听和导出，并显示真实 Agent 草稿。Advanced 的正式验收依赖 M05。 [Studio Mock](development/tasks/sk-020-studio-mock.md) · [正式验收](development/tasks/m3-07-studio-acceptance.md) |
-| **M04 文本 Agent** | 在现有编辑器里完成文字规划、受限建图、草稿渲染、局部编辑、应用和撤销。 | 2026-12-04 起已打通真实文本流程，正在解决生成音质。下一张工作单估计 1–3 个工作日，另等人工试听。 | 第一关是关闭专用配方后生成五秒洗衣机，盲听能认出持续翻滚，工程能重开。随后再验证陌生声音、必要的局部编辑和失败次数。 [普通入口](development/tasks/m4-08e-plan-driven-generation.md) · [阶段通过条件](development/tasks/m4-08-agent-prototype-acceptance.md) |
-| **M05 评价、优化与交接** | 在真实 WAV 上接入 CLAP 评分、受限参数搜索和候选对照。比较实际改善，整理可复用资产和正式 Studio 的交接基线。 | M01 已有相关研究，但本分支没有验收完整 Advanced 流程。等 M04 文本质量通过后排期。首批评价到交接粗估 5–10 个工作日，资产库单独评审。 | 在预留样例上对照原版与优化版，记录耗时、可听差异和锁定保护。A、B 用同一提交复跑，签认交接。 [Advanced](development/tasks/m4-11-advanced-mode.md) · [盲听](development/tasks/m4-12-benchmark-and-listening.md) · [交接](development/tasks/m4-13-prototype-handoff.md) |
-| **M06 发布与接入** | 完成最小安装包、授权示例、文档、持续集成和许可审查。官方插件与分轨作为现有发布准备项，外部宿主按独立任务验收。 | 已有契约 CI 和本地插件验证。首版未发布，根许可证待确认。候选范围确认且前置验收通过后粗估 5–10 个工作日。 | 新用户从干净环境安装并走通快速上手。维护者核对依赖和素材许可、示例、兼容说明与回归结果，项目负责人批准发布。 [发布验收](development/tasks/m6-08-release-review.md) |
-
-<a id="m6--开源发布"></a>
+| **M1 · ANAE Core** | 基础声音节点、模块注册、渲染、工程修改与公共 SDK。早期声音原型是验证这些能力的样例。 | 2026-11-29 起开发。现有浏览器引擎和 SDK 已支撑手动编辑与 Agent 草稿。 | 注册一个模块，通过 SDK 接线、改参、试听和导出 WAV。越界参数、非法连线和锁定范围按契约拒绝。 [第一条试听链路](development/tasks/m0-01-preview.md) · [模块发现](development/tasks/m2-01-module-discovery.md) · [公共契约](contracts/README.md) |
+| **M2 · SoundGraph IR** | 定义可保存和可执行的声音图，包括版本、节点、端口、时间线、调制和执行计划。验证子图、公开参数与旧工程兼容。 | 2026-11-30 至 12-04 已验证现有编辑与渲染路径，子图和兼容性有独立验证。正式 v4 工程接线待审批。 | 旧工程仍能重开并渲染；可复用子图在独立实例中正常执行。进入正式保存格式后，再验另存、重开与 WAV 对照。 [SoundGraph 规范](contracts/soundgraph.md) · [执行计划](development/tasks/m2-44-editor-compiled-render-entry.md) · [v4 接入](development/tasks/m2-52-formal-project-editor-entry.md) |
+| **M3 · Text Agent** | 文字转声音计划，生成受限建图操作，经 SDK 校验并渲染草稿。支持确认应用、局部修改和撤销。文本生成的音频检查、评价和有限次修正属于这一阶段。 | 2026-12-04 起已通过真实文本链路，正在验收生成音质。当前工作单估计 1–3 个工作日，人工试听另约。 | 关掉专用配方，一句话生成可重开的五秒洗衣机声。人工能听出中段和尾段的滚筒翻动，再验证陌生声音和局部编辑。 [工作单](development/tasks/m4-08e-plan-driven-generation.md#当前工作单) · [实际结构](development/agent-current-flow.md) |
+| **M4 · Multimodal Agent** | 接入图片、参考音频及组合输入，把媒体分析转成可编辑的声音方案。视频按实际模型能力另验。 | 评审前夹具和离线检查已有记录。真实多模态调用和正式接线待评审，首轮排期待定。 | 用授权图片和参考音频各完成一次真实生成或局部修改，交付可重开的工程和 WAV。文本入口继续通过回归。 [输入契约试验](development/tasks/m4-21-multimodal-provider-context.md) · [图片引导改图](development/tasks/m4-22-image-to-soundgraph.md) |
+| **M5 · ANAE Studio、前端页面** | 交付正式工作台和面向用户的页面。包括画布、工程管理、试听、导出、Agent 对话和运行反馈。 | Developer B 可并行试用现有浏览器编辑器、准备模拟工作台。正式接入等共同确认的交接基线。 | 从正式页面进入 Studio，完成新建、改图、试听、导出和重开，并能看到真实 Agent 的草稿与结果。 [B 交接](development/developer-b-handoff.md) · [正式 Studio 验收](development/tasks/m3-07-studio-acceptance.md) |
+| **M6 · 开放生态、ANAE Runtime for Godot/Unity/DAW** | 对外提供运行时、宿主适配、插件接口、示例和文档。游戏端验证 Godot、Unity，专业音频端验证 DAW 路线。 | 已有本地插件验证和契约 CI。外部宿主运行时及首版发布尚未验收，按宿主分开排期。 | 第三方能在干净环境加载授权声音资产、驱动公开参数并正常播放。各宿主独立验收。发布前核对代码及素材许可并由项目负责人批准。 [插件契约](contracts/plugin-sdk.md) · [发布与适配任务](development/tasks/history.md#开源发布与后续适配) |
 
 ## 开工顺序
 
-1. **把一个声音做好。** 参考已经能持续发声的手工图，由普通入口生成可编辑草稿。让翻滚在中段和尾段都能听见，并和水声、电机一起试听。回传一份生成版和一份手工参考的同响度 WAV，让 Developer B 先听后看来源。
-2. **再验证能否推广。** 第一份通过以后，再用陌生机械声和少量重复请求看方法能否复用，同时复验局部编辑。已有错误记录留在任务卡，按是否影响用户操作排优先级。
-3. **再接评价、正式工作台和发布。** M05 完成实际音频对照和交接，M03 接正式运行时。M06 按最终发布范围验收。B 的 Mock 和试用可以提前进行。
+1. **M3 先交一个声音。** 用已知的手工参考确定持续翻滚的声路，由普通入口生成可编辑草稿。交生成版和手工参考的同响度 WAV，先匿名试听，再决定是否扩到陌生机械声。
+2. **M4 先验媒体能力。** 沿用 M3 的建图和校验。媒体契约评审通过后，先实测图片和参考音频，再推进组合输入和视频。
+3. **M5 可并行准备。** Developer B 先试用现有编辑器和做界面准备。接入真实 Text Agent、Multimodal Agent 时各用经过验收的版本。M6 的运行时与开放发布按对应宿主和发布条件推进。
 
-旧索引将原 M5-01 至 M5-05 并入 M4-09 至 M4-13。上表用 M05 表示这条评价与交接路线，具体任务继续引用现有卡片。 [历史任务索引](development/tasks/history.md)
+以上 M1–M6 是产品里程碑。任务卡保留当时的编号，例如旧卡 `M4-08d`、`M4-08e` 现在归入 M3，旧卡 `M3-01` 至 `M3-07` 归入 M5。研究、评价与交接根据交付内容放入对应里程碑。 [历史任务索引](development/tasks/history.md)
+
+<a id="m6--开源发布"></a>
 
 ## 长期产品阶段
 
-图片、参考音频和材质变体沿媒体评审与文本质量通过条件推进。游戏 Runtime、Godot 和 Unity、VST3、FL Studio 项目适配各有独立可行性与版本验收。其中的实验项目不计入当前文本样例是否过关。 [多模态](development/tasks/history.md#多模态声音设计) · [外部适配](development/tasks/history.md#开源发布与后续适配)
+Godot、Unity 和 DAW 的运行时按宿主独立验收。FL Studio 分轨可以先做成适配能力，可编辑工程与 VST3 运行时各自验证可行性。 [宿主与发布任务](development/tasks/history.md#开源发布与后续适配)

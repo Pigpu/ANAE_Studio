@@ -1,5 +1,9 @@
 # 进度
 
+## 2026-12-05 · 产品里程碑归属修正
+
+- 按项目负责人确定的顺序编排 M1 ANAE Core、M2 SoundGraph IR、M3 Text Agent、M4 Multimodal Agent、M5 ANAE Studio 与前端页面、M6 开放生态与宿主 Runtime。当前五秒洗衣机的文字生成验收归 M3。旧任务编号继续用于追溯。 [路线图](ROADMAP.md) · [任务索引](development/tasks/README.md)
+
 ## 2026-12-05 · 本轮独立验收与六阶段路线整理
 
 - 复验过载、锁定、应用和撤销通过。五秒洗衣机在有本机时长记忆时可零请求追问并导出五秒，移除记忆后会回退半秒。进纸指令走普通路径。494 项测试、11 项契约、契约类型检查和生产构建通过。 [工程证据](development/tasks/m4-08d-mechanical-sound-acceptance.md#2026-12-05--本轮电平与时长独立验收)

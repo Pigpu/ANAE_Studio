@@ -12,18 +12,18 @@
 | **第一份通过后** | 复验另一种机械声、少量重复生成和已有局部编辑。 | Programmer、Tech Leader | 同一个结构能用于陌生例子。记录每次真实结果、用量和耗时，已有局部编辑回归通过。 |
 | **可并行** | Developer B 试用已验证的编辑器，准备正式 Studio Mock，按步骤记录问题。 | Developer B | 可以独立重开并试用示例，清楚区分模拟和真实结果。正式接入使用共同确认的交接版本。 |
 
-当前工作单使用 [M4-08e](m4-08e-plan-driven-generation.md)，工程和 WAV 验收用 [M4-08d](m4-08d-mechanical-sound-acceptance.md)。其它候选任务等当前交付通过后再领。
+当前产品里程碑为 **M3 Text Agent**。沿用已有工作单 [M4-08e](m4-08e-plan-driven-generation.md#当前工作单) 和工程与 WAV 验收卡 [M4-08d](m4-08d-mechanical-sound-acceptance.md)。M5 可并行准备 Studio，M3 的其它声音等当前交付通过后再领。
 
 ## 按阶段查任务
 
 | 阶段 | 执行入口 | 详细记录 |
 | --- | --- | --- |
-| M01 声音原型 | [WAV 导出](m1-01-wav-export.md) · [试听对照](m1-05-initialization-comparison.md) | [基础里程碑](history.md#基础里程碑明细) |
-| M02 核心与手动编辑 | [手动整体验收](m2-31-manual-prototype-acceptance.md) · [v4 接入评审](m2-52-formal-project-editor-entry.md) | [工程编辑](history.md#基础节点和工程编辑) · [图升级](history.md#soundgraph-升级任务) |
-| M03 正式 Studio | [B 的交接与试用](../developer-b-handoff.md) · [Mock 切片](sk-020-studio-mock.md) · [正式验收](m3-07-studio-acceptance.md) | [Studio 与插件工作台](history.md#正式-studio-与插件工作台) |
-| M04 文本 Agent | [普通入口](m4-08e-plan-driven-generation.md) · [真实音频](m4-08d-mechanical-sound-acceptance.md) | [Agent 原型](history.md#anae-agent-原型) · [Agent SDK](history.md#agent-sdk声音程序复用与交付) |
-| M05 评价与交接 | [评分](m4-09-clap-runtime-scorer.md) · [搜索](m4-10-bounded-optimizer.md) · [盲听](m4-12-benchmark-and-listening.md) · [交接](m4-13-prototype-handoff.md) | [Advanced 与交接](history.md#advanced-与原型交接) |
-| M06 发布与接入 | [快速上手](m6-06-public-docs.md) · [许可和发布](m6-08-release-review.md) | [发布及适配](history.md#开源发布与后续适配) |
+| M1 · ANAE Core | [模块发现](m2-01-module-discovery.md) · [引擎接线与试听](m2-02-graph-wiring.md) · [WAV 导出](m1-01-wav-export.md) | [基础里程碑](history.md#基础里程碑明细) |
+| M2 · SoundGraph IR | [SoundGraph 规范](../../contracts/soundgraph.md) · [执行计划](m2-44-editor-compiled-render-entry.md) · [v4 接入评审](m2-52-formal-project-editor-entry.md) | [图升级](history.md#soundgraph-升级任务) |
+| M3 · Text Agent | [当前工作单](m4-08e-plan-driven-generation.md#当前工作单) · [真实音频](m4-08d-mechanical-sound-acceptance.md) · [Agent 结构](../agent-current-flow.md) | [Agent 原型](history.md#anae-agent-原型) · [Agent SDK](history.md#agent-sdk声音程序复用与交付) · [评价与交接旧卡](history.md#advanced-与原型交接) |
+| M4 · Multimodal Agent | [媒体输入试验](m4-21-multimodal-provider-context.md) · [图片改图](m4-22-image-to-soundgraph.md) · [材质与参考音频](m4-23-material-footstep-variants.md) | [多模态任务](history.md#多模态声音设计) |
+| M5 · ANAE Studio、前端页面 | [B 的交接与试用](../developer-b-handoff.md) · [Mock 切片](sk-020-studio-mock.md) · [正式验收](m3-07-studio-acceptance.md) | [Studio 与插件工作台旧卡](history.md#正式-studio-与插件工作台) |
+| M6 · 开放生态、ANAE Runtime for Godot/Unity/DAW | [插件契约](../../contracts/plugin-sdk.md) · [快速上手](m6-06-public-docs.md) · [许可和发布](m6-08-release-review.md) | [发布及宿主适配](history.md#开源发布与后续适配) |
 
 ## 规划卡与验收
 
