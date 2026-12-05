@@ -1,5 +1,9 @@
 # 进度
 
+## 2026-12-05 · 六阶段编号任务落地
+
+- M1 至 M6 各有独立阶段页，共 35 项编号任务。当前活跃任务为 M3-04，Developer B 可并行准备 M5-02。旧验收按原文件追溯，交接页引用现行编号。 [任务表](development/tasks/README.md)
+
 ## 2026-12-05 · 产品里程碑归属修正
 
 - 按项目负责人确定的顺序编排 M1 ANAE Core、M2 SoundGraph IR、M3 Text Agent、M4 Multimodal Agent、M5 ANAE Studio 与前端页面、M6 开放生态与宿主 Runtime。当前五秒洗衣机的文字生成验收归 M3。旧任务编号继续用于追溯。 [路线图](ROADMAP.md) · [任务索引](development/tasks/README.md)

@@ -1,10 +1,13 @@
 # 历史任务索引
 
-本页保留整理前的任务目录，方便按旧编号找代码、证据和负责人。各卡中的多轮结果供追溯。起止时间、当前状态和开工顺序以 [开发路线](../../ROADMAP.md) 和 [当前任务表](README.md) 为准。
+旧任务的编号可能与现行任务重名。这里按旧专题查验收、提交和负责人。新任务在 [当前任务表](README.md) 领取。
 
 原 M5-01 至 M5-05 在早期调整中依次并入 M4-09 至 M4-13。这里的编号用于追溯历史。当前路线的 M3 是 Text Agent，M4 是 Multimodal Agent，M5 是 ANAE Studio 和前端页面。各卡保留原编号和原始前置记录。
 
 ## 基础里程碑明细
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 | 编号 | 负责人 | 依赖 | 交付与验收 | 状态 |
 | --- | --- | --- | --- | --- |
@@ -33,7 +36,12 @@
 | [M2-09b 识别结构损坏的工程文件](m2-09b-reject-malformed-projects.md) | A | M2-09 实现 | 缺字段或结构有误时显示提示，原工程可继续使用。 | Tech Leader 技术验收通过 |
 | [M2-10 音频导出格式与音质](m2-10-audio-export-quality.md) | A | M2-09 验收 | 选择 WAV 或 MP3 和质量档位，导出实际采用该设置的文件。 | 格式和音质技术复验通过 |
 
+</details>
+
 ## 基础节点和工程编辑
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 本节列出 M2-11 至 M2-34。后续的声音图兼容和执行计划工作见 [SoundGraph 升级任务](#soundgraph-升级任务)。
 
@@ -86,7 +94,12 @@
 | [M2-34 退役 Engine Lab](m2-34-retire-engine-lab.md) | A | M2-24 | 删除旧实验页，ANAE 编辑器成为默认入口，测试与 CLAP 可独立运行。 | 默认入口与单独运行通过，并行缓存转入 M2-34b |
 | [M2-34b 隔离编辑器与 CLAP 的开发缓存](m2-34b-isolate-vite-dev-cache.md) | A | M2-34 | 两个开发服务并行运行时，编辑器刷新后仍可操作。 | Tech Leader 复验通过 |
 
+</details>
+
 ## SoundGraph 升级任务
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 | 状态 |
 | --- | --- | --- | --- | --- |
@@ -120,7 +133,12 @@
 | [M2-52 v4 正式接入](m2-52-formal-project-editor-entry.md) | A、B | M2-49、M2-51b、ADR 0005 | 正常编辑器显式打开与另存，旧工程回归。 | 验收材料与旧工程回归通过，接线待审批 |
 | [M2-53 自动保存并恢复上次工程](m2-53-last-project-recovery.md) | A，B 接入 | M2-23、M2-35 | 刷新和重开后恢复声音图、布局和素材。 | 已规划 |
 
+</details>
+
 ## ANAE Agent 原型
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
@@ -140,7 +158,12 @@
 | [M4-08c 按声层制作和显示画布草稿](m4-08c-agent-render-feedback.md) | A | M4-08b | 把实际草稿操作与声层对应，逐层显示进度。 |
 | [M4-08d 渲染检查和陌生机械声验收](m4-08d-mechanical-sound-acceptance.md) | A | M4-08b、M4-08c | 用五秒音频验证计划，再检查局部调参和陌生机械声。 |
 
+</details>
+
 ## Advanced 与原型交接
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
@@ -150,7 +173,12 @@
 | [M4-12 基准、盲听与效果结论](m4-12-benchmark-and-listening.md) | A | M4-11、M4-16、M1-05 | 用留出样例和盲听比较初始、参数优化和结构优化的真实效果。 |
 | [M4-13 整体原型验收与 Studio 交接](m4-13-prototype-handoff.md) | A、B | M2-31、M4-08、M4-12 | 交接可运行基线、公共接口和示例。 |
 
+</details>
+
 ## Agent SDK、声音程序复用与交付
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 | 编号 | 负责人 | 前置任务 | 交付与验收 |
 | --- | --- | --- | --- |
@@ -164,7 +192,12 @@
 | [M4-19 Agent 发布准备](m4-19-agent-release-readiness.md) | A、B | M4-13、M4-18、M3-05 | 第三方按文档接入，复跑离线演示与授权真实案例。 |
 | [M4-20 模型服务设置与密钥恢复](m4-20-provider-settings-persistence.md) | A，B 评审 | M4-01 文本适配、M4-14b | 本机刷新和重启恢复已用替身复验。实际密钥连接由项目负责人在本机发起。 |
 
+</details>
+
 ## 多模态声音设计
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 待媒体接口评审和真实文本补验后推进。视频预留输入角色，图片与参考音频通过后再单独验证视频。
 
@@ -175,7 +208,12 @@
 | M4-23 | [参考脚步与四种材质变体](m4-23-material-footstep-variants.md) | 钢板、木板、泥土、碎石候选共享源节奏，可分别试听、调参和导出。 |
 | M4-24 | [场景图片引导空间声效](m4-24-visual-space-acoustics.md) | 在固定声源与材质下比较两个空间，以实际 WAV 验证区别。 |
 
+</details>
+
 ## 正式 Studio 与插件工作台
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 Developer B 可以在批准的契约上提前准备 Mock、主题、交互原型和插件示例。M4-13 确认交接后接入正式 Studio。M3-06 使用 M6-01 的插件示例验收。
 
@@ -189,7 +227,12 @@ Developer B 可以在批准的契约上提前准备 Mock、主题、交互原型
 | [M3-06 插件开发与诊断工作台](m3-06-plugin-workbench.md) | B，A 评审 | M3-02、M6-01 | 校验插件清单，调参、试听并显示诊断。 |
 | [M3-07 正式 Studio 整体验收](m3-07-studio-acceptance.md) | B、A | M3-04、M3-05 | 在正式 Studio 验收手动、Agent 和 Advanced。 |
 
+</details>
+
 ## 开源发布与后续适配
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 M6-08 对应首个开源版本。FL Studio 分轨导入有独立验收。M6-09 和 M6-10 在首版发布后推进。跨平台 Runtime 与 VST3 见[长期产品阶段](../../ROADMAP.md#长期产品阶段)。
 
@@ -206,7 +249,12 @@ M6-08 对应首个开源版本。FL Studio 分轨导入有独立验收。M6-09 �
 | [M6-09 可编辑的 FL Studio 工程可行性](m6-09-editable-flstudio-feasibility.md) | B，A 评审 | M6-04、M6-08 | 实测模板、Patcher 和可编辑工程能否继续修改。 |
 | [M6-10 下一种 DAW 适配验证](m6-10-additional-daw-adapter.md) | B，A 评审 | M6-03、M6-08 | 选定下一种 DAW 后实测分轨和参数映射。 |
 
+</details>
+
 ## 补充任务卡
+
+<details>
+<summary>查看旧任务与原验收记录</summary>
 
 - [M4-04b · Agent 草稿与正式导出的时长对齐](m4-04b-agent-draft-render-duration.md)
 - [M4-06b · 多轮编辑上下文与建议质量](m4-06b-follow-up-edit-context.md)
@@ -222,3 +270,5 @@ M6-08 对应首个开源版本。FL Studio 分轨导入有独立验收。M6-09 �
 - [M4-20c · DeepSeek API 与本机模型设置](m4-20c-deepseek-provider.md)
 - [SK-000 · 架构与协作规范](sk-000-architecture.md)
 - [SK-010 · 真实 Core 与试听切片](sk-010-core.md)
+
+</details>
