@@ -68,19 +68,20 @@ test('a connection to a node that was never added is rejected by path', async ()
   assert.equal(after.revision, source.revision);
 });
 
-test('a parameter the module does not declare is rejected with the module id', async () => {
+test('undeclared bandpass parameters give the repair request the allowed names', async () => {
   const engine = await harness();
-  const calls: DraftToolCall[] = [
-    { tool: 'add-node', nodeId: 'tumble-band', moduleId: 'anae.bandpass', moduleVersion: '0.1.0', parameters: { frequency: 220, q: 0.8, resonance: 3 } },
-  ];
-  const built = await buildDraft(engine, 'agent-draft', calls);
-  assert.equal(built.ok, false);
-  if (!built.ok) {
+  for (const parameter of ['resonance', 'Q', 'centerFreq']) {
+    const calls: DraftToolCall[] = [
+      { tool: 'add-node', nodeId: 'tumble-band', moduleId: 'anae.bandpass', moduleVersion: '0.1.0', parameters: { frequency: 220, q: 0.8, [parameter]: 3 } },
+    ];
+    const built = await buildDraft(engine, 'agent-draft', calls);
+    if (built.ok) assert.fail(`Unexpectedly accepted ${parameter}`);
     assert.equal(built.error.code, 'INVALID_GRAPH');
-    assert.match(built.error.message, /calls\[0\]\.parameters\.resonance is not declared by anae\.bandpass@0\.1\.0/);
+    assert.equal(built.error.message, `calls[0].parameters.${parameter} is not declared by anae.bandpass@0.1.0 (declared: frequency, q)`);
     const repair = repairDraftInstruction('做一个滚筒洗衣机', built.error);
     assert.ok(repair !== null);
     assert.match(repair, /only ids listed for that module/);
+    assert.match(repair, /declared: frequency, q/);
   }
 });
 

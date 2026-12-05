@@ -137,7 +137,9 @@ function buildNode(
   for (const [key, value] of Object.entries(call.parameters ?? {})) {
     const declared = description.parameters.find(parameter => parameter.id === key);
     if (declared === undefined) {
-      return failure("INVALID_GRAPH", `${path}.parameters.${key} is not declared by ${description.id}@${description.version}`);
+      // The repair request quotes this message, so the valid names travel with it.
+      const available = description.parameters.map(parameter => parameter.id).join(", ");
+      return failure("INVALID_GRAPH", `${path}.parameters.${key} is not declared by ${description.id}@${description.version} (declared: ${available})`);
     }
     if (!Number.isFinite(value) || value < declared.minimum || value > declared.maximum) {
       return failure("INVALID_GRAPH", `${path}.parameters.${key} is outside ${declared.minimum}..${declared.maximum}`);
