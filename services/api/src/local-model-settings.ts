@@ -224,12 +224,19 @@ export async function createLocalModelRoutes(options: Options) {
   }
 
   /** The provider for the active profile; read on every call so a switch is new-task only. */
-  function providerFor() {
+  /**
+   * The build call keeps the provider's normal shape; the plan call asks for a
+   * JSON object body so a low-effort thinking run cannot answer in prose.
+   */
+  function providerFor(kind: "build" | "plan" = "build") {
     const active = store.active;
     const { model, apiKey } = store.profiles[active];
+    const plan = kind === "plan";
     return createOpenAiCompatibleProvider({
       baseUrl: endpoints[active], model, apiKey, timeoutMs: 29000, fetchImpl: fetchModel,
-      ...(active === "qwen" ? { qwenOmniText: true } : { jsonMode: true }),
+      ...(active === "qwen"
+        ? { qwenOmniText: true, ...(plan ? { jsonMode: true } : {}) }
+        : { jsonMode: true, thinkingParam: true }),
     });
   }
 
@@ -269,7 +276,9 @@ export async function createLocalModelRoutes(options: Options) {
     }
     const controller = new AbortController();
     const selectedProvider = store.active;
-    const provider = providerFor();
+    // M4-20b: the plan call asks for a JSON object body, so a low-effort
+    // thinking run cannot answer in prose.
+    const provider = providerFor("plan");
     const cancel = () => controller.abort();
     res.once("close", cancel);
     const reply = await requestSoundPlan(provider, {

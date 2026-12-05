@@ -47,15 +47,22 @@ export function repairDraftInstruction(instruction: string, error: ContractError
   )) {
     return `${instruction}\n\nThe previous reply did not contain a valid proposal. Return one JSON object with a non-empty tools array using the listed tool fields. Do not include any other text.`;
   }
-  if (error.code !== "INVALID_GRAPH"
-    || !/^calls\[\d+\]\.(?:to .+ is already connected|(?:nodeId|connectionId) .+ already exists)$/.test(error.message)) return null;
+  // M4-08e: any rejection that names the failing call is handed back verbatim,
+  // together with the rule that broke, so one more attempt can correct it. A
+  // permission or transport failure is not something the model can fix.
+  const repairable = error.code === "INVALID_GRAPH" || error.code === "NOT_FOUND" || error.code === "UNKNOWN_MODULE";
+  if (!repairable || !/^calls\[\d+\]/.test(error.message)) return null;
   return [
-    instruction,
-    `Previous proposal was rejected without changing the project: ${error.message}.`,
-    "Plan again against the same graph. Keep all existing nodes and wires. Use unused IDs.",
-    "For a new sound, connect the new branches to a newly added mixer and select that chain as the output.",
-    "For an effect on the existing sound, feed the current output into a new effect or a fresh mixer input.",
-  ].join("\n\n");
+    `${instruction}\n\nThe host rejected the previous proposal; the project is unchanged.`,
+    `Rejected call: ${error.message}.`,
+    "Fix exactly that call and reply with the complete proposal again. Rules:",
+    "- add-node.parameters: only ids listed for that module in graph.catalog, inside the listed range.",
+    "- connect: from.portId must be a declared output of that node, to.portId a declared input of the target node; a control output only feeds a control input.",
+    "- One connection per audio input; an output may fan out.",
+    "- Only reference node ids you added earlier in the same reply, or graph.output.nodeId. Do not reference a node you planned but did not add.",
+    "- For a new sound, connect the new branches to a newly added mixer and select that chain as the output.",
+    "Keep all existing nodes and wires; end the chain at a single output.",
+  ].join("\n");
 }
 
 export interface DraftBaseline {

@@ -1,0 +1,42 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "washer-flat",
+    "revision": 0,
+    "seed": 42,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      { "id": "motor-osc", "moduleId": "anae.sawtooth", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 55 } },
+      { "id": "motor-filter", "moduleId": "anae.lowpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 320, "resonance": 3 } },
+      { "id": "motor-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.42 } },
+      { "id": "tumble-burst", "moduleId": "anae.noise-burst", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "duration": 0.06 } },
+      { "id": "tumble-resonator", "moduleId": "anae.modal-resonator", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 180, "decay": 0.18, "gain": 0.6 } },
+      { "id": "tumble-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.22 } },
+      { "id": "water-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "water-filter", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 900, "q": 0.7 } },
+      { "id": "water-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.08 } },
+      { "id": "shell-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "shell-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1450, "q": 1.2 } },
+      { "id": "shell-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.05 } },
+      { "id": "mix", "moduleId": "anae.mixer", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "inputs": 4 } }
+    ],
+    "connections": [
+      { "id": "motor-filter-in", "from": { "nodeId": "motor-osc", "portId": "audioOut" }, "to": { "nodeId": "motor-filter", "portId": "audioIn" } },
+      { "id": "motor-gain-in", "from": { "nodeId": "motor-filter", "portId": "audioOut" }, "to": { "nodeId": "motor-gain", "portId": "audioIn" } },
+      { "id": "motor-mix", "from": { "nodeId": "motor-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in1" } },
+      { "id": "tumble-res-in", "from": { "nodeId": "tumble-burst", "portId": "audioOut" }, "to": { "nodeId": "tumble-resonator", "portId": "audioIn" } },
+      { "id": "tumble-gain-in", "from": { "nodeId": "tumble-resonator", "portId": "audioOut" }, "to": { "nodeId": "tumble-gain", "portId": "audioIn" } },
+      { "id": "tumble-mix", "from": { "nodeId": "tumble-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in2" } },
+      { "id": "water-filter-in", "from": { "nodeId": "water-noise", "portId": "audioOut" }, "to": { "nodeId": "water-filter", "portId": "audioIn" } },
+      { "id": "water-gain-in", "from": { "nodeId": "water-filter", "portId": "audioOut" }, "to": { "nodeId": "water-gain", "portId": "audioIn" } },
+      { "id": "water-mix", "from": { "nodeId": "water-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in3" } },
+      { "id": "shell-band-in", "from": { "nodeId": "shell-noise", "portId": "audioOut" }, "to": { "nodeId": "shell-band", "portId": "audioIn" } },
+      { "id": "shell-gain-in", "from": { "nodeId": "shell-band", "portId": "audioOut" }, "to": { "nodeId": "shell-gain", "portId": "audioIn" } },
+      { "id": "shell-mix", "from": { "nodeId": "shell-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in4" } }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "mix", "portId": "audioOut" }
+  },
+  "layout": {}
+}

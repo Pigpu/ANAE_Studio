@@ -119,5 +119,8 @@ export function describeCheck(check: DraftRenderCheck): string {
   const clipping = check.nearFullScale === 0
     ? '没有满刻度样本'
     : `${check.nearFullScale} 个样本接近满刻度`;
-  return `渲染检查：峰值 ${check.peak.toFixed(3)}、RMS ${(20 * Math.log10(Math.max(check.rms, 1e-9))).toFixed(1)} dB、${clipping}、${check.audible ? '有声音' : '全程静音'}${layers}${check.repaired ? `；已修正一次（${check.repairNote ?? ''}）` : ''}`;
+  const repair = check.repairNote === undefined
+    ? ''
+    : `；${check.repaired ? '已修正一次' : '尝试修正一次，电平仍接近满刻度'}（${check.repairNote}）`;
+  return `渲染检查：峰值 ${check.peak.toFixed(3)}、RMS ${(20 * Math.log10(Math.max(check.rms, 1e-9))).toFixed(1)} dB、${clipping}、${check.audible ? '有声音' : '全程静音'}${layers}${repair}`;
 }

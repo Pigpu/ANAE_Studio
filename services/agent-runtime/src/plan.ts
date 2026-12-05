@@ -131,6 +131,23 @@ export function planSystemPrompt(input: { readonly graph: GraphSummary }): strin
   ].join("\n");
 }
 
+/** Pull the first JSON object out of a reply, tolerating fences and lead-ins. */
+export function parseJsonObject(text: string): unknown {
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start < 0 || end <= start) return undefined;
+    try {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 /** Ask the provider for a plan and validate the reply. */
 export async function requestSoundPlan(
   provider: TextProvider, input: ProviderInput,
@@ -140,11 +157,11 @@ export async function requestSoundPlan(
   }
   const reply = await provider.completeText(input, planSystemPrompt(input));
   if (!reply.ok) return reply;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(reply.value.content);
-  } catch {
-    return failure("INVALID_SCHEMA", "设计计划不是 JSON。");
+  // Structured output still arrives as text; accept a fenced block or a short
+  // lead-in and parse the JSON object itself, never the reasoning stream.
+  const parsed = parseJsonObject(reply.value.content);
+  if (parsed === undefined) {
+    return failure("INVALID_SCHEMA", reply.value.content.trim() ? "设计计划不是有效的 JSON。" : "模型没有返回设计计划。");
   }
   const plan = parseSoundPlan(parsed, input.graph.catalog ?? []);
   if (!plan.ok) return plan;

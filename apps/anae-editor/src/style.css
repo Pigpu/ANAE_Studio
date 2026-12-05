@@ -347,3 +347,7 @@
 .agent-coverage li.complete{color:#b8e0cf}
 .agent-coverage li.missing,.agent-coverage li.disconnected{color:#f3c98b}
 .agent-coverage{display:grid;gap:4px;padding:8px;border:1px solid #3c5150;border-radius:6px;background:#16211f}
+.agent-plan-fallback{color:#f3c98b}
+.agent-rhythm{display:grid;gap:4px;padding:8px;border:1px solid #3c5150;border-radius:6px;background:#16211f}
+.agent-rhythm.complete{color:#b8e0cf}
+.agent-rhythm.missing-control,.agent-rhythm.missing-motion{color:#f3c98b}

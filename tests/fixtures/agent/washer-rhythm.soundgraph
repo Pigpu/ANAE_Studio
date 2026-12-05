@@ -1,0 +1,57 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "washer-rhythm",
+    "revision": 0,
+    "seed": 42,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      { "id": "motor-osc", "moduleId": "anae.sawtooth", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 55 } },
+      { "id": "motor-lp", "moduleId": "anae.lowpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 320, "resonance": 3 } },
+      { "id": "motor-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.3 } },
+      { "id": "drum-lfo", "moduleId": "anae.lfo", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "rate": 0.9, "depth": 0.8 } },
+      { "id": "tumble-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "tumble-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 220, "q": 0.9 } },
+      { "id": "tumble-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.34 } },
+      { "id": "water-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "water-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 900, "q": 0.7 } },
+      { "id": "water-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.26 } },
+      { "id": "shell-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "shell-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1450, "q": 1.2 } },
+      { "id": "shell-gain", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.06 } },
+      { "id": "mix", "moduleId": "anae.mixer", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "inputs": 4 } },
+      {
+        "id": "master", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "gain": 0.85 },
+        "envelopes": {
+          "gain": [
+            { "timeSeconds": 0, "value": 0 },
+            { "timeSeconds": 0.4, "value": 0.85 },
+            { "timeSeconds": 4.6, "value": 0.85 },
+            { "timeSeconds": 5, "value": 0 }
+          ]
+        }
+      }
+    ],
+    "connections": [
+      { "id": "motor-lp-in", "from": { "nodeId": "motor-osc", "portId": "audioOut" }, "to": { "nodeId": "motor-lp", "portId": "audioIn" } },
+      { "id": "motor-gain-in", "from": { "nodeId": "motor-lp", "portId": "audioOut" }, "to": { "nodeId": "motor-gain", "portId": "audioIn" } },
+      { "id": "motor-mix", "from": { "nodeId": "motor-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in1" } },
+      { "id": "tumble-band-in", "from": { "nodeId": "tumble-noise", "portId": "audioOut" }, "to": { "nodeId": "tumble-band", "portId": "audioIn" } },
+      { "id": "tumble-gain-in", "from": { "nodeId": "tumble-band", "portId": "audioOut" }, "to": { "nodeId": "tumble-gain", "portId": "audioIn" } },
+      { "id": "tumble-mix", "from": { "nodeId": "tumble-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in2" } },
+      { "id": "tumble-mod", "from": { "nodeId": "drum-lfo", "portId": "controlOut" }, "to": { "nodeId": "tumble-gain", "portId": "modulationIn" } },
+      { "id": "water-band-in", "from": { "nodeId": "water-noise", "portId": "audioOut" }, "to": { "nodeId": "water-band", "portId": "audioIn" } },
+      { "id": "water-gain-in", "from": { "nodeId": "water-band", "portId": "audioOut" }, "to": { "nodeId": "water-gain", "portId": "audioIn" } },
+      { "id": "water-mix", "from": { "nodeId": "water-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in3" } },
+      { "id": "water-mod", "from": { "nodeId": "drum-lfo", "portId": "controlOut" }, "to": { "nodeId": "water-gain", "portId": "modulationIn" } },
+      { "id": "shell-band-in", "from": { "nodeId": "shell-noise", "portId": "audioOut" }, "to": { "nodeId": "shell-band", "portId": "audioIn" } },
+      { "id": "shell-gain-in", "from": { "nodeId": "shell-band", "portId": "audioOut" }, "to": { "nodeId": "shell-gain", "portId": "audioIn" } },
+      { "id": "shell-mix", "from": { "nodeId": "shell-gain", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in4" } },
+      { "id": "mix-master", "from": { "nodeId": "mix", "portId": "audioOut" }, "to": { "nodeId": "master", "portId": "audioIn" } }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "master", "portId": "audioOut" }
+  },
+  "layout": {}
+}

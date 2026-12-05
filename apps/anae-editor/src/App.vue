@@ -18,6 +18,7 @@ import { applyDraftRepair, DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal
 import { requestPlan, type SoundPlan } from "./plan-client.ts";
 import { checkLayers, describeCheck, measureSamples, repairForClipping, type DraftRenderCheck } from "./draft-check.ts";
 import { coverageText, planCoverage, type LayerCoverage } from "./plan-coverage.ts";
+import { checkRhythm, type RhythmCheck } from "./rhythm-check.ts";
 import { recipeCatalogFor, type RecipeDraftInfo } from "./sound-recipes.ts";
 import {
   AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
@@ -151,6 +152,10 @@ function readRecipes(): boolean {
 }
 /** M4-20b: how the finished draft maps onto the planned layers. */
 const agentCoverage = ref<readonly LayerCoverage[]>([]);
+/** M4-08d: whether the planned shared rhythm is wired and audible. */
+const agentRhythm = ref<RhythmCheck>();
+/** M4-20b: a failed plan means the build ran unplanned; counted separately. */
+const agentPlanFallback = ref(false);
 /** M4-20b: provider-reported usage for the plan and build calls. */
 const agentUsage = ref<{ plan?: { promptTokens: number; completionTokens: number; totalTokens: number }; build?: { promptTokens: number; completionTokens: number; totalTokens: number } }>({});
 /** M4-20b: thinking applies to the plan step of new tasks only. */
@@ -1042,11 +1047,16 @@ function setAgentDraft(
   if (built.layers !== undefined && built.layers.length > 0) showAgentLayers(built.layers, agentGeneration.value);
   // M4-08e: map the actual draft back onto the planned layers. Nodes that were
   // already in the project before the draft never count as plan fulfilment.
-  const coverage = agentPlan.value === undefined
-    ? []
-    : planCoverage(built.draft, agentPlan.value.plan, built.source.nodes.map(node => node.id));
+  // The render check computed the same mapping on the final draft; reuse it so
+  // the panel and the rhythm check talk about one graph.
+  const coverage = agentCoverage.value.length > 0
+    ? agentCoverage.value
+    : agentPlan.value === undefined
+      ? []
+      : planCoverage(built.draft, agentPlan.value.plan, built.source.nodes.map(node => node.id));
   agentCoverage.value = coverage;
   if (coverage.length > 0) pushChat('assistant', coverageText(coverage));
+  if (agentRhythm.value !== undefined) pushChat('assistant', agentRhythm.value.detail);
   const recipeLine = built.recipe === undefined
     ? ''
     : `配方 ${built.recipe.name}（${recipeParameterText(built.recipe)}，${built.recipe.mode === 'create' ? '新建' : '调整'}）`;
@@ -1080,16 +1090,29 @@ async function checkDraftRender(
     calls: readonly DraftToolCall[]; recipe?: RecipeDraftInfo; layers?: readonly DraftLayerResult[];
   },
   instruction: string,
-): Promise<{ draft: typeof built; note: string }> {
+): Promise<{
+  draft: typeof built;
+  note: string;
+  coverage: readonly LayerCoverage[];
+  rhythm?: RhythmCheck;
+}> {
   const rate = audioSampleRate.value;
   const channels = audioChannels.value;
   const requested = resolveRequestedDuration(instruction);
   const seconds = requested?.seconds ?? planDraftDuration(
     analyzeExport(built.draft, rate), rate, Number(exportDuration.value),
   );
+  const plan = agentPlan.value?.plan;
   const first = await renderGraphWav(built.draft, seconds, rate, channels);
-  if (first === undefined) return { draft: built, note: '渲染检查：草稿渲染失败。' };
-  const measured = measureSamples(decodePcm16Wav(first).channels);
+  if (first === undefined) return { draft: built, note: '渲染检查：草稿渲染失败。', coverage: [] };
+  const decoded = decodePcm16Wav(first);
+  const measured = measureSamples(decoded.channels);
+  // M4-08d: map the draft back onto the plan and check the shared rhythm on the
+  // audio that was just rendered.
+  let coverage = plan === undefined ? [] : planCoverage(built.draft, plan, built.source.nodes.map(node => node.id));
+  let rhythm = plan === undefined || decoded.channels[0] === undefined
+    ? undefined
+    : checkRhythm(built.draft, plan, coverage, decoded.channels[0], rate);
   const layerViews = (built.layers ?? []).map(layer => ({ id: layer.id, name: layer.name, nodeIds: layer.nodeIds }));
   let check: DraftRenderCheck = {
     peak: measured.peak, rms: measured.rms, nearFullScale: measured.nearFullScale,
@@ -1103,9 +1126,10 @@ async function checkDraftRender(
       if (repaired.ok) {
         const second = await renderGraphWav(repaired.value, seconds, rate, channels);
         if (second !== undefined) {
-          const after = measureSamples(decodePcm16Wav(second).channels);
+          const decodedAfter = decodePcm16Wav(second);
+          const after = measureSamples(decodedAfter.channels);
           check = {
-            ...check, repaired: true, repairNote: repair.note, layers: checkLayers(repaired.value, layerViews),
+            ...check, repaired: after.nearFullScale === 0, repairNote: repair.note, layers: checkLayers(repaired.value, layerViews),
             peak: after.peak, rms: after.rms, nearFullScale: after.nearFullScale, audible: after.rms > 1e-5,
           };
           result = {
@@ -1115,11 +1139,15 @@ async function checkDraftRender(
             // same graph that was checked and exported.
             operations: [...built.operations, ...repair.operations],
           };
+          coverage = plan === undefined ? [] : planCoverage(repaired.value, plan, built.source.nodes.map(node => node.id));
+          rhythm = plan === undefined || decodedAfter.channels[0] === undefined
+            ? undefined
+            : checkRhythm(repaired.value, plan, coverage, decodedAfter.channels[0], rate);
         }
       }
     }
   }
-  return { draft: result, note: describeCheck(check) };
+  return { draft: result, note: describeCheck(check), coverage, ...(rhythm === undefined ? {} : { rhythm }) };
 }
 async function requestAgentTask(
   client: AgentTaskClient, input: CreateTaskInput, baseline: ReplyCheckpoint, serial: number,
@@ -1234,6 +1262,8 @@ async function generateAgentDraft() {
     agentPlan.value = undefined;
     agentLayers.value = [];
     agentCoverage.value = [];
+    agentRhythm.value = undefined;
+    agentPlanFallback.value = false;
     agentLayerHighlight.value = undefined;
     const flow = agentFlow.value;
     if (flow === 'plan' && endpoint.endsWith(localAgentPath)) {
@@ -1254,7 +1284,9 @@ async function generateAgentDraft() {
           return;
         }
         agentPlanStatus.value = `设计计划不可用：${planned.error.message}`;
+        agentPlanFallback.value = true;
         pushChat('system', agentPlanStatus.value);
+        pushChat('system', '计划失败，已回退普通建图；本次不计入计划驱动。');
       } else {
         agentPlan.value = { ...planned.value, graphId: current.graphId, revision: current.revision };
         if (planned.value.usage !== undefined) agentUsage.value = { ...agentUsage.value, plan: planned.value.usage };
@@ -1311,6 +1343,8 @@ async function generateAgentDraft() {
         agentNotice.value = '渲染检查期间工程已变化，草稿未采用。';
         return;
       }
+      agentCoverage.value = checked.coverage;
+      agentRhythm.value = checked.rhythm;
       const compensated = await compensateDraftLevel(checked.draft);
       if (!replyStillValid(baseline)) {
         agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
@@ -2813,6 +2847,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
         <small class="agent-plan-summary">{{ agentPlan.plan.summary }}</small>
       </template>
       <small v-else class="agent-plan-status">{{ agentPlanStatus }}</small>
+      <small v-if="agentPlanFallback" class="agent-plan-fallback" role="status">计划失败：本次已回退普通建图，不计入计划驱动。</small>
     </div>
     <div v-if="agentLayers.length" class="agent-layers" aria-label="声层制作进度">
       <strong>制作进度</strong>
@@ -2825,6 +2860,10 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
       <ol>
         <li v-for="layer in agentCoverage" :key="layer.id" :class="layer.status"><b>{{ layer.name }}</b><small>{{ layer.status === 'complete' ? `完成 · ${layer.nodeIds.length} 个节点` : layer.status === 'missing' ? '缺口 · 没有节点' : '缺口 · 没有接到输出' }}</small></li>
       </ol>
+    </div>
+    <div v-if="agentRhythm" class="agent-rhythm" :class="agentRhythm.verdict" aria-label="节奏检查">
+      <strong>节奏检查</strong>
+      <small>{{ agentRhythm.detail }}</small>
     </div>
     <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
     <p v-if="agentDraft?.recipe" class="agent-recipe">配方 {{ agentDraft.recipe.name }} · {{ recipeParameterText(agentDraft.recipe) }} · {{ agentDraft.recipe.mode === 'create' ? '新建' : '调整' }}</p>

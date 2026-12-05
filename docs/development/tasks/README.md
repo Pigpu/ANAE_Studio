@@ -13,7 +13,7 @@ Tech Leader 和 Programmer 共用下面的任务卡。两个对话的职责和�
 
 ## 当前顺序
 
-计划现在真正驱动普通建图，对话有深度思考开关，模型设置接入 DeepSeek；三项已完成自测，等待 Tech Leader 复验。 [本轮记录](../../PROGRESS.md#2026-12-05--计划进建图深度思考与-deepseek-入口)
+已独立复验工具校验、共享节奏正反例和两个低档思考样本。下一步优先解决草稿削波、普通建图重复失败，以及目标声层的实际节奏。 [本轮记录](../../PROGRESS.md#2026-12-05--共享节奏与建图返修独立复验)
 
 ### 当前验收组
 
@@ -27,9 +27,9 @@ Tech Leader 和 Programmer 共用下面的任务卡。两个对话的职责和�
 
 ### 编排和模型设置接续
 
-1. [M4-08e 用声层计划驱动普通建图](m4-08e-plan-driven-generation.md#2026-12-05--计划驱动普通建图本轮) · 计划进入建图，按层核对覆盖
-2. [M4-20b Studio 对话深度思考开关](m4-20b-studio-thinking-mode.md#2026-12-05--对话深度思考开关本轮) · 只在规划阶段用低档，偏好本机保存
-3. [M4-20c DeepSeek API 与本机模型设置](m4-20c-deepseek-provider.md#2026-12-05--deepseek-入口与本机设置本轮) · 两家各存密钥，可切回 Qwen
+1. [M4-08e 用声层计划驱动普通建图](m4-08e-plan-driven-generation.md#2026-12-05--非法操作返修独立复验) · 非法操作回给模型修正一次，重复建图仍需补强
+2. [M4-20b Studio 对话深度思考开关](m4-20b-studio-thinking-mode.md#2026-12-05--低档思考的计划解析返修与同条件对照本轮) · 结构化计划与同条件对照
+3. [M4-08d 渲染检查和陌生机械声验收](m4-08d-mechanical-sound-acceptance.md#2026-12-05--计划节奏的可听验证本轮) · 共享节奏的结构与音频双重检查
 
 固定模型先对照提示词和编排，再对照同一 Qwen 的深度思考开关，最后接入 DeepSeek。 [编排与供应商设计](../agent-orchestration-and-providers.md)
 

@@ -139,7 +139,16 @@ export function buildPrompt(recipes: readonly ModuleCatalogEntry[], input: Pick<
   if (input.plan !== undefined) {
     parts.push(`Design plan (validated by the host): ${JSON.stringify(input.plan)}`);
     parts.push("Build the plan's layers in the order given. A layer you cannot express with the offered modules stays out; never merge two planned layers into one chain.");
+    parts.push("When the plan says two layers share a rhythm, add one anae.lfo and connect its controlOut to the level gain modulationIn of both layers, so one control source drives them together.");
   }
+  // M4-08e: the rules a proposal is checked against, stated where the model reads them.
+  parts.push(
+    "Tool rules (a proposal that breaks one is rejected before it touches the project):",
+    "- add-node.parameters may only use the parameter ids listed for that module in graph.catalog, inside the listed minimum and maximum.",
+    "- connect needs a declared output port on the from node and a declared input port on the to node; a control output goes to a control input only.",
+    "- Every audio input accepts exactly one connection; an output may feed several inputs.",
+    "- Refer only to node ids you added earlier in this same reply, or to graph.output.nodeId. Never name a node you only planned.",
+  );
   return parts.join("\n");
 }
 
@@ -182,6 +191,8 @@ export interface OpenAiCompatibleOptions {
   readonly qwenOmniText?: boolean;
   /** M4-20c: ask an OpenAI-compatible provider for a JSON object body. */
   readonly jsonMode?: boolean;
+  /** DeepSeek-style thinking switch; Qwen uses `reasoning_effort` instead. */
+  readonly thinkingParam?: boolean;
 }
 
 export const qwenOmniTextRequest = {
@@ -312,8 +323,8 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           ...(options.qwenOmniText
             ? { ...qwenOmniTextRequest, ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }) }
             : {}),
-          ...(options.jsonMode === true ? {
-            response_format: { type: "json_object" },
+          ...(options.jsonMode === true ? { response_format: { type: "json_object" } } : {}),
+          ...(options.thinkingParam === true ? {
             thinking: { type: reasoningEffort === "low" ? "enabled" : "disabled" },
             ...(reasoningEffort === "low" ? { reasoning_effort: "low" } : {}),
           } : {}),
