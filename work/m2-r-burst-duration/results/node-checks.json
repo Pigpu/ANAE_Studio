@@ -1,0 +1,978 @@
+{
+  "generatedAt": "2026-12-05T10:55:53.207Z",
+  "backendId": "webaudio",
+  "mode": "offline",
+  "rate": 48000,
+  "channels": 1,
+  "exportSeconds": 1,
+  "seed": 31415,
+  "nodeId": "burst",
+  "graphId": "m2r03-burst",
+  "cases": [
+    {
+      "id": "missing",
+      "note": "no duration value at all",
+      "parameters": {},
+      "validation": {
+        "ok": true,
+        "revision": 0
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": "<absent>",
+        "serializedDurationType": "undefined",
+        "ok": true,
+        "error": null
+      },
+      "optionA": {
+        "accepted": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Node burst is missing required parameter duration (anae.noise-burst@0.1.0)."
+        },
+        "problems": [
+          {
+            "nodeId": "burst",
+            "parameterId": "duration",
+            "moduleId": "anae.noise-burst",
+            "moduleVersion": "0.1.0"
+          }
+        ]
+      },
+      "optionB": {
+        "changed": true,
+        "filled": [
+          {
+            "nodeId": "burst",
+            "parameterId": "duration",
+            "value": 0.018,
+            "moduleId": "anae.noise-burst",
+            "moduleVersion": "0.1.0"
+          }
+        ]
+      },
+      "sdk": {
+        "opened": true,
+        "unrelatedCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 0,
+          "revisionAfter": 1
+        },
+        "durationCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 1,
+          "revisionAfter": 2
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": true,
+          "revision": 0
+        },
+        "duration": {
+          "analysis": {
+            "kind": "finite",
+            "seconds": 0.018
+          },
+          "export": {
+            "kind": "finite",
+            "seconds": 0.018
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": 0.018,
+          "serializedDurationType": "number",
+          "ok": true,
+          "error": null
+        }
+      }
+    },
+    {
+      "id": "explicit-default",
+      "note": "the catalog suggestion, written out",
+      "parameters": {
+        "duration": 0.018
+      },
+      "validation": {
+        "ok": true,
+        "revision": 0
+      },
+      "duration": {
+        "analysis": {
+          "kind": "finite",
+          "seconds": 0.018
+        },
+        "export": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": 0.018,
+        "serializedDurationType": "number",
+        "ok": true,
+        "error": null
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": true,
+        "unrelatedCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 0,
+          "revisionAfter": 1
+        },
+        "durationCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 1,
+          "revisionAfter": 2
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": true,
+          "revision": 0
+        },
+        "duration": {
+          "analysis": {
+            "kind": "finite",
+            "seconds": 0.018
+          },
+          "export": {
+            "kind": "finite",
+            "seconds": 0.018
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": 0.018,
+          "serializedDurationType": "number",
+          "ok": true,
+          "error": null
+        }
+      }
+    },
+    {
+      "id": "explicit-valid",
+      "note": "legal non-default value",
+      "parameters": {
+        "duration": 0.06
+      },
+      "validation": {
+        "ok": true,
+        "revision": 0
+      },
+      "duration": {
+        "analysis": {
+          "kind": "finite",
+          "seconds": 0.06
+        },
+        "export": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": 0.06,
+        "serializedDurationType": "number",
+        "ok": true,
+        "error": null
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": true,
+        "unrelatedCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 0,
+          "revisionAfter": 1
+        },
+        "durationCommit": {
+          "ok": true,
+          "error": null,
+          "revisionBefore": 1,
+          "revisionAfter": 2
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": true,
+          "revision": 0
+        },
+        "duration": {
+          "analysis": {
+            "kind": "finite",
+            "seconds": 0.06
+          },
+          "export": {
+            "kind": "finite",
+            "seconds": 0.06
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": 0.06,
+          "serializedDurationType": "number",
+          "ok": true,
+          "error": null
+        }
+      }
+    },
+    {
+      "id": "below-min",
+      "note": "below the 0.005 s minimum",
+      "parameters": {
+        "duration": 0.004
+      },
+      "validation": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": 0.004,
+        "serializedDurationType": "number",
+        "ok": false,
+        "error": "INVALID_GRAPH · Parameter burst.duration is invalid or outside its range."
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          }
+        },
+        "duration": {
+          "analysis": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          },
+          "export": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": 0.004,
+          "serializedDurationType": "number",
+          "ok": false,
+          "error": "INVALID_GRAPH · Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "above-max",
+      "note": "above the 0.08 s maximum",
+      "parameters": {
+        "duration": 0.081
+      },
+      "validation": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": 0.081,
+        "serializedDurationType": "number",
+        "ok": false,
+        "error": "INVALID_GRAPH · Parameter burst.duration is invalid or outside its range."
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          }
+        },
+        "duration": {
+          "analysis": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          },
+          "export": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": 0.081,
+          "serializedDurationType": "number",
+          "ok": false,
+          "error": "INVALID_GRAPH · Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "nan",
+      "note": "in-memory only; JSON carries null",
+      "parameters": {
+        "duration": null
+      },
+      "validation": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": null,
+        "serializedDurationType": "null",
+        "ok": false,
+        "error": "节点 burst 的 parameters 结构无效。"
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          }
+        },
+        "duration": {
+          "analysis": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          },
+          "export": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": null,
+          "serializedDurationType": "null",
+          "ok": false,
+          "error": "节点 burst 的 parameters 结构无效。"
+        }
+      }
+    },
+    {
+      "id": "infinity",
+      "note": "in-memory only; JSON carries null",
+      "parameters": {
+        "duration": null
+      },
+      "validation": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": null,
+        "serializedDurationType": "null",
+        "ok": false,
+        "error": "节点 burst 的 parameters 结构无效。"
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          }
+        },
+        "duration": {
+          "analysis": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          },
+          "export": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": null,
+          "serializedDurationType": "null",
+          "ok": false,
+          "error": "节点 burst 的 parameters 结构无效。"
+        }
+      }
+    },
+    {
+      "id": "null",
+      "note": "what a NaN or Infinity looks like after a JSON round trip",
+      "parameters": {
+        "duration": null
+      },
+      "validation": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "duration": {
+        "analysis": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        },
+        "export": {
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+          }
+        }
+      },
+      "saveReopen": {
+        "serializedDuration": null,
+        "serializedDurationType": "null",
+        "ok": false,
+        "error": "节点 burst 的 parameters 结构无效。"
+      },
+      "optionA": {
+        "accepted": true
+      },
+      "optionB": {
+        "changed": false,
+        "filled": []
+      },
+      "sdk": {
+        "opened": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      },
+      "optionBResult": {
+        "opens": {
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          }
+        },
+        "duration": {
+          "analysis": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          },
+          "export": {
+            "error": {
+              "code": "INVALID_GRAPH",
+              "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+            }
+          }
+        },
+        "saveReopen": {
+          "serializedDuration": null,
+          "serializedDurationType": "null",
+          "ok": false,
+          "error": "节点 burst 的 parameters 结构无效。"
+        }
+      }
+    }
+  ],
+  "noChange": {
+    "optionBChanged": false,
+    "optionAFailures": 0,
+    "graphUnchanged": true
+  },
+  "sdkRejections": [
+    {
+      "id": "below-min",
+      "value": 0.004,
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst.duration is invalid or outside its range."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    },
+    {
+      "id": "above-max",
+      "value": 0.081,
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst.duration is invalid or outside its range."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    },
+    {
+      "id": "nan",
+      "value": "NaN",
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Invalid parameter."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    },
+    {
+      "id": "infinity",
+      "value": "Infinity",
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Invalid parameter."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    },
+    {
+      "id": "null",
+      "value": "null",
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Invalid parameter."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    },
+    {
+      "id": "node-add-below-min",
+      "value": 0.004,
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst-2.duration is invalid or outside its range."
+      },
+      "revisionBefore": 0,
+      "revisionAfter": 0
+    }
+  ],
+  "comparison": {
+    "oldProjectOpensRaw": true,
+    "oldProjectOpensUnderA": false,
+    "oldProjectOpensUnderB": true,
+    "analysisBeforeRepair": {
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+      }
+    },
+    "exportBeforeRepair": {
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+      }
+    },
+    "analysisAfterB": {
+      "analysis": {
+        "kind": "finite",
+        "seconds": 0.018
+      },
+      "export": {
+        "kind": "finite",
+        "seconds": 0.018
+      }
+    },
+    "filledValueStoredOnSave": 0.018,
+    "validGraphUntouched": {
+      "optionBChanged": false,
+      "optionAFailures": 0,
+      "graphUnchanged": true
+    }
+  },
+  "failureGraphs": [
+    "work/m2-r-burst-duration/failures/burst-missing-duration.soundgraph",
+    "work/m2-r-burst-duration/failures/burst-out-of-range.soundgraph"
+  ],
+  "checks": [
+    {
+      "id": "missing-graph-validates",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "missing-analysis-rejects",
+      "pass": true,
+      "detail": {
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      }
+    },
+    {
+      "id": "missing-export-rejects",
+      "pass": true,
+      "detail": {
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      }
+    },
+    {
+      "id": "missing-save-reopen-ok",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "missing-sdk-unrelated-commit-ok",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "missing-sdk-repair-commit-ok",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "explicit-default-analysis-0.018",
+      "pass": true,
+      "detail": {
+        "kind": "finite",
+        "seconds": 0.018
+      }
+    },
+    {
+      "id": "explicit-valid-analysis-0.06",
+      "pass": true,
+      "detail": {
+        "kind": "finite",
+        "seconds": 0.06
+      }
+    },
+    {
+      "id": "below-min-validation-rejects",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "above-max-validation-rejects",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "nan-validation-rejects",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "infinity-validation-rejects",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "null-validation-rejects",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Parameter burst.duration is invalid or outside its range."
+        }
+      }
+    },
+    {
+      "id": "option-a-rejects-missing",
+      "pass": true,
+      "detail": {
+        "code": "INVALID_GRAPH",
+        "message": "Node burst is missing required parameter duration (anae.noise-burst@0.1.0)."
+      }
+    },
+    {
+      "id": "option-b-fills-missing",
+      "pass": true,
+      "detail": [
+        {
+          "nodeId": "burst",
+          "parameterId": "duration",
+          "value": 0.018,
+          "moduleId": "anae.noise-burst",
+          "moduleVersion": "0.1.0"
+        }
+      ]
+    },
+    {
+      "id": "option-b-filled-graph-opens",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "option-b-filled-analysis-0.018",
+      "pass": true,
+      "detail": {
+        "kind": "finite",
+        "seconds": 0.018
+      }
+    },
+    {
+      "id": "option-b-filled-save-reopen-stores-value",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "valid-graph-unchanged",
+      "pass": true,
+      "detail": {
+        "optionBChanged": false,
+        "optionAFailures": 0,
+        "graphUnchanged": true
+      }
+    },
+    {
+      "id": "sdk-rejects-invalid-values",
+      "pass": true,
+      "detail": [
+        {
+          "id": "below-min",
+          "value": 0.004,
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        },
+        {
+          "id": "above-max",
+          "value": 0.081,
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst.duration is invalid or outside its range."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        },
+        {
+          "id": "nan",
+          "value": "NaN",
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Invalid parameter."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        },
+        {
+          "id": "infinity",
+          "value": "Infinity",
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Invalid parameter."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        },
+        {
+          "id": "null",
+          "value": "null",
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Invalid parameter."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        },
+        {
+          "id": "node-add-below-min",
+          "value": 0.004,
+          "ok": false,
+          "error": {
+            "code": "INVALID_GRAPH",
+            "message": "Parameter burst-2.duration is invalid or outside its range."
+          },
+          "revisionBefore": 0,
+          "revisionAfter": 0
+        }
+      ]
+    }
+  ],
+  "passed": true,
+  "render": "see run-chrome.mjs"
+}
