@@ -1,74 +1,30 @@
-# 开发路线（按验收推进，不按日期承诺）
+# ANAE 开发路线
 
-ANAE 从游戏音效和程序化游戏音频起步。开发从基础 DSP 和 SoundGraph 语言规则开始，再以复合模块和声音资产充实可复用的社区库。 [架构指导思想](ARCHITECTURE.md#架构指导思想)
+2026-12-05 整理。**目前在 M04，唯一在做的产品目标是从一句话生成一份能辨认的五秒洗衣机声。** 浏览器里的手动编辑和 Agent 草稿流程已经跑通。正式 Studio 可以并行准备，正式接入等原型交接。 [当前状态](STATUS.md) · [执行顺序](development/tasks/README.md)
 
-## 当前开发顺序
+## M01 到 M06
 
-ANAE 音频编辑器已能自由摆放节点、接线、调参并试听。当前实际进度以 [STATUS](STATUS.md) 为准。每一步的负责人与前置验收见[编号任务索引](development/tasks/README.md)。
+日期取自 Git 和验收记录。预计工期是前置条件满足后所需的工作日，用来排顺序，开工时再确认。M03 的准备可以与 M04 并行。历史任务卡继续用原编号，避免旧链接和提交失去对应。
 
-项目负责人可先读[升级说明](development/soundgraph-upgrade-overview.md)，了解这次升级会带来的操作变化、实施顺序和旧工程的验收办法。
+| 阶段 | 做什么 | 时间与状态 | 怎样算过 |
+| --- | --- | --- | --- |
+| **M01 声音原型** | 浏览器播放、停播和导出 WAV。用激光短声验证参数、文字与声音评分，以及有限次数的搜索。原 M0 作为本阶段前置。 | 2026-11-29 至 11-30，技术验证完成，留有一组人工盲听。 | 同一工程能复跑试听和 WAV，短音评分及搜索有可复查的结果。 [播放](development/tasks/m0-01-preview.md) · [试听对照](development/tasks/m1-05-initialization-comparison.md) |
+| **M02 核心与手动编辑器** | 建立 SoundGraph、引擎和共用 SDK。支持手动接线、调参、锁定、撤销、试听、保存和导出。验证旧工程、素材及子图。 | 2026-11-30 至 12-04，手动编辑原型技术通过。正式 v4 工程接线待审批，按独立任务推进。 | 从空画布做一个两层声音，保存后用新的浏览器配置重开，核对图、素材和 WAV。 [手动验收](development/tasks/m2-31-manual-prototype-acceptance.md) · [v4 接入](development/tasks/m2-52-formal-project-editor-entry.md) |
+| **M03 正式 Studio** | Developer B 负责正式画布、工程面板和任务反馈。先做能独立运行的模拟工作台，再接真实 SDK 和渲染。 | 本分支只有 Studio 协作说明。B 可并行试用现有编辑器和准备 Mock。估计准备 2–4 个工作日，交接后最小真实接入 5–10 个工作日。 | Mock 能脱离密钥运行并重放事件。真实 Studio 能打开授权示例，手动改图、试听和导出，并显示真实 Agent 草稿。Advanced 的正式验收依赖 M05。 [Studio Mock](development/tasks/sk-020-studio-mock.md) · [正式验收](development/tasks/m3-07-studio-acceptance.md) |
+| **M04 文本 Agent** | 在现有编辑器里完成文字规划、受限建图、草稿渲染、局部编辑、应用和撤销。 | 2026-12-04 起已打通真实文本流程，正在解决生成音质。下一张工作单估计 1–3 个工作日，另等人工试听。 | 第一关是关闭专用配方后生成五秒洗衣机，盲听能认出持续翻滚，工程能重开。随后再验证陌生声音、必要的局部编辑和失败次数。 [普通入口](development/tasks/m4-08e-plan-driven-generation.md) · [阶段通过条件](development/tasks/m4-08-agent-prototype-acceptance.md) |
+| **M05 评价、优化与交接** | 在真实 WAV 上接入 CLAP 评分、受限参数搜索和候选对照。比较实际改善，整理可复用资产和正式 Studio 的交接基线。 | M01 已有相关研究，但本分支没有验收完整 Advanced 流程。等 M04 文本质量通过后排期。首批评价到交接粗估 5–10 个工作日，资产库单独评审。 | 在预留样例上对照原版与优化版，记录耗时、可听差异和锁定保护。A、B 用同一提交复跑，签认交接。 [Advanced](development/tasks/m4-11-advanced-mode.md) · [盲听](development/tasks/m4-12-benchmark-and-listening.md) · [交接](development/tasks/m4-13-prototype-handoff.md) |
+| **M06 发布与接入** | 完成最小安装包、授权示例、文档、持续集成和许可审查。官方插件与分轨作为现有发布准备项，外部宿主按独立任务验收。 | 已有契约 CI 和本地插件验证。首版未发布，根许可证待确认。候选范围确认且前置验收通过后粗估 5–10 个工作日。 | 新用户从干净环境安装并走通快速上手。维护者核对依赖和素材许可、示例、兼容说明与回归结果，项目负责人批准发布。 [发布验收](development/tasks/m6-08-release-review.md) |
 
-普通编辑器的真实文本 Agent 已跑通草稿、试听、应用、撤销和导出。打铁和护盾的配方选择与局部追问已复验。下一轮先显示建图前的声音设计计划，再逐层制作并显示画布草稿，最后用实际音频验收洗衣机和没有现成配方的机械声。材质图引导编辑按媒体评审结果接续。 [当前任务表](development/tasks/README.md#当前顺序)
+<a id="m6--开源发布"></a>
 
-声音变体试用和手动编辑器技术验收通过。正式工程格式、听感和 Agent 主开发的放行留在各自的评审点。 [后续编辑器任务](development/tasks/README.md#后续编辑器任务)
+## 开工顺序
 
-1. 审计现有 Core 和 Web Audio。评审 SoundGraph 兼容升级，保留可运行的编辑器和旧工程。 [审计与升级提案](development/soundgraph-upgrade.md)
-2. 按评审结果补齐兼容读取、编译、子图与公开参数。在现有渲染后端验收两个运行实例及旧工程兼容。
-3. 稳定 Core 和公共 SDK。在 [M2-31](development/tasks/m2-31-manual-prototype-acceptance.md) 验收手动制作、试听、导出和重开。共同契约支持可独立复跑的 Mock 示例。
-4. M4 在同一编辑器交付 Agent 的真实改图、任务 SDK、多轮编辑、音频评价、优化与声音程序复用。先验证真实文本服务、正常画布草稿和实际 WAV。各项开工顺序见 [Agent 任务索引](development/tasks/README.md#agent-后续验收)。
-5. Developer A 交付通过复验的 Core、Agent、示例与公共接口。M4-13 后 Developer B 接入正式 ANAE Studio。B 可提前基于已评审的契约准备 Mock UI、主题、交互原型及插件示例。
-6. 完成游戏音效案例、可复用声音程序库、开源发布与插件接口验证。跨平台 Runtime 和专业宿主按后续产品阶段推进。
+1. **把一个声音做好。** 参考已经能持续发声的手工图，由普通入口生成可编辑草稿。让翻滚在中段和尾段都能听见，并和水声、电机一起试听。回传一份生成版和一份手工参考的同响度 WAV，让 Developer B 先听后看来源。
+2. **再验证能否推广。** 第一份通过以后，再用陌生机械声和少量重复请求看方法能否复用，同时复验局部编辑。已有错误记录留在任务卡，按是否影响用户操作排优先级。
+3. **再接评价、正式工作台和发布。** M05 完成实际音频对照和交接，M03 接正式运行时。M06 按最终发布范围验收。B 的 Mock 和试用可以提前进行。
 
-## 原型与前端交接
-
-A 在 ANAE 编辑器中复验三条路径。用户可以手动编辑、试听和导出，可以让 Agent 改图并试听结果，也可以在 Advanced 模式下对真实音频评分和搜索参数。手动编辑和 Agent 共用 SoundGraph 与公共 SDK，所以草稿、参数和连线能在同一张画布上检查。
-
-在 [M4-13](development/tasks/m4-13-prototype-handoff.md) 中，A 和 B 确认用于交接的提交、公共契约和示例工程。B 从该基线认领 M3-01，随后两人接入真实运行时。 [公共契约](contracts/README.md) · [Developer A 路线](development/developer-a-roadmap.md) · [Developer B 交接单](development/developer-b-handoff.md)
+旧索引将原 M5-01 至 M5-05 并入 M4-09 至 M4-13。上表用 M05 表示这条评价与交接路线，具体任务继续引用现有卡片。 [历史任务索引](development/tasks/history.md)
 
 ## 长期产品阶段
 
-| 阶段 | 交付重点 |
-| --- | --- |
-| 1. 声音设计 | ANAE Core、ANAE Agent 和 ANAE Studio。实际渲染、评价与人工试听通过后，发布高质量游戏音效案例与开放声音程序库。 |
-| 2. 游戏运行时 | ANAE Runtime SDK、ANAE for Godot、ANAE for Unity。宿主可加载参数化 SoundAsset，经公开参数驱动多实例程序化音频。 |
-| 3. 专业音频 | 优先验证 ANAE VST3 Plugin 作为运行时。验证宿主自动化、采样率与缓冲区、MIDI、复音和音色设计。FL Studio 等 DAW 保留 WAV 分轨和独立 FLP 适配探索。 |
-| 4. 生态 | 扩展插件生态、社区声音程序库、领域包、更多后端和专业应用。 |
-
-## 大型工作台前的技术验证
-
-按小阶段验收 CLAP 相似度、可调激光合成、有限预算搜索，以及随机初始化、LLM 初始化、LLM 初始化后优化三组结果。导出 WAV、参数、指标和搜索记录并完成人工试听。这些验证为整体原型的评价链路提供输入。验证细节见[技术可行性报告](research/technical-feasibility.md)。
-
-## M0 — 第一个真实声音
-M0-01 在 Vue 3 + Vite + TypeScript 实验页用原生 Web Audio 播放和停止声音。M0-02 让用户通过 SDK 保存一次合法的 SoundGraph 修改，再听到新版本。离线导出和模型评分在 M1 验证。
-
-## M1 — 声音设计原型
-M1-01 导出真实 WAV。M1-02 衡量 CLAP 对短扫频是否有可复现的评分信号。M1-03 完成参数化激光声，M1-04 验证搜索，M1-05 对比三种初始化方案并交付试听材料。后续用少量机械音、电子音色和交互提示验证原语。明确合成和授权素材的使用，人工试听确认原型可继续优化。
-
-## M2 — 核心 SDK
-设计有版本的 SoundGraph JSON、模块描述与注册表、端口连接、DAG 拓扑排序、共享编译器、宏参数和带种子的变体。提供人和 Agent 共用的图编辑操作及校验。验收时注册一个金属共振模块，通过通用查询读到描述和参数范围，将它接入工程并在浏览器中渲染。检查无效连接、越界参数、锁定范围、峰值、时长和固定种子重渲染。
-
-## M3 — Studio 工作台
-专业音频工作台提供可视化节点编辑、参数面板、波形/频谱、试听、撤销/重做、JSON/WAV 导出和变体生成。验收时纯手工完成并保存一个声音工程，再重新打开检查连线、参数和试听结果。
-
-## M4 — Agent 模式
-SoundGraph 升级和 Core 稳定性验收后，先通过 FastAPI、Pydantic 和受限工具调用验证生成和增量编辑。Qwen Omni 是默认候选模型。Provider 抽象用于接入 DeepSeek 和其他模型，各自声明可接受的输入。API 密钥由后端管理。Agent 通过 `list_modules`、`describe_module` 发现原生模块和子图，用通用操作修改 SoundGraph。验证一句话生成可试听工程、局部锁定、后续编辑、修订差异、取消与超时。用实际音频、DSP 测量和可选 CLAP 评价候选，用 Optimizer 完成受限的参数搜索。
-
-验收时对同一条指令切换「自动提交」。开启时，Agent 完成试听和修订后提交工程新版本。关闭时，画布上仍有实际草稿与可播放结果，用户点击「应用」后才生成新版本。测试取消、校验失败以及提交时工程版本已改变的情况。
-
-### Advanced 模式与音频评价
-在 Agent 模式上，将前置验证过的 CLAP 和 Optimizer 接入共享浏览器渲染流程，评测计算支持可选 GPU 加速。通过任务 ID 回传试听音频，在允许的参数范围内进行受限次数的反馈修改，保留候选与版本。用 DSP 指标和人工听评检验改动。验收时检查锁定声层的工程差异和独立渲染，再用未参与调参的音效提示、客观指标和随机顺序盲听比较模板、Agent 和 Advanced。没有证明反馈有益时如实记录。
-
-### 多模态输入与声音变体
-
-1. 以已验证的真实文本流程为基线。评审媒体与工具接口后，用 Qwen Omni 实测文字、图片、参考音频的组合输入及工具调用。复用现有模型和 DSP。
-2. 在文本生成具备可用基线后接入图片生成及单一材质的局部修改。再用同一段脚步和四种地面图生成可编辑变体，每个候选都能试听、调参和导出。
-3. 在同一声源和材质上比较两种空间图片引导的混响、早期反射和滤波，保留实际 WAV 与设计来源。视频输入在图片和音频链路通过后，另验关键帧、动作时序及处理预算。
-
-[Agent Specification](contracts/agent-specification.md) · [Agent SDK Specification](contracts/agent-sdk-specification.md) · [实施顺序](development/tasks/README.md#多模态声音设计)
-
-### 声音程序复用与 Agent 发布准备
-
-让 Agent 从已试听的工程封装子图，再在新工程发现和调用它。用户库保存可独立重开的声音资产和有种子的变体。第三方用公开 SDK 和示例跑通离线演示与真实任务后，Agent 交付材料进入项目发布评审。 [任务与验收](development/tasks/README.md#agent-sdk声音程序复用与交付)
-
-## M6 — 开源发布
-发布范围包括英文 README、Quickstart、示例工程、SDK 文档、插件教程、CI、开源许可和素材来源。用实际游戏声音验证 Domain Pack 和可复用子图库。正式发布前确认代码及资产许可。WAV 分轨和 FL Studio 探索按自身验收推进。
+图片、参考音频和材质变体沿媒体评审与文本质量通过条件推进。游戏 Runtime、Godot 和 Unity、VST3、FL Studio 项目适配各有独立可行性与版本验收。其中的实验项目不计入当前文本样例是否过关。 [多模态](development/tasks/history.md#多模态声音设计) · [外部适配](development/tasks/history.md#开源发布与后续适配)

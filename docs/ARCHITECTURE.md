@@ -12,6 +12,8 @@ ANAE 是面向可编辑、可复用声音程序的开源音频引擎。游戏音
 
 当前浏览器编辑器通过 SDK 改图并使用 Web Audio 试听、监测和导出。SoundGraph 和 Core 负责数据与事务校验。SDK 校验当前修订，将快照交给渲染器。Web Audio 渲染器把快照编译成自己的内部信号描述。可发现子图、统一公开参数和通用运行实例是待评审的升级目标。 [STATUS](STATUS.md) · [架构审计](development/soundgraph-upgrade.md)
 
+当前文本 Agent 由浏览器编辑器编排。模型返回计划和受限的建图建议，浏览器使用 SDK 建草稿并通过 Web Audio 发声。 [当前 Agent 流程图](development/agent-current-flow.md)
+
 ## 系统边界
 
 沿用 Monorepo 和模块化单体。浏览器现有入口组装 Core、SDK 和 Web Audio 渲染器。Agent 与评价服务以后可以部署在同一后端，通过公开接口交换任务、工程补丁和音频产物。研发期 CLAP 已有独立浏览器入口和本地命令。 [架构决策](adr/0001-contract-first-modular-monolith.md)
