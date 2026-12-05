@@ -1,6 +1,7 @@
 import type { Result } from "../../../packages/contracts/src/index.ts";
 import type { AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import { parseProposal } from "../../../packages/agent-tools/src/index.ts";
+import type { SoundPlan } from "./plan.ts";
 
 /**
  * Text provider adapter. The backend sends the API key in the request header
@@ -37,6 +38,12 @@ export interface ProviderInput {
   readonly instruction: string;
   readonly graph: GraphSummary;
   readonly signal: AbortSignal;
+  /** M4-08e: the validated design plan for this task, when the host sends one. */
+  readonly plan?: SoundPlan;
+  /** M4-08e ablation: legacy prompt, or the features-first prompt. */
+  readonly promptVersion?: "legacy" | "features";
+  /** M4-20b: thinking effort for this call. Omitted keeps the provider default. */
+  readonly reasoningEffort?: "none" | "low";
 }
 
 export interface ProviderReply {
@@ -44,11 +51,20 @@ export interface ProviderReply {
   readonly model: string;
   readonly latencyMs: number;
   readonly rawText: string;
+  /** Provider-reported usage, when the response carries it. */
+  readonly usage?: TokenUsage;
 }
 
 export interface TextProvider {
   readonly id: string;
   complete(input: ProviderInput): Promise<Result<ProviderReply>>;
+  /** Optional: one plain-text round-trip for the design-plan step. */
+  completeText?(input: ProviderInput, systemPrompt: string): Promise<Result<{ content: string; model: string; latencyMs: number; usage?: TokenUsage }>>;
+}
+
+/** Catalog entries in the reserved recipe namespace. */
+export function isRecipeEntry(entry: { readonly id: string }): boolean {
+  return entry.id.startsWith("anae.recipe.");
 }
 
 export interface ProviderEnv {
@@ -85,10 +101,15 @@ export const agentSystemPrompt = [
 
 function recipePrompt(recipes: readonly ModuleCatalogEntry[]): string {
   if (recipes.length === 0) return agentSystemPrompt;
+  const recipeDescriptions: Record<string, string> = {
+    "anae.recipe.forge": "blacksmith strike and metal ring",
+    "anae.recipe.shield": "energy shield expansion and sustain",
+    "anae.recipe.washer": "five second washing machine run with motor hum, tumbling, water and shell layers",
+  };
   return [
     agentSystemPrompt,
     "This editor also offers the following sound recipes under graph.catalog.",
-    ...recipes.map(entry => `${entry.id}: ${entry.id === "anae.recipe.forge" ? "blacksmith strike and metal ring" : "energy shield expansion and sustain"}.`),
+    ...recipes.map(entry => `${entry.id}: ${recipeDescriptions[entry.id] ?? "known sound recipe"}.`),
     'For a matching instruction, return {"tools":[{"tool":"add-node","nodeId":"recipe","moduleId":"<recipe id from the catalog>","moduleVersion":"<version from the catalog>","parameters":{}}]}.',
     "Use only the advertised recipes and their listed parameters. A recipe must be the only tool in the response.",
     "On an empty graph, create a matching recipe with the requested parameter values. Use ordinary tools for sounds outside the recipes.",
@@ -100,6 +121,26 @@ function recipePrompt(recipes: readonly ModuleCatalogEntry[]): string {
 
 function failure(code: "INTERNAL" | "INVALID_SCHEMA" | "UNSUPPORTED_CAPABILITY" | "CANCELLED", message: string): Result<never> {
   return { ok: false, error: { code, message } };
+}
+
+/**
+ * M4-08e: the build prompt. The legacy prompt is the pre-plan text; the
+ * features-first variant asks for each planned layer before trimming the graph;
+ * the plan itself is appended only when the host sent a validated one.
+ */
+export function buildPrompt(recipes: readonly ModuleCatalogEntry[], input: Pick<ProviderInput, "plan" | "promptVersion">): string {
+  const parts = [recipePrompt(recipes)];
+  if (input.promptVersion === "legacy") return parts.join("\n");
+  parts.push(
+    "The host may send a validated sound design plan with the request.",
+    "When a plan is present, first implement the audible features it asks for, then keep the graph as small as you can without dropping a planned layer.",
+    "Give every planned layer its own audio path and name its nodes with the plan layer id as the prefix, for example motor-osc or shell-band.",
+  );
+  if (input.plan !== undefined) {
+    parts.push(`Design plan (validated by the host): ${JSON.stringify(input.plan)}`);
+    parts.push("Build the plan's layers in the order given. A layer you cannot express with the offered modules stays out; never merge two planned layers into one chain.");
+  }
+  return parts.join("\n");
 }
 
 /**
@@ -139,21 +180,30 @@ export interface OpenAiCompatibleOptions {
   readonly timeoutMs: number;
   readonly fetchImpl?: typeof fetch;
   readonly qwenOmniText?: boolean;
+  /** M4-20c: ask an OpenAI-compatible provider for a JSON object body. */
+  readonly jsonMode?: boolean;
 }
 
 export const qwenOmniTextRequest = {
   modalities: ["text"], reasoning_effort: "none", stream: true, stream_options: { include_usage: true },
 };
 
-export async function readQwenOmniText(response: Response): Promise<{ content: string; model: string | undefined }> {
+export interface TokenUsage {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+}
+
+export async function readQwenOmniText(response: Response): Promise<{ content: string; model: string | undefined; usage?: TokenUsage }> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
-    throw new Error("Expected a Qwen text stream.");
+    throw new Error(`Expected a Qwen text stream (HTTP ${response.status}, ${response.headers.get("content-type") ?? "no content-type"}).`);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
   let content = "";
   let model: string | undefined;
+  let usage: TokenUsage | undefined;
   let bytes = 0;
   let finished = false;
 
@@ -162,11 +212,18 @@ export async function readQwenOmniText(response: Response): Promise<{ content: s
     const data = line.slice(5).trim();
     if (data === "[DONE]") return true;
     const chunk = JSON.parse(data) as {
-      error?: unknown; model?: string;
+      error?: unknown; model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       choices?: { delta?: { content?: string }; finish_reason?: string }[];
     };
     if (chunk.error) throw new Error("Qwen reported a stream error.");
     if (typeof chunk.model === "string") model = chunk.model;
+    if (chunk.usage !== null && typeof chunk.usage === "object" && typeof chunk.usage.prompt_tokens === "number") {
+      usage = {
+        promptTokens: chunk.usage.prompt_tokens,
+        completionTokens: chunk.usage.completion_tokens ?? 0,
+        totalTokens: chunk.usage.total_tokens ?? 0,
+      };
+    }
     const choice = chunk.choices?.[0];
     if (typeof choice?.delta?.content === "string") content += choice.delta.content;
     if (choice?.finish_reason) finished = choice.finish_reason === "stop";
@@ -187,12 +244,12 @@ export async function readQwenOmniText(response: Response): Promise<{ content: s
       for (const line of lines) {
         if (readLine(line)) {
           if (!finished) throw new Error("Qwen text stream did not finish successfully.");
-          return { content, model };
+          return { content, model, ...(usage === undefined ? {} : { usage }) };
         }
       }
     }
     if (!finished) throw new Error("Qwen text stream did not finish successfully.");
-    return { content, model };
+    return { content, model, ...(usage === undefined ? {} : { usage }) };
   } finally {
     await reader.cancel().catch(() => undefined);
   }
@@ -229,65 +286,105 @@ function resolveOmittedModuleVersions(proposal: unknown, catalog: readonly Modul
 export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions): TextProvider {
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+
+  /** One chat round-trip, shared by the proposal path and the plan path. */
+  async function postChat(
+    messages: readonly { readonly role: "system" | "user"; readonly content: string }[], signalIn: AbortSignal,
+    reasoningEffort?: "none" | "low",
+  ): Promise<Result<{ content: string; model: string; latencyMs: number; usage?: TokenUsage }>> {
+    const started = Date.now();
+    const timeout = AbortSignal.timeout(options.timeoutMs);
+    let signal: AbortSignal;
+    try {
+      signal = AbortSignal.any([signalIn, timeout]);
+    } catch {
+      signal = timeout;
+    }
+    let response: Response;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        ...(options.qwenOmniText || options.jsonMode ? { redirect: "error" as const } : {}),
+        headers: { "content-type": "application/json", authorization: `Bearer ${options.apiKey}` },
+        body: JSON.stringify({
+          model: options.model,
+          temperature: 0,
+          ...(options.qwenOmniText
+            ? { ...qwenOmniTextRequest, ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }) }
+            : {}),
+          ...(options.jsonMode === true ? {
+            response_format: { type: "json_object" },
+            thinking: { type: reasoningEffort === "low" ? "enabled" : "disabled" },
+            ...(reasoningEffort === "low" ? { reasoning_effort: "low" } : {}),
+          } : {}),
+          messages,
+        }),
+        signal,
+      });
+    } catch (error) {
+      if (signalIn.aborted) return failure("CANCELLED", "The provider request was cancelled.");
+      if (timeout.aborted) return failure("INTERNAL", `timeout: provider did not answer within ${options.timeoutMs} ms.`);
+      return failure("INTERNAL", `Provider request failed: ${error instanceof Error ? error.name : "unknown error"}.`);
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 401 || response.status === 403) {
+        return failure("INTERNAL", `provider authentication failed (${response.status}).`);
+      }
+      return failure("INTERNAL", `Provider responded with HTTP ${response.status}.`);
+    }
+    let content: string | undefined;
+    let model = options.model;
+    let usage: TokenUsage | undefined;
+    try {
+      if (options.qwenOmniText) {
+        const stream = await readQwenOmniText(response);
+        content = stream.content;
+        model = stream.model ?? model;
+        usage = stream.usage;
+      } else {
+        const body = await response.json() as {
+          model?: unknown;
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+        };
+        content = contentOf(body);
+        if (typeof body?.model === "string") model = body.model;
+        if (typeof body?.usage?.prompt_tokens === "number") {
+          usage = {
+            promptTokens: body.usage.prompt_tokens,
+            completionTokens: body.usage.completion_tokens ?? 0,
+            totalTokens: body.usage.total_tokens ?? 0,
+          };
+        }
+      }
+    } catch (error) {
+      if (signalIn.aborted) return failure("CANCELLED", "The provider request was cancelled.");
+      if (timeout.aborted) return failure("INTERNAL", `timeout: provider did not answer within ${options.timeoutMs} ms.`);
+      const detail = error instanceof Error ? ` (${error.message})` : "";
+      return failure("INVALID_SCHEMA", options.qwenOmniText
+        ? `Provider text stream is invalid${detail}.`
+        : `Provider reply is not JSON${detail}.`);
+    }
+    if (content === undefined) return failure("INVALID_SCHEMA", "Provider reply has no assistant content.");
+    return { ok: true, value: { content, model, latencyMs: Date.now() - started, ...(usage === undefined ? {} : { usage }) } };
+  }
+
   return {
     id: "openai-compatible",
+    async completeText(input: ProviderInput, systemPrompt: string): Promise<Result<{ content: string; model: string; latencyMs: number; usage?: TokenUsage }>> {
+      return postChat([
+        { role: "system", content: systemPrompt },
+        { role: "user", content: JSON.stringify({ instruction: input.instruction, graph: input.graph }) },
+      ], input.signal, input.reasoningEffort);
+    },
     async complete(input: ProviderInput): Promise<Result<ProviderReply>> {
-      const started = Date.now();
-      const recipes = input.graph.catalog?.filter(entry => entry.id === "anae.recipe.forge" || entry.id === "anae.recipe.shield") ?? [];
-      const timeout = AbortSignal.timeout(options.timeoutMs);
-      let signal: AbortSignal;
-      try {
-        signal = AbortSignal.any([input.signal, timeout]);
-      } catch {
-        signal = timeout;
-      }
-      let response: Response;
-      try {
-        response = await fetchImpl(endpoint, {
-          method: "POST",
-          ...(options.qwenOmniText ? { redirect: "error" as const } : {}),
-          headers: { "content-type": "application/json", authorization: `Bearer ${options.apiKey}` },
-          body: JSON.stringify({
-            model: options.model,
-            temperature: 0,
-            ...(options.qwenOmniText ? qwenOmniTextRequest : {}),
-            messages: [
-              { role: "system", content: recipePrompt(recipes) },
-              { role: "user", content: JSON.stringify({ instruction: input.instruction, graph: input.graph }) },
-            ],
-          }),
-          signal,
-        });
-      } catch (error) {
-        if (input.signal.aborted) return failure("CANCELLED", "The provider request was cancelled.");
-        if (timeout.aborted) return failure("INTERNAL", `timeout: provider did not answer within ${options.timeoutMs} ms.`);
-        return failure("INTERNAL", `Provider request failed: ${error instanceof Error ? error.name : "unknown error"}.`);
-      }
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        if (response.status === 401 || response.status === 403) {
-          return failure("INTERNAL", `provider authentication failed (${response.status}).`);
-        }
-        return failure("INTERNAL", `Provider responded with HTTP ${response.status}.`);
-      }
-      let content: string | undefined;
-      let model = options.model;
-      try {
-        if (options.qwenOmniText) {
-          const stream = await readQwenOmniText(response);
-          content = stream.content;
-          model = stream.model ?? model;
-        } else {
-          const body = await response.json() as { model?: unknown };
-          content = contentOf(body);
-          if (typeof body?.model === "string") model = body.model;
-        }
-      } catch {
-        if (input.signal.aborted) return failure("CANCELLED", "The provider request was cancelled.");
-        if (timeout.aborted) return failure("INTERNAL", `timeout: provider did not answer within ${options.timeoutMs} ms.`);
-        return failure("INVALID_SCHEMA", options.qwenOmniText ? "Provider text stream is invalid." : "Provider reply is not JSON.");
-      }
-      if (content === undefined) return failure("INVALID_SCHEMA", "Provider reply has no assistant content.");
+      const recipes = input.graph.catalog?.filter(entry => isRecipeEntry(entry)) ?? [];
+      const reply = await postChat([
+        { role: "system", content: buildPrompt(recipes, input) },
+        { role: "user", content: JSON.stringify({ instruction: input.instruction, graph: input.graph }) },
+      ], input.signal);
+      if (!reply.ok) return reply;
+      const { content, model, latencyMs, usage } = reply.value;
       let parsed: unknown;
       try {
         parsed = JSON.parse(content);
@@ -305,7 +402,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
       if (unofferedRecipe) return failure("UNSUPPORTED_CAPABILITY", "This client did not offer the requested sound recipe.");
       return {
         ok: true,
-        value: { tools: proposal.value.tools, model, latencyMs: Date.now() - started, rawText: content },
+        value: { tools: proposal.value.tools, model, latencyMs, rawText: content, ...(usage === undefined ? {} : { usage }) },
       };
     },
   };

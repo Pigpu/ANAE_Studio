@@ -3,6 +3,7 @@ import type { AgentTaskService } from "../../agent-runtime/src/service.ts";
 import type { AgentTaskRequest } from "../../agent-runtime/src/service.ts";
 import { sourceOf } from "../../agent-runtime/src/service.ts";
 import type { ModuleCatalogEntry } from "../../agent-runtime/src/provider.ts";
+import { parseSoundPlan } from "../../agent-runtime/src/plan.ts";
 
 /**
  * Minimal HTTP surface for the suggestion-only agent service. It deliberately
@@ -15,6 +16,11 @@ export interface ApiServerOptions {
   readonly providerId: string;
   readonly mode: "mock" | "real";
   readonly allowCors?: boolean;
+  /**
+   * M4-08e: the local Studio entry accepts the validated plan and the prompt
+   * variant. The standalone endpoints keep their old body shape and drop them.
+   */
+  readonly acceptPlan?: boolean;
   /** One-line structured logs; no request bodies, prompts or secrets. */
   readonly log?: (line: Record<string, unknown>) => void;
 }
@@ -98,7 +104,7 @@ function parseCatalog(value: unknown): ModuleCatalogEntry[] | string {
   return entries;
 }
 
-function parseTaskRequest(value: unknown): AgentTaskRequest | string {
+function parseTaskRequest(value: unknown, acceptPlan = false): AgentTaskRequest | string {
   if (!isRecord(value)) return "body must be a JSON object";
   if (typeof value.graphId !== "string" || value.graphId.length === 0) return "graphId is required";
   if (!Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return "expectedRevision must be a non-negative integer";
@@ -118,18 +124,32 @@ function parseTaskRequest(value: unknown): AgentTaskRequest | string {
     return "graph.output must be null or an endpoint";
   }
   const endpoint = output as { nodeId: string; portId: string } | null;
+  const summary = {
+    graphId: graph.graphId,
+    revision: graph.revision as number,
+    nodeCount: graph.nodeCount as number,
+    modules: graph.modules as readonly string[],
+    ...(catalog.length === 0 ? {} : { catalog }),
+    output: endpoint === null ? null : { nodeId: endpoint.nodeId, portId: endpoint.portId },
+  };
+  let plan: AgentTaskRequest["plan"];
+  if (acceptPlan && value.plan !== undefined) {
+    const parsed = parseSoundPlan(value.plan, catalog);
+    if (!parsed.ok) return `plan is invalid: ${parsed.error.message}`;
+    plan = parsed.value;
+  }
+  let promptVersion: AgentTaskRequest["promptVersion"];
+  if (acceptPlan && value.promptVersion !== undefined) {
+    if (value.promptVersion !== "legacy" && value.promptVersion !== "features") return "promptVersion must be legacy or features";
+    promptVersion = value.promptVersion;
+  }
   return {
     graphId: value.graphId,
     expectedRevision: value.expectedRevision as number,
     instruction: value.instruction,
-    graph: {
-      graphId: graph.graphId,
-      revision: graph.revision as number,
-      nodeCount: graph.nodeCount as number,
-      modules: graph.modules as readonly string[],
-      ...(catalog.length === 0 ? {} : { catalog }),
-      output: endpoint === null ? null : { nodeId: endpoint.nodeId, portId: endpoint.portId },
-    },
+    graph: summary,
+    ...(plan === undefined ? {} : { plan }),
+    ...(promptVersion === undefined ? {} : { promptVersion }),
   };
 }
 
@@ -166,7 +186,7 @@ export function createApiHandler(options: ApiServerOptions): RequestListener {
             send(400, { error: { code: "INVALID_SCHEMA", message: "Body must be valid JSON under 256 KiB." } });
             return;
           }
-          const request = parseTaskRequest(body);
+          const request = parseTaskRequest(body, options.acceptPlan === true);
           if (typeof request === "string") {
             send(400, { error: { code: "INVALID_SCHEMA", message: request } });
             return;
@@ -198,7 +218,13 @@ export function createApiHandler(options: ApiServerOptions): RequestListener {
               send(404, { error: snapshot.error });
               return;
             }
-            send(200, snapshot.value);
+            const value = snapshot.value;
+            if (options.acceptPlan === true || value.result?.usage === undefined) {
+              send(200, value);
+            } else {
+              const { usage: _localUsage, ...result } = value.result;
+              send(200, { ...value, result });
+            }
             return;
           }
           if (req.method === "GET" && suffix === "/events") {

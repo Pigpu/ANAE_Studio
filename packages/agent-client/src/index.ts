@@ -70,7 +70,13 @@ export interface TaskSnapshot {
   readonly provider: string;
   readonly source: AgentSource;
   readonly events: readonly ExecutionEvent[];
-  readonly result?: { readonly tools: unknown; readonly model: string; readonly latencyMs: number };
+  readonly result?: {
+    readonly tools: unknown;
+    readonly model: string;
+    readonly latencyMs: number;
+    /** M4-20b: provider-reported usage, when the provider returns it. */
+    readonly usage?: { readonly promptTokens: number; readonly completionTokens: number; readonly totalTokens: number };
+  };
   readonly error?: ContractError;
 }
 
@@ -235,6 +241,29 @@ export interface AgentTaskClientOptions {
 export interface CreateTaskInput {
   readonly instruction: string;
   readonly summary: AgentGraphSummary;
+  /**
+   * M4-08e: a plan the host already validated in this task. It travels as an
+   * optional field; a backend that does not know it ignores it, and only the
+   * local Studio entry accepts it for now.
+   */
+  readonly plan?: AgentSoundPlan;
+  /** M4-08e ablation: legacy prompt, features-first prompt, or plan-driven. */
+  readonly promptVersion?: "legacy" | "features";
+}
+
+export interface AgentSoundPlanLayer {
+  readonly id: string;
+  readonly name: string;
+  readonly role: string;
+  readonly motion: string;
+  readonly sharesRhythmWith?: string;
+  readonly modules: readonly string[];
+}
+
+export interface AgentSoundPlan {
+  readonly durationSeconds: number;
+  readonly summary: string;
+  readonly layers: readonly AgentSoundPlanLayer[];
 }
 
 export interface Suggestion {
@@ -290,6 +319,9 @@ function normalizeSnapshot(taskId: string, value: unknown): Result<TaskSnapshot>
             tools: (result as Record<string, unknown>).tools,
             model: typeof (result as Record<string, unknown>).model === "string" ? (result as { model: string }).model : "unknown",
             latencyMs: typeof (result as Record<string, unknown>).latencyMs === "number" ? (result as { latencyMs: number }).latencyMs : 0,
+            ...(typeof (result as Record<string, unknown>).usage === "object" && (result as Record<string, unknown>).usage !== null
+              ? { usage: (result as { usage: { promptTokens: number; completionTokens: number; totalTokens: number } }).usage }
+              : {}),
           },
         }),
       ...(record.error === undefined ? {} : { error: record.error as ContractError }),
@@ -343,6 +375,8 @@ export class AgentTaskClient {
           expectedRevision: input.summary.revision,
           instruction: input.instruction,
           graph: input.summary,
+          ...(input.plan === undefined ? {} : { plan: input.plan }),
+          ...(input.promptVersion === undefined ? {} : { promptVersion: input.promptVersion }),
         }),
         ...(signal === undefined ? {} : { signal }),
       });

@@ -130,7 +130,7 @@ test("local Studio entry logs one created and one succeeded terminal line", asyn
     const terminal = run.lines.find(line => line.event === "task.terminal")!;
     assert.equal(created.taskId, taskId);
     assert.equal(created.source, "real");
-    assert.equal(created.provider, "openai-compatible");
+    assert.equal(created.provider, "qwen");
     assert.equal(created.mode, "real");
     assert.equal(created.graphId, "empty-canvas");
     assert.equal(created.revision, 1);

@@ -145,19 +145,19 @@ test('a follow-up leaves omitted recipe parameters at their saved values', async
 
 test('an editor advertises the recipes it can actually turn into a draft', async () => {
   const blank = emptyGraph();
-  assert.deepEqual(recipeCatalogFor(blank).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield']);
+  assert.deepEqual(recipeCatalogFor(blank).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield', 'anae.recipe.washer']);
   const engine = await harness(blank);
   const built = valueOf(await buildDraftFromProposal(engine, 'recipe-test', forgeRequest({ ringSeconds: 0.8 })));
-  // The applied forge recipe can be adjusted, and the shield can still be
-  // appended to the same project.
-  assert.deepEqual(recipeCatalogFor(built.draft).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield']);
+  // The applied forge recipe can be adjusted, and the other recipes can still
+  // be appended to the same project.
+  assert.deepEqual(recipeCatalogFor(built.draft).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.shield', 'anae.recipe.washer']);
   // A graph whose forge-metal was replaced keeps the ids but breaks the recipe,
-  // so the forge is not advertised while the shield still fits.
+  // so the forge is not advertised while the others still fit.
   const different = { ...built.draft, nodes: built.draft.nodes.map(node => node.id === 'forge-metal' ? { ...node, moduleId: 'anae.gain' } : node) };
-  assert.deepEqual(recipeCatalogFor(different).map(item => item.id), ['anae.recipe.shield']);
+  assert.deepEqual(recipeCatalogFor(different).map(item => item.id), ['anae.recipe.shield', 'anae.recipe.washer']);
   // A project that already occupies a recipe node id cannot receive that recipe.
   const occupied = { ...blank, nodes: [{ id: 'shield-hold', moduleId: 'anae.gain', moduleVersion: '0.1.0', layerId: 'main', parameters: { gain: 0.5 } }] };
-  assert.deepEqual(recipeCatalogFor(occupied).map(item => item.id), ['anae.recipe.forge']);
+  assert.deepEqual(recipeCatalogFor(occupied).map(item => item.id), ['anae.recipe.forge', 'anae.recipe.washer']);
   const invalid = parseRecipeRequest({ tool: 'add-node', nodeId: 'recipe', moduleId: 'anae.recipe.forge', moduleVersion: '9.0.0' });
   assert.ok(invalid && !invalid.ok);
 });
@@ -234,4 +234,47 @@ test('detection and curve helpers agree with what the builder writes', () => {
   assert.equal(expand.pitch.at(-1)?.timeSeconds, 0.45);
   assert.equal(expand.brightness.at(-1)?.value, 3200);
   assert.equal(shieldSustain(0.06).at(-1)?.timeSeconds, 1.9);
+});
+
+const washerRequest = (parameters: Record<string, number>) => ({
+  tools: [{ tool: 'add-node', nodeId: 'recipe', moduleId: 'anae.recipe.washer', moduleVersion: '0.1.0', parameters }],
+});
+
+test('the washer recipe builds four layers plus a master stage in five seconds', async () => {
+  const engine = await harness(emptyGraph());
+  const built = valueOf(await buildDraftFromProposal(engine, 'recipe-test', washerRequest({ drumRate: 0.9, shellLevel: 0.05 })));
+  assert.equal(built.recipe?.id, 'washer');
+  assert.equal(built.draft.nodes.length, 16);
+  assert.deepEqual(built.draft.output, { nodeId: 'washer-master', portId: 'audioOut' });
+  // Four sound layers plus the shared rhythm and mix stage run as five stages.
+  assert.deepEqual(built.layers?.map(layer => layer.id), ['motor', 'tumble', 'water', 'shell', 'mix']);
+  assert.ok(built.layers?.every(layer => layer.ok));
+  const master = built.draft.nodes.find(node => node.id === 'washer-master');
+  // The master fade ends at five seconds, which is what makes the render finite;
+  // the browser round measures the actual 240,000 frames.
+  assert.deepEqual(master?.envelopes?.gain?.at(-1), { timeSeconds: 5, value: 0 });
+});
+
+test('asking for a faster drum moves only the rumble rate and keeps the shell', async () => {
+  const first = await harness(emptyGraph());
+  const created = valueOf(await buildDraftFromProposal(first, 'recipe-test', washerRequest({ drumRate: 0.9, shellLevel: 0.05 })));
+  const second = await harness(created.draft);
+  const updated = valueOf(await buildDraftFromProposal(second, 'recipe-test', washerRequest({ drumRate: 1.3 })));
+  assert.equal(updated.recipe?.mode, 'update');
+  assert.deepEqual(updated.operations, [{ type: 'parameter.set', nodeId: 'washer-tumble-lfo', parameterId: 'rate', value: 1.3 }]);
+  assert.equal(updated.draft.nodes.find(node => node.id === 'washer-tumble-lfo')?.parameters.rate, 1.3);
+  const shell = updated.draft.nodes.find(node => node.id === 'washer-shell-gain');
+  const before = created.draft.nodes.find(node => node.id === 'washer-shell-gain');
+  assert.deepEqual(shell?.envelopes?.gain, before?.envelopes?.gain, 'the shell layer stays as it was');
+});
+
+test('changing both washer parameters produces two operations', async () => {
+  const first = await harness(emptyGraph());
+  const created = valueOf(await buildDraftFromProposal(first, 'recipe-test', washerRequest({ drumRate: 0.9, shellLevel: 0.05 })));
+  const second = await harness(created.draft);
+  const updated = valueOf(await buildDraftFromProposal(second, 'recipe-test', washerRequest({ drumRate: 1.2, shellLevel: 0.08 })));
+  assert.equal(updated.operations.length, 2);
+  assert.ok(updated.operations.some(operation => operation.type === 'parameter.set' && operation.nodeId === 'washer-tumble-lfo'));
+  const shell = updated.draft.nodes.find(node => node.id === 'washer-shell-gain');
+  assert.equal(shell?.envelopes?.gain?.[1]?.value, 0.08);
 });

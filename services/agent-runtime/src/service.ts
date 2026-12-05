@@ -3,6 +3,7 @@ import type {
 } from "../../../packages/contracts/src/index.ts";
 import type { AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import type { GraphSummary, ProviderReply, TextProvider } from "./provider.ts";
+import type { SoundPlan } from "./plan.ts";
 
 /**
  * Suggestion-only agent service: it talks to one text provider and publishes
@@ -28,6 +29,10 @@ export interface AgentTaskRequest {
   readonly expectedRevision: number;
   readonly instruction: string;
   readonly graph: GraphSummary;
+  /** M4-08e: the plan validated earlier in this task, when the host has one. */
+  readonly plan?: SoundPlan;
+  /** M4-08e ablation: which build prompt the provider should use. */
+  readonly promptVersion?: "legacy" | "features";
 }
 
 export interface AgentTaskResult {
@@ -36,6 +41,8 @@ export interface AgentTaskResult {
   readonly latencyMs: number;
   readonly rawText: string;
   readonly source: "provider";
+  /** Provider-reported token usage, when the provider returns it. */
+  readonly usage?: { readonly promptTokens: number; readonly completionTokens: number; readonly totalTokens: number };
 }
 
 export type AgentTaskStatus = "running" | "succeeded" | "failed" | "cancelled";
@@ -220,6 +227,8 @@ export class AgentTaskService implements ExecutionEventSource {
       reply = await this.provider.complete({
         instruction: state.request.instruction,
         graph: state.request.graph,
+        ...(state.request.plan === undefined ? {} : { plan: state.request.plan }),
+        ...(state.request.promptVersion === undefined ? {} : { promptVersion: state.request.promptVersion }),
         signal: state.controller.signal,
       });
     } catch (error) {
@@ -241,6 +250,7 @@ export class AgentTaskService implements ExecutionEventSource {
       latencyMs: reply.value.latencyMs,
       rawText: reply.value.rawText,
       source: "provider",
+      ...(reply.value.usage === undefined ? {} : { usage: reply.value.usage }),
     };
     this.append(state, event(state.id, state.events.length + 1, "agent.tool.finished", {
       callId: state.id,

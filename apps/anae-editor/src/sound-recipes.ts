@@ -68,7 +68,18 @@ const shield: SoundRecipe = {
   ],
 };
 
-export const soundRecipes: readonly SoundRecipe[] = [forge, shield];
+const washer: SoundRecipe = {
+  id: "washer",
+  moduleId: `${recipeModulePrefix}washer`,
+  name: "滚筒洗衣机运行",
+  summary: "五秒的电机低鸣、衣物翻滚、水声与机壳振动四层；滚筒快慢和机壳电平可调。",
+  parameters: [
+    { id: "drumRate", description: "滚筒翻滚节奏", unit: "Hz", minimum: 0.4, maximum: 1.6, default: 0.9 },
+    { id: "shellLevel", description: "机壳振动电平", unit: "linear", minimum: 0.02, maximum: 0.1, default: 0.05 },
+  ],
+};
+
+export const soundRecipes: readonly SoundRecipe[] = [forge, shield, washer];
 
 export function recipeFromModuleId(moduleId: string): SoundRecipe | undefined {
   return soundRecipes.find(recipe => recipe.moduleId === moduleId);
@@ -185,6 +196,70 @@ export function recipeNodes(recipe: SoundRecipe, parameters: Readonly<Record<str
       node("forge-mix", "anae.mixer", { inputs: 2 }),
     ];
   }
+  if (recipe.id === washer.id) {
+    const shell = round(parameters.shellLevel ?? 0.05, 4);
+    const drum = round(parameters.drumRate ?? 0.9);
+    return [
+      node("washer-motor", "anae.sawtooth", { frequency: 55 }, {
+        frequency: envelope([
+          { timeSeconds: 0, value: 44 },
+          { timeSeconds: 0.9, value: 56 },
+          { timeSeconds: 2.6, value: 54 },
+          { timeSeconds: 5, value: 51 },
+        ]),
+      }),
+      node("washer-motor-lp", "anae.lowpass", { frequency: 320, resonance: 3 }),
+      node("washer-motor-gain", "anae.gain", { gain: 0.42 }, {
+        gain: envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 0.7, value: 0.42 },
+          { timeSeconds: 4.4, value: 0.42 },
+          { timeSeconds: 5, value: 0 },
+        ]),
+      }),
+      node("washer-motor-lfo", "anae.lfo", { rate: 0.85, depth: 0.25 }),
+      node("washer-tumble-noise", "anae.white-noise", {}),
+      node("washer-tumble-band", "anae.bandpass", { frequency: 220, q: 0.8 }),
+      node("washer-tumble-gain", "anae.gain", { gain: 0.16 }, {
+        gain: envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 0.6, value: 0.16 },
+          { timeSeconds: 4.3, value: 0.14 },
+          { timeSeconds: 5, value: 0 },
+        ]),
+      }),
+      node("washer-tumble-lfo", "anae.lfo", { rate: drum, depth: 0.55 }),
+      node("washer-water-noise", "anae.white-noise", {}),
+      node("washer-water-band", "anae.bandpass", { frequency: 900, q: 0.7 }),
+      node("washer-water-gain", "anae.gain", { gain: 0.06 }, {
+        gain: envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 1, value: 0.06 },
+          { timeSeconds: 4.2, value: 0.05 },
+          { timeSeconds: 5, value: 0 },
+        ]),
+      }),
+      node("washer-shell-noise", "anae.white-noise", {}),
+      node("washer-shell-band", "anae.bandpass", { frequency: 1450, q: 1.2 }),
+      node("washer-shell-gain", "anae.gain", { gain: shell }, {
+        gain: envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 1.2, value: shell },
+          { timeSeconds: 4.2, value: shell },
+          { timeSeconds: 5, value: 0 },
+        ]),
+      }),
+      node("washer-mix", "anae.mixer", { inputs: 4 }),
+      node("washer-master", "anae.gain", { gain: 0.85 }, {
+        gain: envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 0.4, value: 0.85 },
+          { timeSeconds: 4.6, value: 0.85 },
+          { timeSeconds: 5, value: 0 },
+        ]),
+      }),
+    ];
+  }
   const expand = parameters.expandSeconds ?? 0.45;
   const curves = shieldExpansion(expand);
   return [
@@ -216,6 +291,28 @@ export function recipeConnections(recipe: SoundRecipe): { readonly connections: 
         wire("forge-ring-mix", "forge-ring-gain", "audioOut", "forge-mix", "in2"),
       ],
       output: { nodeId: "forge-mix", portId: "audioOut" },
+    };
+  }
+  if (recipe.id === washer.id) {
+    return {
+      connections: [
+        wire("washer-motor-lp", "washer-motor", "audioOut", "washer-motor-lp", "audioIn"),
+        wire("washer-motor-level", "washer-motor-lp", "audioOut", "washer-motor-gain", "audioIn"),
+        wire("washer-motor-mix", "washer-motor-gain", "audioOut", "washer-mix", "in1"),
+        wire("washer-motor-mod", "washer-motor-lfo", "controlOut", "washer-motor-gain", "modulationIn"),
+        wire("washer-tumble-band", "washer-tumble-noise", "audioOut", "washer-tumble-band", "audioIn"),
+        wire("washer-tumble-level", "washer-tumble-band", "audioOut", "washer-tumble-gain", "audioIn"),
+        wire("washer-tumble-mix", "washer-tumble-gain", "audioOut", "washer-mix", "in2"),
+        wire("washer-tumble-mod", "washer-tumble-lfo", "controlOut", "washer-tumble-gain", "modulationIn"),
+        wire("washer-water-band", "washer-water-noise", "audioOut", "washer-water-band", "audioIn"),
+        wire("washer-water-level", "washer-water-band", "audioOut", "washer-water-gain", "audioIn"),
+        wire("washer-water-mix", "washer-water-gain", "audioOut", "washer-mix", "in3"),
+        wire("washer-shell-band", "washer-shell-noise", "audioOut", "washer-shell-band", "audioIn"),
+        wire("washer-shell-level", "washer-shell-band", "audioOut", "washer-shell-gain", "audioIn"),
+        wire("washer-shell-mix", "washer-shell-gain", "audioOut", "washer-mix", "in4"),
+        wire("washer-mix-master", "washer-mix", "audioOut", "washer-master", "audioIn"),
+      ],
+      output: { nodeId: "washer-master", portId: "audioOut" },
     };
   }
   return {
@@ -266,6 +363,19 @@ export function detectRecipe(graph: SoundGraph): { readonly recipe: SoundRecipe;
       const decay = metal?.parameters.decay;
       return { recipe, parameters: { ringSeconds: typeof decay === "number" ? decay : recipe.parameters[0]!.default } };
     }
+    if (recipe.id === washer.id) {
+      const lfo = graph.nodes.find(node => node.id === "washer-tumble-lfo");
+      const shell = graph.nodes.find(node => node.id === "washer-shell-gain");
+      const rate = lfo?.parameters.rate;
+      const level = shell?.envelopes?.gain?.[1]?.value ?? shell?.parameters.gain;
+      return {
+        recipe,
+        parameters: {
+          drumRate: typeof rate === "number" ? rate : 0.9,
+          shellLevel: typeof level === "number" ? level : 0.05,
+        },
+      };
+    }
     const rise = graph.nodes.find(node => node.id === "shield-rise");
     const holdGain = graph.nodes.find(node => node.id === "shield-hold-gain");
     const pitch = rise?.envelopes?.frequency;
@@ -279,6 +389,37 @@ export function detectRecipe(graph: SoundGraph): { readonly recipe: SoundRecipe;
     };
   }
   return null;
+}
+
+/** Layers of a recipe, used to build and show a draft one layer at a time. */
+export interface RecipeLayerGroup {
+  readonly id: Id;
+  readonly name: string;
+  readonly nodeIds: readonly Id[];
+}
+
+export function recipeLayerGroups(recipe: SoundRecipe): readonly RecipeLayerGroup[] {
+  if (recipe.id === forge.id) {
+    return [
+      { id: "strike", name: "短击", nodeIds: ["forge-strike", "forge-click", "forge-click-gain"] },
+      { id: "ring", name: "金属余响", nodeIds: ["forge-metal", "forge-ring-gain"] },
+      { id: "mix", name: "总混音", nodeIds: ["forge-mix"] },
+    ];
+  }
+  if (recipe.id === washer.id) {
+    return [
+      { id: "motor", name: "电机低鸣", nodeIds: ["washer-motor", "washer-motor-lp", "washer-motor-gain", "washer-motor-lfo"] },
+      { id: "tumble", name: "衣物翻滚", nodeIds: ["washer-tumble-noise", "washer-tumble-band", "washer-tumble-gain", "washer-tumble-lfo"] },
+      { id: "water", name: "水声", nodeIds: ["washer-water-noise", "washer-water-band", "washer-water-gain"] },
+      { id: "shell", name: "机壳振动", nodeIds: ["washer-shell-noise", "washer-shell-band", "washer-shell-gain"] },
+      { id: "mix", name: "共享节奏与总混音", nodeIds: ["washer-mix", "washer-master"] },
+    ];
+  }
+  return [
+    { id: "expansion", name: "展开", nodeIds: ["shield-rise", "shield-rise-gain", "shield-band", "shield-band-gain", "shield-bright"] },
+    { id: "sustain", name: "持续层", nodeIds: ["shield-hold", "shield-motion", "shield-hold-gain"] },
+    { id: "mix", name: "总混音", nodeIds: ["shield-mix"] },
+  ];
 }
 
 /**
@@ -301,6 +442,35 @@ export function recipeUpdateOperations(
     if (metal !== undefined && metal.parameters.decay !== next) {
       operations.push({ type: "parameter.set", nodeId: "forge-metal", parameterId: "decay", value: next });
       changed.push(`forge-metal.decay ${metal.parameters.decay} → ${next}`);
+    }
+    return { operations, changed };
+  }
+  if (recipe.id === washer.id) {
+    // Only the parameter the user asked about moves; a request that leaves the
+    // shell alone must leave the shell layer untouched.
+    if (request.providedParameters.includes("drumRate")) {
+      const next = round(request.parameters.drumRate ?? 0.9);
+      const lfo = graph.nodes.find(node => node.id === "washer-tumble-lfo");
+      if (lfo !== undefined && lfo.parameters.rate !== next) {
+        operations.push({ type: "parameter.set", nodeId: "washer-tumble-lfo", parameterId: "rate", value: next });
+        changed.push(`washer-tumble-lfo.rate ${lfo.parameters.rate} → ${next}`);
+      }
+    }
+    if (request.providedParameters.includes("shellLevel")) {
+      const level = round(request.parameters.shellLevel ?? 0.05, 4);
+      const shell = graph.nodes.find(node => node.id === "washer-shell-gain");
+      if (shell !== undefined) {
+        const points = envelope([
+          { timeSeconds: 0, value: 0 },
+          { timeSeconds: 1.2, value: level },
+          { timeSeconds: 4.2, value: level },
+          { timeSeconds: 5, value: 0 },
+        ]);
+        if (JSON.stringify(shell.envelopes?.gain) !== JSON.stringify(points)) {
+          operations.push({ type: "envelope.set", nodeId: "washer-shell-gain", parameterId: "gain", points });
+          changed.push(`washer-shell-gain.gain → ${level}`);
+        }
+      }
     }
     return { operations, changed };
   }

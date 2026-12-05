@@ -67,6 +67,8 @@ flowchart LR
 
 Agent 的长期任务编排、框架依赖和复评条件见 [ADR 0006 提案](adr/0006-agent-task-orchestration.md)。
 
+当前工作台的规划与建图请求、声层如何落实、深度思考和供应商的接入顺序见 [Agent 编排、深度思考与模型供应商](development/agent-orchestration-and-providers.md)。
+
 ### 多模态声音设计
 
 Agent SDK 提交文本和带角色的媒体引用。后端在任务上下文中验证资源、授权和所选 Provider 的输入能力。视觉和参考音频分析产出声源、接触材质和空间传播的设计依据。编排器将计划转成受限 SDK 工具建议，Studio 在基线工程副本中试听与渲染。用户确认后才写入正式工程。图片或视频的分析结果随任务与候选流转。确认用于播放的参考音频由编辑器按工程素材保存。 [Agent Specification](contracts/agent-specification.md) · [Agent SDK Specification](contracts/agent-sdk-specification.md)

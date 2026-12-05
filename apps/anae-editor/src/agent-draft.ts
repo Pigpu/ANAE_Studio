@@ -6,7 +6,7 @@ import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
 import { parseProposal, parseToolCalls, type AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import {
-  detectRecipe, parseRecipeRequest, recipeConnections, recipeDescription, recipeNodes, recipePresent,
+  detectRecipe, parseRecipeRequest, recipeConnections, recipeDescription, recipeLayerGroups, recipeNodes, recipePresent,
   recipeUpdateOperations, type RecipeDraftInfo, type RecipeRequest,
 } from "./sound-recipes.ts";
 
@@ -33,6 +33,8 @@ export interface DraftResult {
   readonly summary: string;
   /** Set when the draft came from a known sound recipe. */
   readonly recipe?: RecipeDraftInfo;
+  /** Per-layer outcome of the staged build, in the order the layers ran. */
+  readonly layers?: readonly DraftLayerResult[];
 }
 
 export const DRAFT_INSTRUCTION = "在输出前加一个增益，把音量调低";
@@ -160,11 +162,74 @@ function resolvePorts(
   return { ok: true, value: { inputs: inputs.value, outputs: description.outputs } };
 }
 
+export interface DraftStage {
+  readonly id: Id;
+  readonly name: string;
+  readonly operations: readonly GraphOperation[];
+}
+
+export interface DraftLayerResult {
+  readonly id: Id;
+  readonly name: string;
+  readonly ok: boolean;
+  readonly nodeIds: readonly Id[];
+  readonly operationCount: number;
+  readonly error?: string;
+}
+
 /**
- * Apply a validated operation batch to a copy of the source graph. The copy
- * goes through the public SDK engine entry (`createPreviewEngine.apply`), so
- * the editor's own engine is only ever read, never written.
+ * Apply validated operation batches to a copy of the source graph one stage at
+ * a time. The copy goes through the public SDK engine entry
+ * (`createPreviewEngine.apply`), so the editor's own engine is only ever read,
+ * never written, and a failure names the stage that broke.
  */
+async function applyStagesToCopy(
+  source: SoundGraph, modules: readonly NodeDefinition[], graphId: Id, stages: readonly DraftStage[],
+): Promise<Result<{ draft: SoundGraph; layers: DraftLayerResult[] }>> {
+  const draftCore = createAnaeCore(
+    JSON.parse(JSON.stringify(source)) as SoundGraph,
+    modules,
+    { allowNodeLock: true, allowLayerLock: true },
+  );
+  if (!draftCore.ok) return draftCore;
+  const draftEngine = createPreviewEngine(draftCore.value, {
+    async startPreview() {
+      return {
+        ok: true,
+        value: { stop() { /* drafts are not previewed through this engine */ }, finished: Promise.resolve({ ok: true, value: undefined }) },
+      };
+    },
+  });
+  let current = source;
+  const layers: DraftLayerResult[] = [];
+  for (const stage of stages) {
+    if (stage.operations.length === 0) continue;
+    const applied = await draftEngine.apply({
+      schemaVersion: "0.2.0",
+      type: "graph.apply",
+      // One command id per stage: the Core rejects a reused id with new edits.
+      commandId: `agent-draft-${stage.id}`,
+      graphId,
+      expectedRevision: current.revision,
+      operations: stage.operations as [GraphOperation, ...GraphOperation[]],
+    });
+    if (!applied.ok) {
+      layers.push({
+        id: stage.id, name: stage.name, ok: false, nodeIds: [], operationCount: stage.operations.length,
+        error: `${applied.error.code} · ${applied.error.message}`,
+      });
+      return failure("INVALID_GRAPH", `第 ${layers.length} 层「${stage.name}」失败：${applied.error.code} · ${applied.error.message}`);
+    }
+    current = applied.value;
+    layers.push({
+      id: stage.id, name: stage.name, ok: true, operationCount: stage.operations.length,
+      nodeIds: stage.operations.flatMap(operation => operation.type === "node.add" ? [operation.node.id] : []),
+    });
+  }
+  return { ok: true, value: { draft: current, layers } };
+}
+
+/** Single batch that keeps the SDK's own error codes (used by recipe updates). */
 async function applyOperationsToCopy(
   source: SoundGraph, modules: readonly NodeDefinition[], graphId: Id, operations: readonly GraphOperation[],
 ): Promise<Result<SoundGraph>> {
@@ -309,7 +374,11 @@ export async function buildDraft(
   ].filter(part => part.length > 0).join("；");
   return {
     ok: true,
-    value: { source: source.value, draft: draft.value, operations, calls: safeCalls, summary },
+    value: {
+      source: source.value, draft: draft.value, operations, calls: safeCalls, summary,
+      // Ordinary proposals have no plan layers; they run as one generated group.
+      layers: [{ id: "generated", name: "生成", ok: true, nodeIds: addedNodes, operationCount: operations.length }],
+    },
   };
 }
 
@@ -340,15 +409,19 @@ async function buildRecipeDraft(
     if (operations.length === 0) {
       return failure("INVALID_GRAPH", `${recipe.name}配方已经是这些参数，没有需要修改的地方。`);
     }
-    const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
-    if (!draft.ok) return draft;
+    const staged = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
+    if (!staged.ok) return staged;
     const infoValue = info("update");
+    const changedLayer: DraftLayerResult = {
+      id: "update", name: "配方参数", ok: true, nodeIds: [], operationCount: operations.length,
+    };
     return {
       ok: true,
       value: {
-        source: source.value, draft: draft.value, operations, calls,
+        source: source.value, draft: staged.value, operations, calls,
         summary: `${recipeDescription(infoValue)}：调整${changed.join("、")}`,
         recipe: infoValue,
+        layers: [changedLayer],
       },
     };
   }
@@ -372,18 +445,44 @@ async function buildRecipeDraft(
     ...connections.map(connection => ({ type: "connection.add" as const, connection })),
     { type: "output.set", output },
   ];
-  const draft = await applyOperationsToCopy(source.value, modules.value, graphId, operations);
-  if (!draft.ok) return draft;
+  // The plan's layers become real build stages: each stage carries the nodes of
+  // one layer plus the wires that land on them, so a failure names the layer.
+  const groups = recipeLayerGroups(recipe);
+  const stages: DraftStage[] = groups.map((group, index) => {
+    const own = new Set(group.nodeIds);
+    const last = index === groups.length - 1;
+    return {
+      id: group.id,
+      name: group.name,
+      operations: operations.filter(operation => {
+        if (operation.type === "node.add") return own.has(operation.node.id);
+        if (operation.type === "connection.add") return own.has(operation.connection.to.nodeId);
+        return last && operation.type === "output.set";
+      }),
+    };
+  });
+  const staged = await applyStagesToCopy(source.value, modules.value, graphId, stages);
+  if (!staged.ok) return staged;
   const infoValue = info("create");
   const kept = source.value.nodes.length;
   return {
     ok: true,
     value: {
-      source: source.value, draft: draft.value, operations, calls,
-      summary: `${recipeDescription(infoValue)}：新增 ${nodes.length} 个节点、${connections.length} 条连线，输出改为 ${output.nodeId}${kept === 0 ? '' : `；保留已有 ${kept} 个节点`}`,
+      source: source.value, draft: staged.value.draft, operations, calls,
+      summary: `${recipeDescription(infoValue)}：按 ${groups.length} 层新增 ${nodes.length} 个节点、${connections.length} 条连线，输出改为 ${output.nodeId}${kept === 0 ? '' : `；保留已有 ${kept} 个节点`}`,
       recipe: infoValue,
+      layers: staged.value.layers,
     },
   };
+}
+
+/** M4-08d: apply one trusted repair batch to an already built draft. */
+export async function applyDraftRepair(
+  engine: DraftEngine, source: SoundGraph, operations: readonly GraphOperation[],
+): Promise<Result<SoundGraph>> {
+  const modules = await engine.listModules();
+  if (!modules.ok) return modules;
+  return applyOperationsToCopy(source, modules.value, source.graphId, operations);
 }
 
 /**

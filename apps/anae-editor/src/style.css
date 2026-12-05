@@ -334,3 +334,16 @@
 .agent-compare-status{margin:0;color:#b8e0cf}
 .agent-duration-note{margin:0;color:#9fb6b0;font-size:12px}
 .agent-recipe{margin:0;color:#cfe3b0;font-size:12px}
+.agent-plan,.agent-layers{display:grid;gap:4px;padding:8px;border:1px solid #3c5150;border-radius:6px;background:#16211f}
+.agent-plan-layers,.agent-layers ol{margin:0;padding-left:18px;display:grid;gap:2px;font-size:12px;color:#cfe3dc}
+.agent-plan-layers small,.agent-plan-status,.agent-plan-summary{color:#96aaa6;font-size:12px}
+.agent-layers li.done{color:#b8e0cf}
+.agent-layers li.error{color:#f0a0a0}
+.layer-active{outline:2px solid #a8e3c8;outline-offset:2px}
+.agent-thinking{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:#cfe3dc}
+.agent-thinking-toggle{display:flex;gap:6px;align-items:center;cursor:pointer}
+.agent-thinking-note{color:#96aaa6}
+.agent-coverage ol{margin:0;padding-left:18px;display:grid;gap:2px;font-size:12px}
+.agent-coverage li.complete{color:#b8e0cf}
+.agent-coverage li.missing,.agent-coverage li.disconnected{color:#f3c98b}
+.agent-coverage{display:grid;gap:4px;padding:8px;border:1px solid #3c5150;border-radius:6px;background:#16211f}
