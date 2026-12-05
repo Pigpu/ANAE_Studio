@@ -2,7 +2,19 @@
 
 - **负责人** A，Tech Leader 独立复验。
 - **前置** [M4-08b](m4-08b-washer-workbench.md)、[M4-08c](m4-08c-agent-render-feedback.md)。
-- **状态** 五秒共享节奏的手工正反例已独立复验，修正了与计划无关的控制连线也可能通过的问题。真实生成的节奏、追问和削波仍需稳定验证。
+- **状态** 2026-12-05 独立验收：削波修正通过替身验证，分层节奏存在误报。公共峰值字段待评审，机械声人工试听待完成。
+
+## 2026-12-05 · 电平与分层节奏独立验收
+
+以 `71663dd` 上的 Programmer 工作区为输入，在独立 Chrome 使用脚本化替身。两路满电平正弦的量化前峰值从 1.906 降到 0.850。点击「试听草稿」进入播放状态。正式工程在应用前保持修订 0。草稿与应用后 WAV 都是 48 kHz 单声道、96,000 帧，PCM 峰值 0.85007，满刻度样本和不同样本均为 0。应用后的图含 `draft-trim`，一次撤销到修订 2，恢复到只有 `osc`。正常峰值 0.250 不触发修正，锁定声层拒绝建议并保持修订 1。结论覆盖一个过载例和两个回归例。
+
+**分层节奏未通过。** 本轮真实 Qwen 的洗衣机翻滚层起伏 0.0 dB，水声层 8.0 dB。另用两条独立的 220 Hz 和 440 Hz 正弦做替身，各自施加 1 Hz 电平起伏，覆盖表和共享控制证据均为空。调用 `checkStems` 后，两层及混音都测到 9.35 dB 起伏，结果为 `complete`。在编辑器里，分层结果会覆盖 `checkRhythm` 的 `missing-control`。此外，`renderStemVerdict` 只收集声明 `sharesRhythmWith` 的层。只有一端声明时，另一层可能缺少渲染证据，并被报为静音。抽层也会清空时间线，事件触发的声音需要单独验证。
+
+**公共契约待评审。** `RenderResult.peak` 进入了公共类型，`render.completed` 也引用此类型。用 0.2.0 的 `RenderResult` Schema 校验含 `peak: 0.85` 的结果，明确报 `Additional properties are not allowed ('peak' was unexpected)`。现有的 11 项契约测试未覆盖该形状。Developer B 复核 GUI 消费者影响前，先评估由现有 Web Audio 适配层提供本机峰值的做法。需要扩展公共接口时按原流程提审。
+
+**返修验收。** 先核对计划中的每对声层是否由同一个可达输出的控制源驱动，再量两层及混音。共享控制缺失、提取失败、实际静音和周期不合分别报告。加入共用控制正例，以及独立控制同速、单向声明、时间线发声、一路不动而混音在动的确定性回归。保留过载、正常电平、锁定、应用和撤销回归。最后在 Studio 用实际 WAV 试听，确认五秒内听到持续翻滚、水声和电机。 [普通入口与追问](m4-08e-plan-driven-generation.md#2026-12-05--普通入口与局部追问独立验收)
+
+本机证据位于 `work/tech-leader-m408f/`，含 `level-repair.json`、`regressions.json` 及其导出的 WAV。真实请求和人工试听的证据见 M4-08e。
 
 ## 2026-12-05 · 节奏正反例独立复验
 
@@ -111,4 +123,75 @@ node work/prog-m408b/shield-check.mjs
 ```powershell
 node work/prog-m408e2/rhythm-render.mjs   # 渲染两个夹具并跑节奏检查
 node work/prog-m408e2/runs.mjs off 3      # 真实模型洗衣机与打印机
+```
+﻿
+## 2026-12-05 · 按量化前峰值修电平（本轮）
+
+### 改动与公共接口影响
+
+- 渲染器在编码 PCM16 之前算出所有通道的最大绝对值，作为 `RenderResult.peak` 返回；`packages/contracts` 的 `RenderResult` 增加可选字段 `peak?: number`。
+- 影响说明：这是**新增可选字段**，不改现有字段、错误码或工程格式。旧渲染器不返回时，编辑器退回用 PCM 峰值判断（面板只写「峰值」，无法得知超限多少）；Studio 与旧工程不需要迁移；协作者读取该字段前需判断是否存在。公共契约由 A 维护、B 复核，本轮把说明记在这里，待复核。
+- 草稿检查改为用 `peak` 判断削波并按 `0.85 / peak` 计算修正增益，修正后重新渲染再量一次；面板显示「量化前峰值 1.906 → 0.850」。
+
+### 实测（脚本化替身：两个满电平正弦相加）
+
+| 步骤 | 结果 |
+| --- | --- |
+| 修正前 | 量化前峰值 1.906；PCM 里超限样本被夹到满刻度 |
+| 修正 | 在输出前加一级 0.446 的增益（= 0.85 / 1.906） |
+| 修正后 | 峰值 0.850、满刻度样本 0 |
+| 草稿与应用后 | 各 96,000 帧（2 秒）、峰值 0.8501、逐样本一致（0 个不同） |
+| 应用后的图 | 含 `draft-trim`，说明修正并入提交 |
+| 一次撤销 | 修订 2，只剩 `osc` |
+
+回归：正常电平（脚本默认增益 0.25）峰值 0.250，没有触发修正；锁定声层得到 `LOCKED_SCOPE · calls[0].layerId main is locked`，草稿不生成、修订不变。
+
+### 测试
+
+`npm test` 485 项；`node --test tests/anae-editor/draft-check.test.ts` 5 项；编辑器与整套构建通过。
+
+### 复跑
+
+```powershell
+npm run dev:studio -- --port 5180 --strictPort
+npm run dev:agent-api:mock
+chrome.exe --headless=new --remote-debugging-port=9333 --user-data-dir=work/prog-m408f/chrome about:blank
+node work/prog-m408f/level-repair.mjs
+node work/prog-m408f/regressions.mjs
+```
+
+WAV 与 JSON 在 `work/prog-m408f/`（`level-draft.wav`、`level-applied.wav`、`level-repair.json`、`regressions.json`）。
+﻿
+## 2026-12-05 · 分层渲染与节奏缺口（本轮）
+
+### 改动
+
+- 新增 `layer-stem.ts`：把某一层的节点、它的控制源和下游第一个汇合节点抽成可渲染的小图，工程本身不动。
+- 新增 `stem-check.ts`：分别量每一层的单独渲染与总混音，给出 `complete`／`silent-layer`／`still-layer`／`unrelated-motion`／`missing-control`。面板显示「节奏检查」并用分层结论替换混音结论，附各层起伏。
+- 检查顺序：先看结构（一条控制输出驱动两个调制输入），再逐层渲染，最后判混音是否仍明显。
+
+### 实测
+
+| 用例 | 结论 |
+| --- | --- |
+| 真实 Qwen 洗衣机（第 1 次） | 节奏缺口：衣物翻滚单独渲染后几乎无声（RMS 低于 −60 dB） |
+| 真实 Qwen 洗衣机（第 3 次） | 节奏缺口：衣物翻滚起伏 0.0 dB、相关 0.00，单独渲染后没有随节奏起伏 |
+| 真实 Qwen 打印机（第 1 次） | 节奏缺口：齿轮咔哒声单独渲染后几乎无声 |
+| 手工夹具 `washer-rhythm` | 已实现：两层各自 1.3 dB 起伏、共用约 0.6 秒周期，混音仍有 1.3 dB |
+
+反例（单测覆盖）：一层静音 → `silent-layer`；一层不动而混音在动 → `still-layer`；两层各自动但周期不同 → `unrelated-motion`。
+
+### 未完成
+
+- 本轮 6 次真实生成里没有一次洗衣机通过节奏检查：模型把翻滚做成一击即衰的噪声脉冲，单独渲染几乎无声，或整段不动。面板能指出缺口，但「用户听得到滚筒翻动」这一条还没达成。
+- 「滚筒快一点，机壳声保持原样」本轮未重跑真实模型。
+
+### 测试
+
+`tests/anae-editor/stem-check.test.ts` 5 项通过；`npm test` 485 项。
+
+### 复跑
+
+```powershell
+node work/prog-m408e2/runs.mjs off 2   # 真实生成，面板会打印分层结论
 ```
