@@ -64,3 +64,23 @@ The CLAP experiment has its own browser entry and Python scoring flow. See [benc
 - [Roadmap](docs/ROADMAP.md) and [development tasks](docs/development/tasks/README.md)
 - [Contributor guide](CONTRIBUTING.md) and [Coding Agent instructions](AGENTS.md)
 - [Research references and license review](docs/research/paper-analysis.md)
+
+## Design
+
+### ANAE Core
+
+Core manages the editable graph and its revision history. Each edit is a structured transaction. Core checks module versions, parameters, connections, locks, and the expected revision before applying the batch. A rejected batch leaves the graph intact. The SDK takes a validated snapshot to the rendering backend. The browser prototype uses Web Audio for live preview and offline export. [Core technical report](docs/development/reports/anae-core.md) · [Core SDK](docs/contracts/core-sdk.md)
+
+### SoundGraph and Sub SoundGraph
+
+SoundGraph is the portable data model for a sound program. It describes versioned modules, typed connections, parameters, automation, timeline events, layers, and output. Studio displays and edits this graph. The renderer executes a plan derived from it.
+
+A Sound Subgraph packages part of a graph behind named ports and exposed parameters. For example, a designer can package a filter and a gain stage, expose a tone control, and reuse the chain on different sounds. The current editor can open, edit, and save projects with reusable source subgraphs and independent instance parameters. M2-R is extending this to multiple audio inputs and outputs, control and event ports in both directions, nested definitions, and samples inside subgraphs. [SoundGraph technical report](docs/development/reports/soundgraph.md) · [Subgraph implementation plan](docs/development/m2-r-subgraph-implementation.md)
+
+### Agent-Native Design
+
+Studio and Agent edit the same SoundGraph through the public SDK. An Agent reads machine-readable module definitions, resolves ports and parameters by stable IDs, and proposes operations a person can inspect and edit in Studio. For example, two layers can share one modulation source. Because that relationship is represented by actual connections, a caller can find the shared source and change its rate without selecting nodes by display name. The SDK applies the same validation, lock, and revision rules to edits from either caller. [Architecture](docs/ARCHITECTURE.md) · [SoundGraph specification](docs/contracts/soundgraph.md)
+
+### Agent Framework
+
+The text prototype passes the request and project context to a local model service. It requests a sound plan, then asks the model for structured graph operations. Studio validates those operations and applies them to a draft copy through the SDK. The user can hear the rendered draft, export it, discard it, or apply it to the project. Once M2-R passes acceptance, M3 will compare complete structured graph generation, batched edits, and interactive tool calls on the same tasks. The comparison will measure how often the result runs and meets the design constraints, how much time and model usage it takes, and how the rendered sound is judged in listening tests. [Agent technical report](docs/development/reports/anae-agent.md) · [Agent SDK](docs/contracts/agent-sdk-specification.md)
