@@ -1,0 +1,279 @@
+{
+  "generatedAt": "2026-12-05T11:00:44.153Z",
+  "browser": "Chrome/158.0.8127.108",
+  "backendId": "webaudio",
+  "mode": "offline",
+  "rate": 48000,
+  "channels": 1,
+  "exportSeconds": 1,
+  "seed": 31415,
+  "nodeId": "burst",
+  "graphId": "m2r03-burst",
+  "cases": [
+    {
+      "id": "explicit-default",
+      "path": "direct",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.232635498046875,
+        "lastNonZero": 856
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      }
+    },
+    {
+      "id": "explicit-valid",
+      "path": "direct",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.51751708984375,
+        "lastNonZero": 2863
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      }
+    },
+    {
+      "id": "missing",
+      "path": "direct",
+      "opened": true,
+      "render": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      },
+      "duration": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      },
+      "exportDuration": {
+        "ok": false,
+        "error": {
+          "code": "INVALID_GRAPH",
+          "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+        }
+      }
+    },
+    {
+      "id": "missing-filled",
+      "path": "option-b",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.232635498046875,
+        "lastNonZero": 856
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      }
+    },
+    {
+      "id": "below-min",
+      "path": "direct",
+      "opened": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst.duration is invalid or outside its range."
+      }
+    },
+    {
+      "id": "above-max",
+      "path": "direct",
+      "opened": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst.duration is invalid or outside its range."
+      }
+    },
+    {
+      "id": "null",
+      "path": "direct",
+      "opened": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Parameter burst.duration is invalid or outside its range."
+      }
+    },
+    {
+      "id": "explicit-default-via-a",
+      "path": "option-a",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.232635498046875,
+        "lastNonZero": 856
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      }
+    },
+    {
+      "id": "explicit-default-via-b",
+      "path": "option-b",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.232635498046875,
+        "lastNonZero": 856
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.018
+        }
+      }
+    },
+    {
+      "id": "explicit-valid-via-a",
+      "path": "option-a",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.51751708984375,
+        "lastNonZero": 2863
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      }
+    },
+    {
+      "id": "explicit-valid-via-b",
+      "path": "option-b",
+      "opened": true,
+      "render": {
+        "ok": true,
+        "bytes": 96044,
+        "frames": 48000,
+        "peak": 0.51751708984375,
+        "lastNonZero": 2863
+      },
+      "duration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      },
+      "exportDuration": {
+        "ok": true,
+        "value": {
+          "kind": "finite",
+          "seconds": 0.06
+        }
+      }
+    }
+  ],
+  "comparisons": {
+    "validDirectEqualsOptionA": true,
+    "validDirectEqualsOptionB": true,
+    "nondefaultDirectEqualsOptionA": true,
+    "nondefaultDirectEqualsOptionB": true,
+    "filledEqualsExplicitDefault": true,
+    "optionARejectedMissing": true,
+    "optionAError": {
+      "code": "INVALID_GRAPH",
+      "message": "Node burst is missing required parameter duration (anae.noise-burst@0.1.0)."
+    },
+    "optionBFilledMissing": true,
+    "optionBFill": [
+      {
+        "nodeId": "burst",
+        "parameterId": "duration",
+        "value": 0.018,
+        "moduleId": "anae.noise-burst",
+        "moduleVersion": "0.1.0"
+      }
+    ],
+    "optionBFillOnValidGraph": false,
+    "directRenderOfMissing": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "Noise burst duration must be between 0.005 and 0.08 seconds."
+      }
+    }
+  }
+}

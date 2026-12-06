@@ -1,0 +1,96 @@
+{
+  "fileVersion": 1,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "washer-full",
+    "revision": 0,
+    "seed": 42,
+    "layers": [{ "id": "main", "name": "Main", "locked": false }],
+    "nodes": [
+      {
+        "id": "motor", "moduleId": "anae.sawtooth", "moduleVersion": "0.1.0", "layerId": "main",
+        "parameters": { "frequency": 55 },
+        "envelopes": {
+          "frequency": [
+            { "timeSeconds": 0, "value": 44 },
+            { "timeSeconds": 0.9, "value": 56 },
+            { "timeSeconds": 2.6, "value": 54 },
+            { "timeSeconds": 5, "value": 51 }
+          ]
+        }
+      },
+      { "id": "motor-lp", "moduleId": "anae.lowpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 320, "resonance": 3 } },
+      {
+        "id": "motor-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main",
+        "parameters": { "gain": 0.42 },
+        "envelopes": {
+          "gain": [
+            { "timeSeconds": 0, "value": 0 },
+            { "timeSeconds": 0.7, "value": 0.42 },
+            { "timeSeconds": 4.4, "value": 0.42 },
+            { "timeSeconds": 5, "value": 0 }
+          ]
+        }
+      },
+      { "id": "wobble", "moduleId": "anae.lfo", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "rate": 0.85, "depth": 0.38 } },
+      { "id": "drum-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "drum-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 190, "q": 0.9 } },
+      {
+        "id": "drum-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main",
+        "parameters": { "gain": 0.16 },
+        "envelopes": {
+          "gain": [
+            { "timeSeconds": 0, "value": 0 },
+            { "timeSeconds": 1.1, "value": 0.16 },
+            { "timeSeconds": 4.3, "value": 0.14 },
+            { "timeSeconds": 5, "value": 0 }
+          ]
+        }
+      },
+      { "id": "shell-noise", "moduleId": "anae.white-noise", "moduleVersion": "0.1.0", "layerId": "main", "parameters": {} },
+      { "id": "shell-band", "moduleId": "anae.bandpass", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "frequency": 1450, "q": 1.4 } },
+      {
+        "id": "shell-level", "moduleId": "anae.gain", "moduleVersion": "0.1.0", "layerId": "main",
+        "parameters": { "gain": 0.05 },
+        "envelopes": {
+          "gain": [
+            { "timeSeconds": 0, "value": 0 },
+            { "timeSeconds": 1.6, "value": 0.05 },
+            { "timeSeconds": 2.4, "value": 0.075 },
+            { "timeSeconds": 4.2, "value": 0.045 },
+            { "timeSeconds": 5, "value": 0 }
+          ]
+        }
+      },
+      { "id": "mix", "moduleId": "anae.mixer", "moduleVersion": "0.1.0", "layerId": "main", "parameters": { "inputs": 3 } }
+    ],
+    "connections": [
+      { "id": "motor-lp-in", "from": { "nodeId": "motor", "portId": "audioOut" }, "to": { "nodeId": "motor-lp", "portId": "audioIn" } },
+      { "id": "motor-level-in", "from": { "nodeId": "motor-lp", "portId": "audioOut" }, "to": { "nodeId": "motor-level", "portId": "audioIn" } },
+      { "id": "motor-mix", "from": { "nodeId": "motor-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in1" } },
+      { "id": "wobble-mod", "from": { "nodeId": "wobble", "portId": "controlOut" }, "to": { "nodeId": "motor-level", "portId": "modulationIn" } },
+      { "id": "drum-band-in", "from": { "nodeId": "drum-noise", "portId": "audioOut" }, "to": { "nodeId": "drum-band", "portId": "audioIn" } },
+      { "id": "drum-level-in", "from": { "nodeId": "drum-band", "portId": "audioOut" }, "to": { "nodeId": "drum-level", "portId": "audioIn" } },
+      { "id": "drum-mix", "from": { "nodeId": "drum-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in2" } },
+      { "id": "shell-band-in", "from": { "nodeId": "shell-noise", "portId": "audioOut" }, "to": { "nodeId": "shell-band", "portId": "audioIn" } },
+      { "id": "shell-level-in", "from": { "nodeId": "shell-band", "portId": "audioOut" }, "to": { "nodeId": "shell-level", "portId": "audioIn" } },
+      { "id": "shell-mix", "from": { "nodeId": "shell-level", "portId": "audioOut" }, "to": { "nodeId": "mix", "portId": "in3" } }
+    ],
+    "timeline": [],
+    "output": { "nodeId": "mix", "portId": "audioOut" }
+  },
+  "layout": {
+    "$output": { "x": 1250, "y": 110 },
+    "motor": { "x": 30, "y": 40 },
+    "motor-lp": { "x": 280, "y": 40 },
+    "motor-level": { "x": 530, "y": 40 },
+    "wobble": { "x": 280, "y": 300 },
+    "drum-noise": { "x": 30, "y": 470 },
+    "drum-band": { "x": 280, "y": 470 },
+    "drum-level": { "x": 530, "y": 470 },
+    "shell-noise": { "x": 30, "y": 720 },
+    "shell-band": { "x": 280, "y": 720 },
+    "shell-level": { "x": 530, "y": 720 },
+    "mix": { "x": 830, "y": 300 }
+  }
+}

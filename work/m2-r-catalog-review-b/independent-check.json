@@ -1,0 +1,38 @@
+{
+  "browser": "Chrome/158.0.8127.108",
+  "matchedWav": 8,
+  "matchedBaselineFrames": 48000,
+  "matchedFailureGraphs": 3,
+  "queryCases": [
+    {
+      "id": "verified-exact",
+      "status": "verified",
+      "reason": null
+    },
+    {
+      "id": "unmeasured-backend",
+      "status": "unverified",
+      "reason": "no-matching-measurement"
+    },
+    {
+      "id": "realtime",
+      "status": "unverified",
+      "reason": "scope-not-covered"
+    },
+    {
+      "id": "44100",
+      "status": "unverified",
+      "reason": "scope-not-covered"
+    },
+    {
+      "id": "stereo",
+      "status": "unverified",
+      "reason": "scope-not-covered"
+    }
+  ],
+  "seedInputs": [
+    "graph.seed",
+    "node.id",
+    "noise.color"
+  ]
+}

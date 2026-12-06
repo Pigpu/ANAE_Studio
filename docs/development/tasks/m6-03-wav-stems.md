@@ -1,7 +1,7 @@
 # M6-03 · WAV 分轨与参数清单
 
 - **负责人** B，A 评审。
-- **前置** [M5-05](m5-05-prototype-handoff.md)、[M2-25](m2-25-layers-and-solo.md)。
+- **前置** [M4-13](m4-13-prototype-handoff.md)、[M2-25](m2-25-layers-and-solo.md)。
 - **状态** 已规划。
 
 ## 执行交接

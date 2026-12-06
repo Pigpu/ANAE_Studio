@@ -1,7 +1,7 @@
 # M6-07 · 持续集成与发布候选回归
 
 - **负责人** A、B。
-- **前置** [M3-07](m3-07-studio-acceptance.md)、[M5-04](m5-04-benchmark-and-listening.md)、[M6-01](m6-01-official-and-example-plugins.md)。
+- **前置** [M3-07](m3-07-studio-acceptance.md)、[M4-12](m4-12-benchmark-and-listening.md)、[M6-01](m6-01-official-and-example-plugins.md)。
 - **状态** 已规划。
 
 ## 执行交接

@@ -25,6 +25,9 @@ const baseDefinitions: NodeDefinition[] = [
   ] },
   { id: "anae.white-noise", version: "0.1.0", description: "Seeded white noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
   { id: "anae.pink-noise", version: "0.1.0", description: "Seeded pink noise", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
+  { id: "anae.noise-burst", version: "0.1.0", description: "One short seeded noise impulse for impacts and resonator excitation", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "duration", description: "Length of the decaying noise burst", unit: "s", minimum: 0.005, maximum: 0.08, default: 0.018, automatable: false },
+  ] },
   { id: "anae.lowpass", version: "0.1.0", description: "Low-pass filter", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
     { id: "frequency", description: "Cutoff frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
     { id: "resonance", description: "Resonance", unit: "dB", minimum: -40, maximum: 40, default: 0, automatable: true },

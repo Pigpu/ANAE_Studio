@@ -1,7 +1,10 @@
 import type { Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import type { AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import { openEngine, previewEngineFor, takeWav, type EditorEngine } from "./engine.ts";
-import { DRAFT_INSTRUCTION, buildDraftFromProposal, mockToolCallsFor } from "./agent-draft.ts";
+import { buildDraftFromProposal, mockToolCallsFor } from "./agent-draft.ts";
+import {
+  AGENT_INSTRUCTION, buildGraphSummary, fetchSuggestion, sourceLabel, type AgentSource,
+} from "./agent-client.ts";
 
 /**
  * Local M4-02 sample: an external reply (built-in mock or the local test
@@ -103,7 +106,7 @@ async function measure(blob: Blob): Promise<WavMetrics> {
 }
 
 interface Suggestion {
-  readonly source: "mock" | "api";
+  readonly source: AgentSource;
   readonly provider: string;
   readonly model: string;
   readonly tools: readonly AgentToolCall[];
@@ -114,46 +117,24 @@ interface Suggestion {
 async function suggestionFrom(source: SoundGraph): Promise<Suggestion> {
   const apiBase = apiBaseInput.value.trim();
   if (apiBase.length === 0) {
-    const tools = valueOf(mockToolCallsFor(DRAFT_INSTRUCTION, source));
+    const tools = valueOf(mockToolCallsFor(AGENT_INSTRUCTION, source));
     return { source: "mock", provider: "built-in", model: "local-mock", tools };
   }
-  const modules = [...new Set(source.nodes.map(node => `${node.moduleId}@${node.moduleVersion}`))];
-  const response = await fetch(`${apiBase.replace(/\/+$/, "")}/agent/tasks`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      graphId: source.graphId,
-      expectedRevision: source.revision,
-      instruction: DRAFT_INSTRUCTION,
-      graph: { graphId: source.graphId, revision: source.revision, nodeCount: source.nodes.length, modules, output: source.output },
-    }),
+  const modules = valueOf(await engine.listModules());
+  const result = await fetchSuggestion({
+    endpoint: apiBase,
+    instruction: AGENT_INSTRUCTION,
+    summary: buildGraphSummary(source, modules),
   });
-  if (response.status !== 202) {
-    const detail = await response.text();
-    throw new Error(`后端拒绝任务：HTTP ${response.status} ${detail}`);
-  }
-  const accepted = await response.json() as { taskId: string };
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const snapshotResponse = await fetch(`${apiBase.replace(/\/+$/, "")}/agent/tasks/${encodeURIComponent(accepted.taskId)}`);
-    const snapshot = await snapshotResponse.json() as {
-      terminal: boolean;
-      status: string;
-      error?: { code: string; message: string };
-      result?: { tools: AgentToolCall[]; model: string; latencyMs: number };
-    };
-    if (snapshot.terminal) {
-      if (snapshot.status !== "succeeded" || snapshot.result === undefined) {
-        throw new Error(`后端任务结束于 ${snapshot.status}：${snapshot.error?.code ?? "UNKNOWN"} ${snapshot.error?.message ?? ""}`);
-      }
-      return {
-        source: "api", provider: "local-service", model: snapshot.result.model,
-        tools: snapshot.result.tools, taskId: accepted.taskId, latencyMs: snapshot.result.latencyMs,
-      };
-    }
-    await new Promise(resolve => setTimeout(resolve, 120));
-  }
-  throw new Error("等待后端任务超时。");
+  const value = valueOf(result);
+  return {
+    source: value.source,
+    provider: value.provider,
+    model: value.model,
+    tools: value.tools,
+    taskId: value.taskId,
+    latencyMs: value.latencyMs,
+  };
 }
 
 async function build() {
@@ -162,7 +143,7 @@ async function build() {
   try {
     say("正在获取建议并生成草稿…");
     const source = valueOf(await engine.readGraph("agent-draft"));
-    instructionNode.textContent = DRAFT_INSTRUCTION;
+    instructionNode.textContent = AGENT_INSTRUCTION;
     const suggestion = await suggestionFrom(source);
     callsNode.textContent = JSON.stringify({
       source: suggestion.source,
@@ -193,7 +174,7 @@ async function build() {
       draftRevision: built.draft.revision,
     }, null, 2);
     (window as unknown as Record<string, unknown>).__agentDraft = {
-      instruction: DRAFT_INSTRUCTION,
+      instruction: AGENT_INSTRUCTION,
       source: suggestion.source,
       provider: suggestion.provider,
       model: suggestion.model,
@@ -210,7 +191,7 @@ async function build() {
     };
     (window as unknown as Record<string, unknown>).__agentDraftError = undefined;
     say(sourceUnchanged
-      ? `草稿已生成（来源 ${suggestion.source}）：${built.summary}。原工程未变，修订 ${after.revision}。`
+      ? `草稿已生成（来源 ${sourceLabel(suggestion.source)}）：${built.summary}。原工程未变，修订 ${after.revision}。`
       : "警告：原工程在生成草稿后发生了变化。");
   } catch (error) {
     say(`生成草稿失败：${error instanceof Error ? error.message : String(error)}`);

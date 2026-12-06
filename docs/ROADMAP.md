@@ -1,62 +1,25 @@
-# 开发路线（按验收推进，不按日期承诺）
+# ANAE 开发路线
 
-ANAE 从游戏音效和程序化游戏音频起步。开发从基础 DSP 和 SoundGraph 语言规则开始，再以复合模块和声音资产充实可复用的社区库。 [架构指导思想](ARCHITECTURE.md#架构指导思想)
+**当前主线是 M2-R SoundGraph 架构返修。** 首批程序参考图和 v4 普通打开入口已复验。下一步完成多路音频、控制、事件、嵌套和内部采样，交付公共 SDK 及普通画布子图编辑，验收后进入 M3。 [当前状态](STATUS.md) · [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务)
 
-## 当前开发顺序
+## M1 到 M6
 
-ANAE 音频编辑器已能自由摆放节点、接线、调参并试听。当前实际进度以 [STATUS](STATUS.md) 为准。每一步的负责人与前置验收见[编号任务索引](development/tasks/README.md)。
+| 里程碑 | 制作内容 | 时间与状态 | 验收 |
+| --- | --- | --- | --- |
+| **M1 · ANAE Core** | 基础声音节点、模块注册、渲染、工程修改与公共 SDK。早期声音原型是验证这些能力的样例。 | 2026-11-29 起开发。现有浏览器引擎和 SDK 已支撑手动编辑与 Agent 草稿。 | 注册一个模块，通过 SDK 接线、改参、试听和导出 WAV。越界参数、非法连线和锁定范围按契约拒绝。 [第一条试听链路](development/tasks/m0-01-preview.md) · [模块发现](development/tasks/m2-01-module-discovery.md) · [公共契约](contracts/README.md) |
+| **M2 · SoundGraph IR** | 定义可保存和可执行的声音图，包括版本、节点、端口、时间线、调制和执行计划。验证子图、公开参数与旧工程兼容。 | 2026-11-30 至 12-04 已验证现有编辑与渲染路径。12-06，v4 普通打开、另存和重开通过复验。 | 旧工程仍能重开并渲染；发声子图在独立实例中正常执行。处理型子图和普通画布操作列入 M2-R。 [SoundGraph 规范](contracts/soundgraph.md) · [执行计划](development/tasks/m2-44-editor-compiled-render-entry.md) · [v4 接入](development/tasks/m2-52-formal-project-editor-entry.md) |
+| **M2-R · SoundGraph 架构返修** | 补模块行为、时间与控制、结构查询和公共 SDK。子图支持三类信号的多路输入输出、嵌套及内部采样，可在普通画布编辑。 | 2026-12-05 启动，12-06 扩大到通用子图。接口及格式按原流程评审。 | 全量模块发现核查通过。公共重建、WAV 与事件轨迹、普通界面、实例隔离、工程重开和素材迁移通过独立验收。 [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务) |
+| **M3 · Text Agent** | 先比较返修前后的建图难度，再对照完整结构化声音图生成、批量图操作和交互式工具调用。用结果确定工具层和后续反馈流程。 | 已有真实文本链路。继续暂停案例优化，正式整改依赖 M2-R 独立验收。 | 用多类声音和独立保留组验证实际音频、可编辑性和局部修改。记录成功率、约束达成、Token 和耗时，单列试听结果。 [M3 整改任务](development/tasks/plan/m3-text-agent.md#整改任务) |
+| **M4 · Multimodal Agent** | 接入图片、参考音频及组合输入，把媒体分析转成可编辑的声音方案。视频按实际模型能力另验。 | 夹具和离线检查已记录。正式开发在 M3 独立验收后开始，媒体契约另行评审。 | 用授权图片和参考音频各完成一次真实生成或局部修改，交付可重开的工程和 WAV。文本入口继续通过回归。 [M4 编号任务](development/tasks/plan/m4-multimodal-agent.md) |
+| **M5 · ANAE Studio、前端页面** | 交付正式工作台和面向用户的页面。包括画布、工程管理、试听、导出、Agent 对话和运行反馈。 | Developer B 从 M5 开始参与 Studio 开发。正式接入使用 M5 确认的交接基线。 | 从正式页面进入 Studio，完成新建、改图、试听、导出和重开，并能看到真实 Agent 的草稿与结果。 [B 交接](development/developer-b-handoff.md) · [正式 Studio 验收](development/tasks/m3-07-studio-acceptance.md) |
+| **M6 · 开放生态、ANAE Runtime for Godot/Unity/DAW** | 对外提供运行时、宿主适配、插件接口、示例和文档。游戏端验证 Godot、Unity，专业音频端验证 DAW 路线。 | 已有本地插件验证和契约 CI。外部宿主运行时及首版发布尚未验收，按宿主分开排期。 | 第三方能在干净环境加载授权声音资产、驱动公开参数并正常播放。各宿主独立验收。发布前核对代码及素材许可并由项目负责人批准。 [插件契约](contracts/plugin-sdk.md) · [M6 编号任务](development/tasks/plan/m6-ecosystem-runtime.md) |
 
-项目负责人可先读[升级说明](development/soundgraph-upgrade-overview.md)，了解这次升级会带来的操作变化、实施顺序和旧工程的验收办法。
+## 编号任务
 
-已复验两层音效、自制子图的跨工程复用和 v4 隔离路径。正常画布的 v4 接入等待评审。离线 Agent 目前用于验证取消与提交的边界、隔离草稿改图及真实渲染。 [当前任务表](development/tasks/README.md#当前顺序)
+[开发任务总表](development/tasks/README.md) 列出 M1 → M2 → M2-R → M3 → M4 → M5 → M6 的任务、负责人、前置、交付和验收。Programmer 完成 M2-R-07 至 14 和 M1-06 后，Developer A 汇总接口和兼容评审，Tech Leader 执行 M2-R-06。 [验收任务](development/tasks/plan/m2-r-soundgraph.md#m2-r-06-独立验收与-m3-交接)
 
-声音变体试用和手动编辑器技术验收通过。正式工程格式、听感和 Agent 主开发的放行留在各自的评审点。 [后续编辑器任务](development/tasks/README.md#后续编辑器任务)
-
-1. 审计现有 Core 和 Web Audio。评审 SoundGraph 兼容升级，保留可运行的编辑器和旧工程。 [审计与升级提案](development/soundgraph-upgrade.md)
-2. 按评审结果补齐兼容读取、编译、子图与公开参数。在现有渲染后端验收两个运行实例及旧工程兼容。
-3. 稳定 Core 和公共 SDK。在 [M2-31](development/tasks/m2-31-manual-prototype-acceptance.md) 验收手动制作、试听、导出和重开。共同契约支持可独立复跑的 Mock 示例。
-4. M4-01 至 M4-08 在同一编辑器接入 ANAE Agent，验证模块与子图发现、草稿、真实渲染、结构化增量编辑及事件。M5-01 至 M5-05 加入客观 DSP 测量、可选 CLAP 评分、有限参数搜索和交接。
-5. Developer A 交付通过复验的 Core、Agent、示例与公共接口。M5-05 后 Developer B 接入正式 ANAE Studio。B 可提前基于已评审的契约准备 Mock UI、主题、交互原型及插件示例。
-6. 完成游戏音效案例、可复用声音程序库、开源发布与插件接口验证。跨平台 Runtime 和专业宿主按后续产品阶段推进。
-
-## 原型与前端交接
-
-A 在 ANAE 编辑器中复验三条路径。用户可以手动编辑、试听和导出，可以让 Agent 改图并试听结果，也可以在 Advanced 模式下对真实音频评分和搜索参数。手动编辑和 Agent 共用 SoundGraph 与公共 SDK，所以草稿、参数和连线能在同一张画布上检查。
-
-在 [M5-05](development/tasks/m5-05-prototype-handoff.md) 中，A 和 B 确认用于交接的提交、[公共契约](contracts/README.md)和示例工程。B 从该基线认领 M3-01，随后两人接入真实运行时。[Developer A 路线](development/developer-a-roadmap.md) · [Developer B 交接单](development/developer-b-handoff.md)
+<a id="m6--开源发布"></a>
 
 ## 长期产品阶段
 
-| 阶段 | 交付重点 |
-| --- | --- |
-| 1. 声音设计 | ANAE Core、ANAE Agent 和 ANAE Studio。实际渲染、评价与人工试听通过后，发布高质量游戏音效案例与开放声音程序库。 |
-| 2. 游戏运行时 | ANAE Runtime SDK、ANAE for Godot、ANAE for Unity。宿主可加载参数化 SoundAsset，经公开参数驱动多实例程序化音频。 |
-| 3. 专业音频 | 优先验证 ANAE VST3 Plugin 作为运行时。验证宿主自动化、采样率与缓冲区、MIDI、复音和音色设计。FL Studio 等 DAW 保留 WAV 分轨和独立 FLP 适配探索。 |
-| 4. 生态 | 扩展插件生态、社区声音程序库、领域包、更多后端和专业应用。 |
-
-## 大型工作台前的技术验证
-
-按小阶段验收 CLAP 相似度、可调激光合成、有限预算搜索，以及随机初始化、LLM 初始化、LLM 初始化后优化三组结果。导出 WAV、参数、指标和搜索记录并完成人工试听。这些验证为整体原型的评价链路提供输入。验证细节见[技术可行性报告](research/technical-feasibility.md)。
-
-## M0 — 第一个真实声音
-M0-01 在 Vue 3 + Vite + TypeScript 实验页用原生 Web Audio 播放和停止声音。M0-02 让用户通过 SDK 保存一次合法的 SoundGraph 修改，再听到新版本。离线导出和模型评分在 M1 验证。
-
-## M1 — 声音设计原型
-M1-01 导出真实 WAV。M1-02 衡量 CLAP 对短扫频是否有可复现的评分信号。M1-03 完成参数化激光声，M1-04 验证搜索，M1-05 对比三种初始化方案并交付试听材料。后续用少量机械音、电子音色和交互提示验证原语。明确合成和授权素材的使用，人工试听确认原型可继续优化。
-
-## M2 — 核心 SDK
-设计有版本的 SoundGraph JSON、模块描述与注册表、端口连接、DAG 拓扑排序、共享编译器、宏参数和带种子的变体。提供人和 Agent 共用的图编辑操作及校验。验收时注册一个金属共振模块，通过通用查询读到描述和参数范围，将它接入工程并在浏览器中渲染。检查无效连接、越界参数、锁定范围、峰值、时长和固定种子重渲染。
-
-## M3 — Studio 工作台
-专业音频工作台提供可视化节点编辑、参数面板、波形/频谱、试听、撤销/重做、JSON/WAV 导出和变体生成。验收时纯手工完成并保存一个声音工程，再重新打开检查连线、参数和试听结果。
-
-## M4 — Agent 模式
-SoundGraph 升级和 Core 稳定性验收后，先通过 FastAPI、Pydantic 和受限工具调用验证生成和增量编辑。Qwen Omni 是默认候选模型。Provider 抽象用于接入 DeepSeek 和其他模型，各自声明可接受的输入。API 密钥由后端管理。Agent 通过 `list_modules`、`describe_module` 发现原生模块和子图，用通用操作修改 SoundGraph。验证一句话生成可试听工程、局部锁定、后续编辑、修订差异、取消与超时。用实际音频、DSP 测量和可选 CLAP 评价候选，用 Optimizer 完成受限的参数搜索。
-
-验收时对同一条指令切换「自动提交」。开启时，Agent 完成试听和修订后提交工程新版本。关闭时，画布上仍有实际草稿与可播放结果，用户点击「应用」后才生成新版本。测试取消、校验失败以及提交时工程版本已改变的情况。
-
-## M5 — Advanced 模式
-在 Agent 模式上，将前置验证过的 CLAP 和 Optimizer 接入共享浏览器渲染流程，评测计算支持可选 GPU 加速。通过任务 ID 回传试听音频，在允许的参数范围内进行受限次数的反馈修改，保留候选与版本。用 DSP 指标和人工听评检验改动。验收时检查锁定声层的工程差异和独立渲染，再用未参与调参的音效提示、客观指标和随机顺序盲听比较模板、Agent 和 Advanced。没有证明反馈有益时如实记录。
-
-## M6 — 开源发布
-发布范围包括英文 README、Quickstart、示例工程、SDK 文档、插件教程、CI、开源许可和素材来源。用实际游戏声音验证 Domain Pack 和可复用子图库。正式发布前确认代码及资产许可。WAV 分轨和 FL Studio 探索按自身验收推进。
+Godot、Unity 和 DAW 按各宿主分别验收。FL Studio 分轨属于交换流程，实时运行时另验加载、出声和公开参数。 [宿主运行时任务](development/tasks/plan/m6-ecosystem-runtime.md)

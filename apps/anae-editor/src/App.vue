@@ -14,7 +14,17 @@ import {
   generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
-import { DRAFT_INSTRUCTION, buildDraft, draftStaleReason, mockToolCallsFor } from "./agent-draft.ts";
+import { applyDraftRepair, DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall, type DraftLayerResult } from "./agent-draft.ts";
+import { isFormalProjectText, parseFormalProject, serializeFormalProject } from "./formal-project.ts";
+import { requestPlan, type SoundPlan } from "./plan-client.ts";
+import { checkLayers, describeCheck, measureSamples, repairForClipping, type DraftRenderCheck } from "./draft-check.ts";
+import { coverageText, planCoverage, type LayerCoverage } from "./plan-coverage.ts";
+import { checkRhythm, type RhythmCheck } from "./rhythm-check.ts";
+import { recipeCatalogFor, type RecipeDraftInfo } from "./sound-recipes.ts";
+import {
+  AGENT_INSTRUCTION, AgentTaskClient, buildGraphSummary, canAcceptReply, emptyProgress, planLines,
+  reduceProgress, replaySteps, sourceLabel, type AgentProgress, type AgentSource, type CreateTaskInput, type ReplyCheckpoint, type TaskSnapshot,
+} from "./agent-client.ts";
 import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import { bindingFor, findSampleByAssetId, importSample, loadProjectAssets, type SampleAsset, type SampleBinding } from "./samples.ts";
 import {
@@ -22,7 +32,13 @@ import {
   type NodeNames, type ProjectAsset,
 } from "./project-file.ts";
 import { decodeMonoPcm16Wav, encodeMonoMp3, type AudioFormat, type Mp3Bitrate, type WavSampleRate } from "./audio-export.ts";
-import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planExportDuration } from "./export-duration.ts";
+import { defaultManualDuration, exportDurationMaximum, exportDurationMinimum, planDraftDuration, planExportDuration } from "./export-duration.ts";
+import { resolveRequestedDuration } from "./request-duration.ts";
+import {
+  compensationCalls, compensationSummary, decodePcm16Wav, levelDeltaDb, levelRenderSeconds,
+  levelWindowFromSeconds, levelWindowToSeconds, nextDryGain, peakOf, planReverbLevelCompensation, rmsWindow,
+  type LevelMeasurement,
+} from "./level-compare.ts";
 import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
 import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
 import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
@@ -32,9 +48,11 @@ import {
   lockedSampleBindingChange, resolveSampleBindings, sameSampleBindings, snapshotSampleBindings, type SampleBindingSnapshot,
 } from "./sample-history.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "./clipboard.ts";
-import { nodesInRect, rectFromPoints, type NodeBox } from "./selection.ts";
+import { nodesInRect, placeNodeCards, rectFromPoints, type NodeBox, type Rect } from "./selection.ts";
 import { shortcutAction } from "./shortcuts.ts";
 import AudioMonitor from "./AudioMonitor.vue";
+import LocalModelSettings from "./LocalModelSettings.vue";
+import { localAgentPath, localModelSettingsPath } from "../../../packages/agent-client/src/local-model-settings.ts";
 import {
   dominantFrequency, downsampleWaveform, FFT_SIZE, peakDb, type MonitorFrame,
 } from "./audio-monitor.ts";
@@ -51,6 +69,7 @@ const graph = ref<SoundGraph>();
 const graphId = ref('anae-editor');
 const trialMode = ref(false);
 const trialDefinitions = ref<readonly SubgraphDefinition[]>([]);
+const formalMode = ref(false);
 const trialEntryRequested = ref(
   typeof location !== "undefined" && new URLSearchParams(location.search).get("trial") === "subgraph",
 );
@@ -69,17 +88,151 @@ const agentOpen = ref(false);
 const agentBusy = ref(false);
 const agentApplying = ref(false);
 const agentPreviewing = ref(false);
+const agentRequesting = ref(false);
 const agentError = ref('');
 const agentNotice = ref('');
+const agentEndpoint = ref(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('agentApi') ?? '' : '');
+const agentInstruction = ref(AGENT_INSTRUCTION);
+function connectLocalModel(endpoint: string, explicit: boolean) {
+  if (explicit || agentEndpoint.value === '') agentEndpoint.value = endpoint;
+}
+const agentSource = ref<AgentSource>('mock');
+const agentTaskId = ref('');
+const agentProvider = ref('');
+const agentModel = ref('');
+const agentGeneration = ref(0);
+/** UI ownership token: only the newest request may write notices or status. */
+const agentSerial = ref(0);
+const agentCancelRequested = ref(false);
+const agentBackendStatus = ref('');
 const agentDraft = ref<{
   readonly summary: string;
   readonly operations: readonly GraphOperation[];
   readonly draft: SoundGraph;
+  readonly sourceGraph: SoundGraph;
   readonly baseGraphId: string;
   readonly baseRevision: number;
   readonly instruction: string;
+  readonly source: AgentSource;
+  readonly taskId: string;
+  readonly model: string;
+  readonly layoutArea: Pick<Rect, 'x' | 'y' | 'width'>;
+  /** Present when the draft came from a known sound recipe (M4-15). */
+  readonly recipe?: RecipeDraftInfo;
+  /** Total length named by the instruction; it wins over the analysed end. */
+  readonly explicitSeconds?: number;
+  /** Plain-language note about the requested length (clamped or unusable). */
+  readonly durationNote?: string;
 }>();
+/** M4-08b: the design plan shown before any node is built. */
+const agentPlan = ref<{
+  readonly plan: SoundPlan;
+  readonly model: string;
+  readonly latencyMs: number;
+  readonly mode?: string;
+  readonly usage?: { readonly promptTokens: number; readonly completionTokens: number; readonly totalTokens: number };
+  readonly graphId: string;
+  readonly revision: number;
+}>();
+const agentPlanStatus = ref('');
+/**
+ * M4-08e ablation switch (`?flow=old|prompt|plan`). `old` skips the plan and
+ * uses the legacy build prompt, `prompt` shows the plan but does not send it,
+ * `plan` sends it to the build. `?recipes=off` hides the recipes so the plain
+ * build path is what the comparison sees.
+ */
+const agentFlow = ref<'old' | 'prompt' | 'plan'>(readFlow());
+const agentRecipesEnabled = ref(readRecipes());
+function readFlow(): 'old' | 'prompt' | 'plan' {
+  if (typeof location === 'undefined') return 'plan';
+  const value = new URLSearchParams(location.search).get('flow');
+  return value === 'old' || value === 'prompt' ? value : 'plan';
+}
+function readRecipes(): boolean {
+  if (typeof location === 'undefined') return true;
+  return new URLSearchParams(location.search).get('recipes') !== 'off';
+}
+/** M4-20b: how the finished draft maps onto the planned layers. */
+const agentCoverage = ref<readonly LayerCoverage[]>([]);
+/** M4-08d: whether the planned shared rhythm is wired and audible. */
+const agentRhythm = ref<RhythmCheck>();
+/** M4-20b: a failed plan means the build ran unplanned; counted separately. */
+const agentPlanFallback = ref(false);
+/** M4-20b: provider-reported usage for the plan and build calls. */
+const agentUsage = ref<{ plan?: { promptTokens: number; completionTokens: number; totalTokens: number }; build?: { promptTokens: number; completionTokens: number; totalTokens: number } }>({});
+/** M4-20b: thinking applies to the plan step of new tasks only. */
+const agentThinking = ref(false);
+const agentThinkingNote = ref('');
+
+/** M4-20b: usage line for the panel, from the provider's own receipts. */
+const usageLine = computed<string>(() => {
+  const parts: string[] = [];
+  if (agentUsage.value.plan !== undefined) parts.push(`规划 ${agentUsage.value.plan.totalTokens} tokens`);
+  if (agentUsage.value.build !== undefined) parts.push(`建图 ${agentUsage.value.build.totalTokens} tokens`);
+  return parts.join(' · ');
+});
+/** Read the saved preference once; the settings dialog writes the same store. */
+async function loadThinkingPreference(): Promise<void> {
+  try {
+    const response = await fetch(localModelSettingsPath, { cache: 'no-store' });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) return;
+    const value = await response.json() as { thinking?: unknown; provider?: unknown };
+    if (typeof value.thinking === 'boolean') agentThinking.value = value.thinking;
+  } catch {
+    // The editor also runs without the optional local settings service.
+  }
+}
+/** Persist the switch; the backend applies it to new tasks, never the running one. */
+async function setThinking(next: boolean): Promise<void> {
+  agentThinking.value = next;
+  agentThinkingNote.value = next ? '已开启：下一项任务的规划使用低档思考。' : '已关闭：规划沿用常规请求。';
+  try {
+    const response = await fetch(localModelSettingsPath, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ thinking: next }),
+    });
+    if (!response.ok) {
+      const value = await response.json() as { message?: string };
+      agentThinkingNote.value = value.message ?? '深度思考偏好未保存。';
+      return;
+    }
+    const value = await response.json() as { thinking?: unknown };
+    if (typeof value.thinking === 'boolean') agentThinking.value = value.thinking;
+  } catch {
+    agentThinkingNote.value = '无法连接本机设置，偏好只在本次页面生效。';
+  }
+}
+/** M4-08c: real per-layer build results, in the order the layers ran. */
+const agentLayers = ref<readonly {
+  readonly id: string;
+  readonly name: string;
+  readonly status: 'done' | 'running' | 'error';
+  readonly nodeIds: readonly string[];
+  readonly detail: string;
+}[]>([]);
+const agentLayerHighlight = ref<{ readonly id: string; readonly nodeIds: readonly string[] }>();
+/**
+ * M4-04b comparison window: one duration, sample rate and channel count shared
+ * by the original, the draft and the applied result. It is captured from the
+ * draft once and kept after applying, so the three files line up sample for
+ * sample even when the export dialog settings change later.
+ */
+const agentCompare = ref<{
+  readonly seconds: number;
+  readonly sampleRateHz: WavSampleRate;
+  readonly channels: 1 | 2;
+  readonly graphId: string;
+  readonly baseRevision: number;
+  readonly source: SoundGraph;
+  readonly draft: SoundGraph;
+  applied: boolean;
+  appliedRevision: number | undefined;
+}>();
+const agentCompareStatus = ref('');
 let agentPreviewSession: PreviewSession | undefined;
+let agentController: AbortController | undefined;
+let agentClient: AgentTaskClient | undefined;
 const layers = computed<readonly Layer[]>(() => graph.value?.layers ?? []);
 const activeLayer = computed(() => layers.value.find(layer => layer.id === activeLayerId.value));
 const activeLayerLabel = computed(() => activeLayer.value?.name ?? '未选择');
@@ -123,6 +276,8 @@ const exportStatus = ref('');
 const durationMode = ref<'auto' | 'manual' | 'silent' | 'error'>('manual');
 const autoDuration = ref<number>();
 const exportDuration = ref(defaultManualDuration);
+/** Total length carried from an Agent instruction into the applied export. */
+const explicitExportDuration = ref<number>();
 const durationError = ref('');
 const exportSnapshot = ref<SoundGraph>();
 const exportRevision = ref<number>();
@@ -508,17 +663,20 @@ function commit(
     const positionsBefore = snapshotPositions();
     const namesBefore = snapshotNames();
     const bindingsBefore = snapshotBindings();
+    const durationBefore = explicitExportDuration.value;
     if (!await apply(current, operations)) return false;
     afterApply?.();
     const diff = diffGraphs(current, graph.value ?? current, modules.value);
     const positionsAfter = snapshotPositions();
     const namesAfter = snapshotNames();
     const bindingsAfter = snapshotBindings();
+    const durationAfter = explicitExportDuration.value;
     if (diff.undo.length === 0 && diff.redo.length === 0 && samePositions(positionsBefore, positionsAfter)
       && JSON.stringify(namesBefore) === JSON.stringify(namesAfter)
-      && sameSampleBindings(bindingsBefore, bindingsAfter)) return true;
+      && sameSampleBindings(bindingsBefore, bindingsAfter) && durationBefore === durationAfter) return true;
     undoStack.value.push({
       ...diff, positionsBefore, positionsAfter, namesBefore, namesAfter, bindingsBefore, bindingsAfter, label,
+      ...(durationBefore === durationAfter ? {} : { explicitDuration: { before: durationBefore, after: durationAfter } }),
     });
     redoStack.value = [];
     return true;
@@ -529,14 +687,29 @@ function stopAgentPreview() {
   agentPreviewSession = undefined;
   agentPreviewing.value = false;
 }
+function abortAgentRequest() {
+  agentGeneration.value += 1;
+  agentCancelRequested.value = true;
+  agentController?.abort();
+  agentController = undefined;
+  agentRequesting.value = false;
+}
 function clearAgentDraft() {
   const hadDraft = agentDraft.value !== undefined;
   stopAgentPreview();
+  agentSerial.value += 1;
+  abortAgentRequest();
   agentDraft.value = undefined;
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
   agentError.value = '';
   agentNotice.value = hadDraft ? '工程已切换，未应用的 Agent 草稿已丢弃。' : '';
+  if (hadDraft) pushChat('system', '工程已切换，未应用的 Agent 草稿已丢弃。');
   agentBusy.value = false;
   agentApplying.value = false;
+  agentTaskId.value = '';
+  agentModel.value = '';
+  agentBackendStatus.value = '';
 }
 async function openAgentDraft() {
   agentOpen.value = true;
@@ -545,30 +718,676 @@ async function openAgentDraft() {
   await nextTick();
   workspaceInspector.value?.scrollTo({ top: 0 });
 }
+function agentCheckpoint(generation: number, graphId: string, revision: number): ReplyCheckpoint {
+  return { generation, projectSession: projectSession.value, graphId, revision };
+}
+function replyStillValid(expected: ReplyCheckpoint): boolean {
+  const current = graph.value;
+  if (current === undefined) return false;
+  return canAcceptReply(
+    agentCheckpoint(agentGeneration.value, current.graphId, current.revision),
+    expected,
+  );
+}
+/** Draft preview and export share the formal canvas duration plan. */
+const agentDraftPlan = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return undefined;
+  return planExportDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value);
+});
+const agentDraftSeconds = computed<number>(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return defaultManualDuration;
+  const explicit = agentDraft.value?.explicitSeconds;
+  if (explicit !== undefined) return explicit;
+  return planDraftDuration(analyzeExport(draft, audioSampleRate.value), audioSampleRate.value, Number(exportDuration.value));
+});
+/** Say which duration rule produced the draft window, including the fallbacks. */
+const agentDraftDurationNote = computed<string>(() => {
+  const pending = agentDraft.value;
+  if (pending === undefined) return '';
+  if (pending.explicitSeconds !== undefined) {
+    const head = `按文字要求的总时长 ${pending.explicitSeconds.toFixed(3)} 秒：试听、草稿 WAV 与应用后导出都用这个长度；混响尾长仍由节点参数决定。`;
+    return pending.durationNote === undefined ? head : `${head}${pending.durationNote}`;
+  }
+  if (pending.durationNote !== undefined) return pending.durationNote;
+  const plan = agentDraftPlan.value;
+  if (plan === undefined) return '';
+  if (plan.mode === 'silent') return `草稿全程静音：正式导出会提示无可导出声音，草稿试听与导出回退到 ${defaultManualDuration.toFixed(2)} 秒。`;
+  if (plan.mode === 'error') return `草稿时长分析失败（${plan.message}）：试听与导出回退到 ${defaultManualDuration.toFixed(2)} 秒。`;
+  if (plan.mode === 'manual') return `持续音：试听与导出使用画布的手动时长 ${agentDraftSeconds.value.toFixed(3)} 秒（与正式导出一致）。`;
+  return `自动时长 ${plan.seconds.toFixed(3)} 秒，含混响尾部；试听、草稿 WAV 与正式导出使用同一时长与设置。`;
+});
+const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+const agentDraftStale = computed<string | null>(() => {
+  const pending = agentDraft.value;
+  const current = graph.value;
+  if (pending === undefined || current === undefined) return null;
+  return draftStaleReason(
+    { graphId: current.graphId, revision: current.revision },
+    { graphId: pending.baseGraphId, revision: pending.baseRevision },
+  );
+});
+/**
+ * Wait for the task while reading events by cursor. A failed page keeps the
+ * cursor, so the next poll resumes instead of replaying or skipping steps.
+ */
+async function waitForTaskWithProgress(
+  client: AgentTaskClient, taskId: string, serial: number,
+): Promise<Awaited<ReturnType<AgentTaskClient["snapshot"]>>> {
+  const deadline = Date.now() + 32000;
+  const session = projectSession.value;
+  // Every async response must still belong to this request, task and session.
+  const stillMine = () => agentSerial.value === serial
+    && !agentCancelRequested.value
+    && projectSession.value === session
+    && agentProgress.value?.taskId === taskId;
+  const cancelled = { ok: false as const, error: { code: "CANCELLED" as const, message: "The suggestion request was cancelled." } };
+  let failures = 0;
+  while (Date.now() < deadline) {
+    if (!stillMine()) return cancelled;
+    const progress = agentProgress.value;
+    if (progress !== undefined && progress.taskId === taskId) {
+      const page = await client.events(taskId, progress.cursor);
+      if (!stillMine()) return cancelled;
+      if (page.ok && agentProgress.value !== undefined) {
+        agentProgress.value = reduceProgress(agentProgress.value, page.value.events);
+      }
+    }
+    const snapshot = await client.snapshot(taskId);
+    if (!stillMine()) return cancelled;
+    if (!snapshot.ok) {
+      // A dropped connection is not a failed task: keep the cursor and retry.
+      if (snapshot.error.code === "CANCELLED" || snapshot.error.code === "NOT_FOUND") return snapshot;
+      failures += 1;
+      if (failures > 30) return snapshot;
+      await sleep(300);
+      continue;
+    }
+    failures = 0;
+    if (snapshot.value.terminal) {
+      const current = agentProgress.value;
+      if (current !== undefined && current.taskId === taskId) {
+        // The snapshot carries the full event list of this task; reducing it is
+        // race-free even when the last events page is fetched a moment early.
+        const withSnapshot = reduceProgress(current, snapshot.value.events);
+        const tail = await client.events(taskId, withSnapshot.cursor);
+        if (!stillMine()) return cancelled;
+        agentProgress.value = tail.ok ? reduceProgress(withSnapshot, tail.value.events) : withSnapshot;
+      }
+      return snapshot;
+    }
+    await sleep(220);
+  }
+  return { ok: false, error: { code: "INTERNAL", message: "Agent task did not finish in time." } };
+}
+type AgentChatMessage = { role: 'user' | 'assistant' | 'system'; text: string; at: string };
+const agentChat = ref<AgentChatMessage[]>([]);
+/** Live, de-duplicated task progress for the current request only. */
+const agentProgress = ref<AgentProgress>();
+const agentReplayCount = ref(0);
+const agentReplaySteps = computed(() => agentDraft.value === undefined
+  ? []
+  : replaySteps(agentDraft.value.operations as unknown as Record<string, unknown>[]));
+const agentReplayActive = computed(() => agentReplayCount.value === 0
+  ? undefined
+  : agentReplaySteps.value[agentReplayCount.value - 1]);
+function pushChat(role: AgentChatMessage['role'], text: string): void {
+  const at = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  agentChat.value = [...agentChat.value, { role, text, at }].slice(-40);
+}
+/** Draft nodes that do not exist in the formal graph yet. */
+const agentDraftNodes = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const formal = new Set((graph.value?.nodes ?? []).map(node => node.id));
+  return draft.nodes.filter(node => !formal.has(node.id));
+});
+/** Draft connections that are not in the formal graph. */
+const agentDraftConnections = computed(() => {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const known = new Set((graph.value?.connections ?? []).map(connection => connection.id));
+  return draft.connections.filter(connection => !known.has(connection.id));
+});
+/** Formal nodes whose parameters or envelopes the draft would change. */
+const agentDraftChangedNodeIds = computed(() => {
+  const draft = agentDraft.value?.draft;
+  const current = graph.value;
+  if (draft === undefined || current === undefined) return new Set<string>();
+  const changed = new Set<string>();
+  for (const node of draft.nodes) {
+    const before = current.nodes.find(candidate => candidate.id === node.id);
+    if (before === undefined) continue;
+    if (JSON.stringify(before.parameters) !== JSON.stringify(node.parameters)) changed.add(node.id);
+    if (JSON.stringify(before.envelopes ?? {}) !== JSON.stringify(node.envelopes ?? {})) changed.add(node.id);
+  }
+  return changed;
+});
+function agentCardHeight(node: NodeInstance): number {
+  const parameterCount = defFor(node.moduleId, node.moduleVersion)?.parameters.length ?? 0;
+  return Math.max(nodeCardHeight(node), 88 + parameterCount * 90);
+}
+function draftLayoutArea(): Pick<Rect, 'x' | 'y' | 'width'> {
+  const element = viewport.value;
+  if (!element) return { x: 35, y: 65, width: 1050 };
+  const origin = viewportOrigin();
+  const start = screenToWorld({ x: origin.left + 32, y: origin.top + 28 }, origin, viewState.value);
+  return { ...start, width: Math.max(220, (element.clientWidth - 64) / viewState.value.zoom) };
+}
+const agentDraftNewPositions = computed<Record<string, Point>>(() => {
+  const pending = agentDraft.value;
+  if (pending === undefined || agentDraftNodes.value.length === 0) return {};
+  const occupied = (graph.value?.nodes ?? []).map(node => ({
+    id: node.id, ...(positions.value[node.id] ?? { x: 20, y: 20 }), width: 220, height: agentCardHeight(node),
+  }));
+  const output = positions.value['$output'] ?? { x: 1010, y: 110 };
+  occupied.push({ id: '$output', ...output, width: 220, height: 155 });
+  return placeNodeCards(agentDraftNodes.value.map(node => ({ id: node.id, height: agentCardHeight(node) })), occupied, pending.layoutArea);
+});
+const agentDraftPositions = computed(() => ({ ...positions.value, ...agentDraftNewPositions.value }));
+function revealAgentCards(newPositions: Record<string, Point>): void {
+  const element = viewport.value;
+  const points = Object.values(newPositions);
+  const first = points[0];
+  if (!element || first === undefined) return;
+  const visible = points.some(point => {
+    const x = pan.value.x + (point.x + 16) * zoom.value;
+    const y = pan.value.y + (point.y + 14) * zoom.value;
+    return x >= 12 && x <= element.clientWidth - 16 && y >= 12 && y <= element.clientHeight - 48;
+  });
+  if (visible) return;
+  pan.value = {
+    x: element.clientWidth * 0.55 - (first.x + 110) * zoom.value,
+    y: Math.min(96, element.clientHeight * 0.25) - first.y * zoom.value,
+  };
+}
+function draftCoords(id: string, side: 'in' | 'out'): Point {
+  const point = agentDraftPositions.value[id] ?? { x: 20, y: 20 };
+  return side === 'out' ? { x: point.x + 220, y: point.y + 80 } : { x: point.x, y: point.y + 80 };
+}
+function draftParameterText(node: SoundGraph['nodes'][number]): string {
+  const parameters = Object.entries(node.parameters).map(([key, value]) => `${key}=${value}`);
+  return parameters.length === 0 ? '无参数' : parameters.join('，');
+}
+function draftChangeLines(): string[] {
+  const draft = agentDraft.value?.draft;
+  if (draft === undefined) return [];
+  const current = graph.value;
+  const before = new Map((current?.nodes ?? []).map(node => [node.id, node]));
+  const lines: string[] = [];
+  for (const node of agentDraftNodes.value) {
+    lines.push(`新增 ${node.id}（${node.moduleId}，${draftParameterText(node)}）`);
+  }
+  for (const connection of agentDraftConnections.value) {
+    lines.push(`连线 ${connection.from.nodeId}.${connection.from.portId} → ${connection.to.nodeId}.${connection.to.portId}`);
+  }
+  for (const node of draft.nodes) {
+    const old = before.get(node.id);
+    if (old === undefined) continue;
+    for (const [key, value] of Object.entries(node.parameters)) {
+      if (old.parameters[key] !== value) lines.push(`参数 ${node.id}.${key}：${old.parameters[key] ?? '默认'} → ${value}`);
+    }
+    if (JSON.stringify(old.envelopes ?? {}) !== JSON.stringify(node.envelopes ?? {})) lines.push(`包络 ${node.id} 有变化`);
+  }
+  const output = draft.output;
+  if (output !== null && (current?.output === null || current?.output?.nodeId !== output.nodeId || current?.output?.portId !== output.portId)) {
+    lines.push(`输出 → ${output.nodeId}.${output.portId}`);
+  }
+  return lines;
+}
+type PendingDraft = NonNullable<typeof agentDraft.value>;
+function draftStillCurrent(pending: PendingDraft, generation: number): boolean {
+  return agentDraft.value === pending
+    && agentGeneration.value === generation
+    && agentDraftStale.value === null;
+}
+function staleActionBlocked(action: string): boolean {
+  const reason = agentDraftStale.value;
+  if (reason === null) return false;
+  agentError.value = `${reason}（${action}已阻止）`;
+  return true;
+}
+/**
+ * Cancel the backend task bound to the request that owns `serial`. The backend
+ * call always happens; the UI is only updated while that request still owns the
+ * panel. A late task ID is cancelled here as soon as it arrives.
+ */
+async function settleCancelled(
+  client: AgentTaskClient, taskId: string, serial: number, announce: boolean,
+): Promise<void> {
+  const cancelled = await client.cancel(taskId);
+  let statusText = 'unknown';
+  if (cancelled.ok && cancelled.value.terminal !== undefined) statusText = cancelled.value.terminal;
+  else {
+    const settled = await client.waitForTerminal(taskId, { timeoutMs: 1500, pollMs: 120 });
+    if (settled.ok) statusText = settled.value.status;
+  }
+  // A newer request owns the panel: keep the backend cancellation, drop the UI.
+  if (agentSerial.value !== serial) return;
+  agentBackendStatus.value = statusText;
+  if (!announce) return;
+  if (statusText === 'cancelled') {
+    agentNotice.value = `已取消 ${taskId}；后端任务已结束（cancelled），结果已丢弃。`;
+  } else if (statusText === 'succeeded' || statusText === 'failed') {
+    agentNotice.value = `已请求取消 ${taskId}，但后端任务已结束（${statusText}），结果已丢弃。`;
+  } else {
+    agentNotice.value = `已请求取消 ${taskId}，暂时无法确认后端状态，结果已丢弃。`;
+  }
+  // Pull the final events for this task only, so progress ends at its real
+  // terminal state without touching a newer task's progress.
+  if (agentProgress.value?.taskId === taskId) {
+    const page = await client.events(taskId, agentProgress.value.cursor);
+    if (page.ok) agentProgress.value = reduceProgress(agentProgress.value, page.value.events);
+  }
+}
+function recipeParameterText(info: RecipeDraftInfo): string {
+  return Object.entries(info.parameters).map(([key, value]) => `${key} ${value}`).join('，');
+}
+/** One readable line per plan layer, plus which layers share a rhythm. */
+function planChatText(plan: SoundPlan): string {
+  const layers = plan.layers
+    .map(layer => `${layer.name}（${layer.role}；${layer.motion}）`)
+    .join('；');
+  const shared = plan.layers
+    .filter(layer => layer.sharesRhythmWith !== undefined)
+    .map(layer => `${layer.name} 与 ${plan.layers.find(item => item.id === layer.sharesRhythmWith)?.name ?? layer.sharesRhythmWith} 共用节奏`);
+  return `设计计划（总时长 ${plan.durationSeconds.toFixed(3)} 秒，${plan.layers.length} 层）：${layers}。${shared.length === 0 ? '' : `${shared.join('；')}。`}${plan.summary}`;
+}
+function showAgentLayers(layers: readonly DraftLayerResult[], generation: number): void {
+  const view = layers.map(layer => ({
+    id: layer.id,
+    name: layer.name,
+    status: layer.ok ? 'done' as const : 'error' as const,
+    nodeIds: layer.nodeIds,
+    detail: layer.ok ? `${layer.nodeIds.length} 个节点、${layer.operationCount} 个操作` : layer.error ?? '失败',
+  }));
+  agentLayers.value = view;
+  const total = view.length;
+  view.forEach((layer, index) => {
+    setTimeout(() => {
+      if (agentGeneration.value !== generation) return;
+      agentLayerHighlight.value = { id: layer.id, nodeIds: layer.nodeIds };
+      pushChat('assistant', `第 ${index + 1}/${total} 层 ${layer.name}：${layer.status === 'done' ? '完成' : `失败（${layer.detail}）`}${layer.status === 'done' ? `，${layer.detail}` : ''}。`);
+    }, index * 420);
+  });
+  setTimeout(() => { if (agentGeneration.value === generation) agentLayerHighlight.value = undefined; }, total * 420 + 600);
+}
+function setAgentDraft(
+  built: {
+    summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph;
+    recipe?: RecipeDraftInfo; layers?: readonly DraftLayerResult[];
+  },
+  source: AgentSource, taskId: string, model: string, instruction: string, note = '',
+): void {
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
+  // A length named in the instruction becomes the total file length for the
+  // preview, the draft WAV and the applied export. Out-of-range values are
+  // clamped and unusable ones are reported instead of silently ignored.
+  const requested = resolveRequestedDuration(instruction);
+  const explicitSeconds = requested?.seconds ?? explicitExportDuration.value;
+  agentDraft.value = {
+    summary: note === '' ? built.summary : `${built.summary}；${note}`,
+    operations: built.operations,
+    draft: built.draft,
+    sourceGraph: built.source,
+    baseGraphId: built.source.graphId,
+    baseRevision: built.source.revision,
+    instruction,
+    source,
+    taskId,
+    model,
+    layoutArea: draftLayoutArea(),
+    ...(built.recipe === undefined ? {} : { recipe: built.recipe }),
+    ...(explicitSeconds === undefined ? {} : { explicitSeconds }),
+    ...(requested?.note === undefined && requested?.error === undefined
+      ? {}
+      : { durationNote: requested?.note ?? requested?.error ?? '' }),
+  };
+  revealAgentCards(agentDraftNewPositions.value);
+  if (built.layers !== undefined && built.layers.length > 0) showAgentLayers(built.layers, agentGeneration.value);
+  // M4-08e: map the actual draft back onto the planned layers. Nodes that were
+  // already in the project before the draft never count as plan fulfilment.
+  // The render check computed the same mapping on the final draft; reuse it so
+  // the panel and the rhythm check talk about one graph.
+  const coverage = agentCoverage.value.length > 0
+    ? agentCoverage.value
+    : agentPlan.value === undefined
+      ? []
+      : planCoverage(built.draft, agentPlan.value.plan, built.source.nodes.map(node => node.id));
+  agentCoverage.value = coverage;
+  if (coverage.length > 0) pushChat('assistant', coverageText(coverage));
+  if (agentRhythm.value !== undefined) pushChat('assistant', agentRhythm.value.detail);
+  const recipeLine = built.recipe === undefined
+    ? ''
+    : `配方 ${built.recipe.name}（${recipeParameterText(built.recipe)}，${built.recipe.mode === 'create' ? '新建' : '调整'}）`;
+  agentNotice.value = `草稿已生成，基于修订 ${built.source.revision}${recipeLine === '' ? '' : `；${recipeLine}`}；来源：${sourceLabel(source)}${taskId === '' ? '' : `（${taskId}）`}，原工程未改变。`;
+  const changes = draftChangeLines();
+  const plan = planLines(built.operations).join(' → ');
+  if (recipeLine !== '') pushChat('assistant', `${recipeLine}。`);
+  if (requested?.note !== undefined) pushChat('system', requested.note);
+  if (requested?.error !== undefined) pushChat('system', requested.error);
+  if (requested?.seconds !== undefined) pushChat('assistant', `总时长按文字要求：${requested.seconds.toFixed(3)} 秒。`);
+  if (built.recipe !== undefined && built.recipe.notes.length > 0) pushChat('assistant', `参数调整：${built.recipe.notes.join('；')}。`);
+  pushChat('assistant', `制作计划（按草稿操作顺序回放）：${plan}。生效内容：${changes.length === 0 ? built.summary : changes.join('；')}。试听和导出不会改动工程，确认后再应用。`);
+  if (note !== '') pushChat('assistant', note);
+  const replayFor = agentDraft.value;
+  const total = built.operations.length;
+  agentReplayCount.value = 0;
+  for (let step = 1; step <= total; step += 1) {
+    setTimeout(() => {
+      if (agentDraft.value === replayFor && agentDraftStale.value === null) agentReplayCount.value = step;
+    }, step * 320);
+  }
+}
+/**
+ * M4-08d: render the draft and look at the result before showing it as done.
+ * A clipping draft gets one documented repair (lower the output gain), then the
+ * render is measured again. Anything else is reported, not silently changed.
+ */
+async function checkDraftRender(
+  built: {
+    summary: string; operations: readonly GraphOperation[]; draft: SoundGraph; source: SoundGraph;
+    calls: readonly DraftToolCall[]; recipe?: RecipeDraftInfo; layers?: readonly DraftLayerResult[];
+  },
+  instruction: string,
+): Promise<{
+  draft: typeof built;
+  note: string;
+  coverage: readonly LayerCoverage[];
+  rhythm?: RhythmCheck;
+}> {
+  const rate = audioSampleRate.value;
+  const channels = audioChannels.value;
+  const requested = resolveRequestedDuration(instruction);
+  const seconds = requested?.seconds ?? planDraftDuration(
+    analyzeExport(built.draft, rate), rate, Number(exportDuration.value),
+  );
+  const plan = agentPlan.value?.plan;
+  const first = await renderGraphWav(built.draft, seconds, rate, channels);
+  if (first === undefined) return { draft: built, note: '渲染检查：草稿渲染失败。', coverage: [] };
+  const decoded = decodePcm16Wav(first);
+  const measured = measureSamples(decoded.channels);
+  // M4-08d: map the draft back onto the plan and check the shared rhythm on the
+  // audio that was just rendered.
+  let coverage = plan === undefined ? [] : planCoverage(built.draft, plan, built.source.nodes.map(node => node.id));
+  let rhythm = plan === undefined || decoded.channels[0] === undefined
+    ? undefined
+    : checkRhythm(built.draft, plan, coverage, decoded.channels[0], rate);
+  const layerViews = (built.layers ?? []).map(layer => ({ id: layer.id, name: layer.name, nodeIds: layer.nodeIds }));
+  let check: DraftRenderCheck = {
+    peak: measured.peak, rms: measured.rms, nearFullScale: measured.nearFullScale,
+    audible: measured.rms > 1e-5, layers: checkLayers(built.draft, layerViews), repaired: false,
+  };
+  let result = built;
+  if (measured.peak >= 0.99) {
+    const repair = repairForClipping(built.draft, measured, built.draft.layers[0]?.id ?? 'main');
+    if (repair.operations.length > 0) {
+      const repaired = await applyDraftRepair(engine, built.draft, repair.operations);
+      if (repaired.ok) {
+        const second = await renderGraphWav(repaired.value, seconds, rate, channels);
+        if (second !== undefined) {
+          const decodedAfter = decodePcm16Wav(second);
+          const after = measureSamples(decodedAfter.channels);
+          check = {
+            ...check, repaired: after.nearFullScale === 0, repairNote: repair.note, layers: checkLayers(repaired.value, layerViews),
+            peak: after.peak, rms: after.rms, nearFullScale: after.nearFullScale, audible: after.rms > 1e-5,
+          };
+          result = {
+            ...built,
+            draft: repaired.value,
+            // The repair is part of the draft: apply and undo must commit the
+            // same graph that was checked and exported.
+            operations: [...built.operations, ...repair.operations],
+          };
+          coverage = plan === undefined ? [] : planCoverage(repaired.value, plan, built.source.nodes.map(node => node.id));
+          rhythm = plan === undefined || decodedAfter.channels[0] === undefined
+            ? undefined
+            : checkRhythm(repaired.value, plan, coverage, decodedAfter.channels[0], rate);
+        }
+      }
+    }
+  }
+  return { draft: result, note: describeCheck(check), coverage, ...(rhythm === undefined ? {} : { rhythm }) };
+}
+async function requestAgentTask(
+  client: AgentTaskClient, input: CreateTaskInput, baseline: ReplyCheckpoint, serial: number,
+): Promise<TaskSnapshot | undefined> {
+  agentTaskId.value = '';
+  const created = await client.createTask(input);
+  if (!created.ok) {
+    if (agentGeneration.value === baseline.generation) {
+      agentError.value = `${sourceLabel(agentSource.value)} 任务提交失败：${created.error.code} · ${created.error.message}`;
+    }
+    return;
+  }
+  // Cancel a late ID even when a newer request owns the panel.
+  if (agentGeneration.value !== baseline.generation || agentCancelRequested.value) {
+    await settleCancelled(client, created.value.taskId, serial, true);
+    return;
+  }
+  agentTaskId.value = created.value.taskId;
+  agentProgress.value = emptyProgress(created.value.taskId);
+  const snapshot = await waitForTaskWithProgress(client, created.value.taskId, serial);
+  if (agentGeneration.value !== baseline.generation) return;
+  if (!snapshot.ok) {
+    if (snapshot.error.code === 'CANCELLED') await settleCancelled(client, created.value.taskId, serial, false);
+    else agentError.value = `${sourceLabel(agentSource.value)} 任务读取失败（${snapshot.error.code}）：${snapshot.error.message}`;
+    return;
+  }
+  const terminal = snapshot.value;
+  agentSource.value = terminal.source;
+  agentProvider.value = terminal.provider;
+  if (!replyStillValid(baseline)) {
+    agentNotice.value = '结果返回时工程已变化，草稿未采用。';
+    return;
+  }
+  agentModel.value = terminal.result?.model ?? 'unknown';
+  if (terminal.result?.usage !== undefined) agentUsage.value = { ...agentUsage.value, build: terminal.result.usage };
+  return terminal;
+}
 async function generateAgentDraft() {
   if (agentBusy.value || graph.value === undefined) return;
   const current = graph.value;
+  const instruction = agentInstruction.value.trim() || AGENT_INSTRUCTION;
+  pushChat('user', instruction);
+  const endpoint = agentEndpoint.value.trim();
+  const generation = ++agentGeneration.value;
+  const serial = ++agentSerial.value;
+  const baseline = agentCheckpoint(generation, current.graphId, current.revision);
   agentBusy.value = true;
+  agentRequesting.value = endpoint !== '';
   agentError.value = '';
   agentNotice.value = '';
+  agentTaskId.value = '';
+  agentModel.value = '';
+  agentBackendStatus.value = '';
+  agentCancelRequested.value = false;
   stopAgentPreview();
+  const controller = new AbortController();
+  agentController = controller;
   try {
-    const calls = mockToolCallsFor(DRAFT_INSTRUCTION, current);
-    if (!calls.ok) { agentError.value = `${calls.error.code} · ${calls.error.message}`; return; }
-    const built = await buildDraft(engine, current.graphId, calls.value);
-    if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
-    agentDraft.value = {
-      summary: built.value.summary,
-      operations: built.value.operations,
-      draft: built.value.draft,
-      baseGraphId: built.value.source.graphId,
-      baseRevision: built.value.source.revision,
-      instruction: DRAFT_INSTRUCTION,
+    if (endpoint === '') {
+      agentSource.value = 'mock';
+      const calls = mockToolCallsFor(instruction, current);
+      if (!calls.ok) {
+        agentError.value = `${sourceLabel('mock')} · ${calls.error.code} · ${calls.error.message}`;
+        return;
+      }
+      const built = await buildDraft(engine, current.graphId, calls.value);
+      if (!built.ok) {
+        agentError.value = `${sourceLabel('mock')} · ${built.error.code} · ${built.error.message}`;
+        return;
+      }
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '请求期间的工程变动使结果失效，未采用。';
+        return;
+      }
+      const compensated = await compensateDraftLevel(built.value);
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
+        return;
+      }
+      setAgentDraft(compensated.draft, 'mock', '', 'local-mock', instruction, compensated.note);
+      return;
+    }
+    const client = new AgentTaskClient({ endpoint, ...(endpoint.endsWith(localAgentPath) ? { timeoutMs: 32000 } : {}) });
+    agentClient = client;
+    const health = await client.health();
+    if (agentGeneration.value !== generation) return;
+    if (!health.ok) {
+      agentError.value = `无法连接 Agent 后端：${health.error.message}`;
+      return;
+    }
+    agentSource.value = health.value.source;
+    agentProvider.value = health.value.provider;
+    const listed = await engine.listModules();
+    if (agentGeneration.value !== generation) return;
+    if (!listed.ok) {
+      agentError.value = `${listed.error.code} · ${listed.error.message}`;
+      return;
+    }
+    const standardSummary = buildGraphSummary(
+      current,
+      listed.value,
+      current.nodes.length === 0 ? listed.value.map(definition => definition.id) : undefined,
+    );
+    const summary = {
+      ...standardSummary,
+      catalog: [...standardSummary.catalog, ...(agentRecipesEnabled.value ? recipeCatalogFor(current) : [])],
     };
-    agentNotice.value = `草稿已生成，基于修订 ${built.value.source.revision}；来源为模拟建议，原工程未改变。`;
+    // M4-08b: design first, build second. The plan is shown in the conversation
+    // before any node exists; a rejected plan is reported, not hidden.
+    // M4-08e: `flow` selects the ablation — old (no plan, legacy prompt),
+    // prompt (plan shown but not sent), plan (plan drives the build).
+    agentPlan.value = undefined;
+    agentLayers.value = [];
+    agentCoverage.value = [];
+    agentRhythm.value = undefined;
+    agentPlanFallback.value = false;
+    agentLayerHighlight.value = undefined;
+    const flow = agentFlow.value;
+    if (flow === 'plan' && endpoint.endsWith(localAgentPath)) {
+      agentPlanStatus.value = agentThinking.value ? '正在设计声层计划（深度思考 low）…' : '正在设计声层计划…';
+      const planned = await requestPlan(endpoint, instruction, summary, {
+        thinking: agentThinking.value, signal: controller.signal,
+      });
+      if (agentGeneration.value !== generation) {
+        // A cancel bumps the generation before this reply lands; keep the panel
+        // honest instead of leaving it on “designing…”.
+        if (agentCancelRequested.value) agentPlanStatus.value = '设计计划已取消。';
+        return;
+      }
+      if (!planned.ok) {
+        if (agentCancelRequested.value || planned.error.code === 'CANCELLED') {
+          agentPlanStatus.value = '设计计划已取消。';
+          agentNotice.value = '已取消设计计划，工程未改变。';
+          return;
+        }
+        agentPlanStatus.value = `设计计划不可用：${planned.error.message}`;
+        agentPlanFallback.value = true;
+        pushChat('system', agentPlanStatus.value);
+        pushChat('system', '计划失败，已回退普通建图；本次不计入计划驱动。');
+      } else {
+        agentPlan.value = { ...planned.value, graphId: current.graphId, revision: current.revision };
+        if (planned.value.usage !== undefined) agentUsage.value = { ...agentUsage.value, plan: planned.value.usage };
+        agentPlanStatus.value = '';
+        pushChat('assistant', planChatText(planned.value.plan));
+      }
+    } else if (flow === 'old') {
+      agentPlanStatus.value = '旧流程：跳过了声层计划。';
+    } else if (flow === 'prompt') {
+      agentPlanStatus.value = '提示词对照：只使用建图提示。';
+    } else {
+      agentPlanStatus.value = '当前后端不提供设计计划，直接生成。';
+    }
+    const planForBuild = flow === 'plan' ? agentPlan.value?.plan : undefined;
+    let modelInstruction = instruction;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '工程已变化，请按当前工程重新发送。';
+        return;
+      }
+      const terminal = await requestAgentTask(client, {
+        instruction: modelInstruction,
+        summary,
+        ...(planForBuild === undefined ? {} : { plan: planForBuild }),
+        ...(endpoint.endsWith(localAgentPath) ? { promptVersion: flow === 'old' ? 'legacy' as const : 'features' as const } : {}),
+      }, baseline, serial);
+      if (terminal === undefined) return;
+      const built = terminal.status === 'succeeded'
+        ? await buildDraftFromProposal(engine, current.graphId, { tools: terminal.result?.tools })
+        : { ok: false as const, error: terminal.error ?? { code: 'INTERNAL' as const, message: '模型任务未完成。' } };
+      if (agentGeneration.value !== generation) return;
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '草稿构建完成时工程已变化，未采用。';
+        return;
+      }
+      if (!built.ok) {
+        const correction = attempt === 0 && terminal.source === 'real'
+          ? repairDraftInstruction(instruction, built.error)
+          : null;
+        if (correction !== null) {
+          modelInstruction = correction;
+          agentNotice.value = '模型建议没有通过校验，正在重新规划一次。';
+          agentProgress.value = undefined;
+          pushChat('system', agentNotice.value);
+          continue;
+        }
+        agentError.value = terminal.status === 'succeeded'
+          ? `${sourceLabel(terminal.source)} 建议未通过校验：${built.error.code} · ${built.error.message}`
+          : `${sourceLabel(terminal.source)} 任务结束于 ${terminal.status}（${built.error.code}）：${built.error.message}`;
+        return;
+      }
+      const checked = await checkDraftRender(built.value, instruction);
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '渲染检查期间工程已变化，草稿未采用。';
+        return;
+      }
+      agentCoverage.value = checked.coverage;
+      agentRhythm.value = checked.rhythm;
+      const compensated = await compensateDraftLevel(checked.draft);
+      if (!replyStillValid(baseline)) {
+        agentNotice.value = '电平补偿期间工程已变化，草稿未采用。';
+        return;
+      }
+      const notes = [compensated.note, checked.note].filter(part => part.length > 0).join('；');
+      setAgentDraft(compensated.draft, terminal.source, terminal.taskId, terminal.result?.model ?? 'unknown', instruction, notes);
+      return;
+    }
+  } catch (error) {
+    if (agentGeneration.value === generation) {
+      agentError.value = `生成草稿失败：${error instanceof Error ? error.message : String(error)}`;
+    }
   } finally {
-    agentBusy.value = false;
+    if (agentController === controller) agentController = undefined;
+    if (agentGeneration.value === generation) {
+      agentBusy.value = false;
+      agentRequesting.value = false;
+      if (agentError.value !== '') pushChat('assistant', `没有生成草稿：${agentError.value}`);
+    }
   }
+}
+function cancelAgentRequest() {
+  const endpoint = agentEndpoint.value.trim();
+  const taskId = agentTaskId.value;
+  const client = agentClient;
+  const serial = agentSerial.value;
+  abortAgentRequest();
+  agentBusy.value = false;
+  agentBackendStatus.value = '';
+  pushChat('system', '已请求取消，等待后端确认。');
+  if (endpoint === '') {
+    agentNotice.value = '已取消建议请求，工程未改变。';
+    return;
+  }
+  if (taskId !== '' && client !== undefined) {
+    agentNotice.value = `正在取消 ${taskId}…`;
+    void settleCancelled(client, taskId, serial, true);
+    return;
+  }
+  agentNotice.value = '正在取消请求；任务编号尚未返回，返回后会立即取消原任务。';
 }
 async function toggleAgentPreview() {
   if (agentDraft.value === undefined) return;
@@ -577,13 +1396,24 @@ async function toggleAgentPreview() {
     agentNotice.value = '已停止试听草稿。';
     return;
   }
-  const built = previewEngineFor(agentDraft.value.draft);
+  if (staleActionBlocked('试听')) return;
+  const pending = agentDraft.value;
+  const generation = agentGeneration.value;
+  const built = previewEngineFor(pending.draft);
   if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
   const started = await built.value.startPreview({
-    render: { graph: agentDraft.value.draft, durationSeconds: 0.5, sampleRateHz: 48000, channels: 2 },
+    render: {
+      graph: pending.draft, durationSeconds: agentDraftSeconds.value,
+      sampleRateHz: audioSampleRate.value, channels: audioChannels.value,
+    },
     gain: 1,
   });
   if (!started.ok) { agentError.value = `${started.error.code} · ${started.error.message}`; return; }
+  if (!draftStillCurrent(pending, generation)) {
+    started.value.stop();
+    agentNotice.value = '草稿已失效，试听已停止。';
+    return;
+  }
   const session = started.value;
   agentPreviewSession = session;
   agentPreviewing.value = true;
@@ -595,18 +1425,157 @@ async function toggleAgentPreview() {
     }
   });
 }
+async function exportAgentDraftWav() {
+  const pending = agentDraft.value;
+  if (pending === undefined) return;
+  if (staleActionBlocked('导出')) return;
+  const generation = agentGeneration.value;
+  const built = previewEngineFor(pending.draft);
+  if (!built.ok) { agentError.value = `${built.error.code} · ${built.error.message}`; return; }
+  const rendered = await built.value.render({
+    // Same plan and settings as the formal export: finite sounds include their
+    // tail, and the draft is written at the sample rate and channel count the
+    // export dialog would use.
+    graph: pending.draft, durationSeconds: agentDraftSeconds.value,
+    sampleRateHz: audioSampleRate.value, channels: audioChannels.value,
+  });
+  if (!rendered.ok) { agentError.value = `${rendered.error.code} · ${rendered.error.message}`; return; }
+  // Take the blob out of the engine store even when the draft went stale, so a
+  // superseded render does not leak; it is never downloaded in that case.
+  const wav = takeWav(rendered.value.artifact.id);
+  if (!draftStillCurrent(pending, generation)) {
+    agentError.value = '草稿已失效，导出已取消。';
+    return;
+  }
+  if (wav === undefined) { agentError.value = '找不到草稿 WAV。'; return; }
+  downloadBlob(wav, `${pending.baseGraphId}-agent-draft.wav`);
+  agentNotice.value = '已导出未应用草稿 WAV，原工程未改变。';
+}
+/** Render a snapshot to PCM16 WAV bytes without touching the project engine. */
+async function renderGraphWav(
+  graph: SoundGraph, seconds: number, rate: WavSampleRate, channels: 1 | 2,
+): Promise<ArrayBuffer | undefined> {
+  const built = previewEngineFor(graph);
+  if (!built.ok) return undefined;
+  const rendered = await built.value.render({ graph, durationSeconds: seconds, sampleRateHz: rate, channels });
+  if (!rendered.ok) return undefined;
+  const blob = takeWav(rendered.value.artifact.id);
+  return blob === undefined ? undefined : await blob.arrayBuffer();
+}
+/**
+ * M4-06d: a reverb crossfades dry and wet, so inserting one attenuates the dry
+ * path and `anae.gain` cannot raise it back (its registry maximum is 1). Rebuild
+ * the draft with a parallel dry branch and pick that branch's gain from the
+ * measured render, then report the measured difference and peak.
+ */
+async function compensateDraftLevel(
+  built: {
+    summary: string; operations: readonly GraphOperation[]; draft: SoundGraph;
+    source: SoundGraph; calls: readonly DraftToolCall[];
+  },
+): Promise<{ draft: typeof built; note: string }> {
+  const added = built.operations.flatMap(operation => operation.type === 'node.add' ? [operation.node.id] : []);
+  const plan = planReverbLevelCompensation(built.draft, added, built.source.output);
+  if (plan === null) return { draft: built, note: '' };
+  const rate = audioSampleRate.value;
+  const channels = audioChannels.value;
+  const originalWav = await renderGraphWav(built.source, levelRenderSeconds, rate, channels);
+  if (originalWav === undefined) return { draft: built, note: '电平补偿未应用：原稿渲染失败。' };
+  const reference = rmsWindow(decodePcm16Wav(originalWav), levelWindowFromSeconds, levelWindowToSeconds);
+  let chosen = built;
+  let peak: number | null = null;
+  let delta: number | null = null;
+  let usedGain = plan.wet;
+  const measurements: LevelMeasurement[] = [];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const rebuilt = await buildDraft(engine, built.source.graphId, [...built.calls, ...compensationCalls(plan, usedGain)]);
+    if (!rebuilt.ok) return { draft: built, note: `电平补偿未应用：${rebuilt.error.code} · ${rebuilt.error.message}` };
+    const rendered = await renderGraphWav(rebuilt.value.draft, levelRenderSeconds, rate, channels);
+    if (rendered === undefined) return { draft: built, note: '电平补偿未应用：补偿草稿渲染失败。' };
+    const decoded = decodePcm16Wav(rendered);
+    delta = levelDeltaDb(reference, rmsWindow(decoded, levelWindowFromSeconds, levelWindowToSeconds));
+    peak = peakOf(decoded);
+    chosen = rebuilt.value;
+    if (delta === null) break;
+    measurements.push({ gain: usedGain, deltaDb: delta });
+    if (Math.abs(delta) <= 0.5) break;
+    const next = nextDryGain(measurements, plan.wet);
+    if (next === null || next === usedGain) break;
+    usedGain = next;
+  }
+  const note = compensationSummary(plan, usedGain, delta, peak);
+  const summary = `在 ${plan.input.nodeId} 后加入混响 ${plan.reverbId}（wet ${plan.wet}）；并联干路 ${plan.dryNodeId} 补回干声电平，经 ${plan.mixNodeId} 混合输出`;
+  return { draft: { ...chosen, summary }, note };
+}
+/** Capture the shared comparison window from the pending draft, once. */
+function ensureCompareWindow(): boolean {
+  if (agentCompare.value !== undefined) return true;
+  const pending = agentDraft.value;
+  if (pending === undefined) return false;
+  agentCompare.value = {
+    seconds: agentDraftSeconds.value,
+    sampleRateHz: audioSampleRate.value,
+    channels: audioChannels.value,
+    graphId: pending.baseGraphId,
+    baseRevision: pending.baseRevision,
+    source: pending.sourceGraph,
+    draft: pending.draft,
+    applied: false,
+    appliedRevision: undefined,
+  };
+  return true;
+}
+function compareWindowLabel(window: NonNullable<typeof agentCompare.value>): string {
+  return `比较窗 ${window.seconds.toFixed(3)} 秒 · ${window.sampleRateHz / 1000} kHz · ${window.channels === 2 ? '立体声' : '单声道'}`;
+}
+/** True after the applied revision was undone, so the window can show the restore. */
+const agentCompareUndone = computed<boolean>(() => {
+  const window = agentCompare.value;
+  if (window?.appliedRevision === undefined) return false;
+  return (graph.value?.revision ?? 0) > window.appliedRevision;
+});
+/**
+ * Export one member of the comparison set. All three render at the captured
+ * window, so the files line up sample for sample; a stale draft is refused, and
+ * the applied file only appears after one apply.
+ */
+async function exportAgentCompare(kind: 'original' | 'draft' | 'applied' | 'undone') {
+  if (kind === 'draft' && agentDraftStale.value !== null) {
+    staleActionBlocked('导出草稿');
+    return;
+  }
+  const existing = agentCompare.value;
+  if (existing === undefined && !ensureCompareWindow()) {
+    agentCompareStatus.value = '先让 Agent 生成草稿，比较窗才能建立。';
+    return;
+  }
+  const window = agentCompare.value;
+  if (window === undefined) return;
+  if (kind === 'applied' && (!window.applied || graph.value?.revision !== window.appliedRevision)) {
+    agentCompareStatus.value = window.applied ? '当前不是应用后的修订，请用「导出撤销后」。' : '应用草稿后才能导出应用后的结果。';
+    return;
+  }
+  if (kind === 'undone' && !agentCompareUndone.value) {
+    agentCompareStatus.value = '撤销应用后的草稿，才能导出撤销后的结果。';
+    return;
+  }
+  const target = kind === 'original' ? window.source : kind === 'draft' ? window.draft : graph.value;
+  if (target === undefined) { agentCompareStatus.value = '没有可渲染的工程快照。'; return; }
+  const label = kind === 'original' ? '原稿' : kind === 'draft' ? '草稿' : kind === 'applied' ? '应用后工程' : '撤销后工程';
+  agentCompareStatus.value = `正在渲染${label}…`;
+  const wav = await renderGraphWav(target, window.seconds, window.sampleRateHz, window.channels);
+  if (wav === undefined) { agentCompareStatus.value = '渲染失败，未导出。'; return; }
+  downloadBlob(new Blob([wav], { type: 'audio/wav' }), `${window.graphId}-compare-${kind}.wav`);
+  agentCompareStatus.value = `已导出 ${window.graphId}-compare-${kind}.wav · 修订 ${graph.value?.revision ?? '—'} · ${compareWindowLabel(window)}。`;
+}
 async function applyAgentDraft() {
   const pending = agentDraft.value;
   const current = graph.value;
   if (pending === undefined || current === undefined || agentApplying.value) return;
-  const stale = draftStaleReason(
-    { graphId: current.graphId, revision: current.revision },
-    { graphId: pending.baseGraphId, revision: pending.baseRevision },
-  );
+  const stale = agentDraftStale.value;
   if (stale !== null) {
-    const switched = current.graphId !== pending.baseGraphId;
-    if (switched) clearAgentDraft();
-    agentError.value = stale;
+    if (current.graphId !== pending.baseGraphId) clearAgentDraft();
+    agentError.value = `${stale}（应用已阻止）`;
     return;
   }
   agentApplying.value = true;
@@ -614,11 +1583,23 @@ async function applyAgentDraft() {
   agentError.value = '';
   stopAgentPreview();
   try {
+    const newPositions = agentDraftNewPositions.value;
     const ok = await commit(
       pending.operations as [GraphOperation, ...GraphOperation[]],
       '应用 Agent 草稿',
-      () => { agentDraft.value = undefined; agentNotice.value = '已应用草稿；可用 Ctrl+Z 撤销。'; },
-      graph => (graph.revision !== pending.baseRevision ? '工程已修改，草稿已过期。' : null),
+      () => {
+        positions.value = { ...positions.value, ...newPositions };
+        agentDraft.value = undefined;
+        // The applied export keeps the total length the instruction asked for.
+        if (pending.explicitSeconds !== undefined) explicitExportDuration.value = pending.explicitSeconds;
+        revealAgentCards(newPositions);
+        if (agentCompare.value !== undefined) {
+          agentCompare.value = { ...agentCompare.value, applied: true, appliedRevision: graph.value?.revision };
+        }
+        agentNotice.value = `已应用草稿（来源：${sourceLabel(pending.source)}）${pending.explicitSeconds === undefined ? '' : `，导出时长 ${pending.explicitSeconds.toFixed(3)} 秒`}；可用 Ctrl+Z 撤销。`;
+      },
+      graph => agentDraft.value !== pending || graph.graphId !== pending.baseGraphId || graph.revision !== pending.baseRevision
+        ? '工程已修改，草稿已过期。' : null,
     );
     if (!ok) agentError.value = message.value;
   } finally {
@@ -629,8 +1610,13 @@ async function applyAgentDraft() {
 function discardAgentDraft() {
   if (agentDraft.value === undefined) return;
   stopAgentPreview();
+  agentSerial.value += 1;
+  abortAgentRequest();
   agentDraft.value = undefined;
+  agentCompare.value = undefined;
+  agentCompareStatus.value = '';
   agentError.value = '';
+  agentBackendStatus.value = '';
   agentNotice.value = '已丢弃草稿，工程未改变。';
 }
 function snapshotNames(): NodeNames { return { ...nodeNames.value }; }
@@ -672,6 +1658,9 @@ function restoreHistory(direction: 'undo' | 'redo') {
     restorePositions(undoing ? entry.positionsBefore : entry.positionsAfter);
     restoreNames(undoing ? entry.namesBefore : entry.namesAfter);
     restoreBindings(bindings);
+    if (entry.explicitDuration !== undefined) {
+      explicitExportDuration.value = undoing ? entry.explicitDuration.before : entry.explicitDuration.after;
+    }
     pruneSelection();
     source.pop();
     destination.push(entry);
@@ -778,6 +1767,7 @@ async function clearCanvas() {
   }
   const operations = ids.map(id => ({ type: 'node.remove' as const, nodeId: id })) as unknown as [GraphOperation, ...GraphOperation[]];
   const ok = await commit(operations, '清空画布', () => {
+    explicitExportDuration.value = undefined;
     forgetSampleBindings(ids);
     positions.value = { $output: positions.value['$output'] ?? { x: 1010, y: 110 } };
     nodeNames.value = {};
@@ -984,7 +1974,13 @@ async function removeMixerInput(id: string) {
 }
 function dropModule(event: DragEvent) { event.preventDefault(); const id = event.dataTransfer?.getData('text/plain'); if (id && isBlankCanvasTarget(event.target)) void addModule(id, canvasPoint(event)); pendingModule.value = undefined; }
 function placeModule(event: MouseEvent) { if (!pendingModule.value || !isBlankCanvasTarget(event.target)) return; const id = pendingModule.value; pendingModule.value = undefined; void addModule(id, canvasPoint(event)); }
-function beginNode(event: PointerEvent, id: string) { if (event.button !== 0) return; event.preventDefault(); const p = canvasPoint(event); const pos = positions.value[id]!; nodeDrag.value = { id, offset: { x: p.x - pos.x, y: p.y - pos.y }, beforePositions: snapshotPositions() }; }
+function beginNode(event: PointerEvent, id: string) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const pointer = canvasPoint(event);
+  const position = positions.value[id] ?? { x: 20, y: 20 };
+  nodeDrag.value = { id, offset: { x: pointer.x - position.x, y: pointer.y - position.y }, beforePositions: snapshotPositions() };
+}
 function beginWire(event: PointerEvent, nodeId: string, portId: string) { if (event.button !== 0) return; event.preventDefault(); event.stopPropagation(); wireDrag.value = { from: { nodeId, portId }, point: coords(nodeId, 'out', portId) }; message.value = '拖到输入端口，松开空白处可取消。'; }
 function move(event: PointerEvent) {
   if (envelopeDrag.value) { moveEnvelopeDrag(event); return; }
@@ -1127,9 +2123,10 @@ async function play(previewGraph?: SoundGraph) {
     return;
   }
   const analysis = analyzeDuration(preview.value);
-  const previewSeconds = analysis.ok && analysis.value.kind === 'finite'
+  const savedDuration = previewGraph === undefined ? explicitExportDuration.value : undefined;
+  const previewSeconds = savedDuration ?? (analysis.ok && analysis.value.kind === 'finite'
     ? Math.min(2, Math.max(0.5, analysis.value.seconds))
-    : 0.5;
+    : 0.5);
   let previewEngine = engine;
   if (soloLayerId.value !== undefined || previewGraph !== undefined) {
     const built = previewEngineFor(preview.value);
@@ -1160,6 +2157,13 @@ function refreshAudioAnalysis(resetManual: boolean) {
   const plan = planExportDuration(analyzeExport(exportSnapshot.value, audioSampleRate.value), audioSampleRate.value);
   autoDuration.value = plan.mode === 'auto' ? plan.seconds : undefined;
   durationError.value = plan.mode === 'silent' || plan.mode === 'error' ? plan.message : '';
+  const explicit = explicitExportDuration.value;
+  if (explicit !== undefined && (plan.mode === 'auto' || plan.mode === 'manual')) {
+    durationMode.value = 'manual';
+    if (resetManual || !wasManual) exportDuration.value = explicit;
+    if (resetManual) lockedSampleRate.value = audioSampleRate.value;
+    return;
+  }
   durationMode.value = plan.mode;
   if (plan.mode === 'auto') exportDuration.value = plan.seconds;
   else if (plan.mode === 'manual' && (resetManual || !wasManual)) exportDuration.value = defaultManualDuration;
@@ -1176,6 +2180,12 @@ function openAudioExport() {
   exportOpen.value = false;
   exportStatus.value = '';
   refreshAudioAnalysis(true);
+  // A length named in the Agent instruction is the applied total length, so the
+  // dialog opens on it instead of the default manual value.
+  if (explicitExportDuration.value !== undefined
+    && durationMode.value !== 'silent' && durationMode.value !== 'error') {
+    exportStatus.value = `本次工程按文字要求的 ${explicitExportDuration.value.toFixed(3)} 秒导出。`;
+  }
 }
 async function exportAudio() {
   if (exporting.value) return;
@@ -1255,6 +2265,38 @@ function downloadBlob(blob: Blob, name: string) {
 }
 function saveProject() {
   if (!graph.value) return;
+  if (formalMode.value) {
+    // M2-R-05d: carry the loaded assets and the bindings into the saved file,
+    // the same way the normal save builds them.
+    type SavedAsset = { assetId: string; name: string; mimeType: string; bytes: string };
+    const assets: SavedAsset[] = [];
+    const seen = new Set<string>();
+    const nodeIds = new Set(graph.value.nodes.map(node => node.id));
+    for (const [nodeId, binding] of Object.entries(sampleBindings.value)) {
+      if (!nodeIds.has(nodeId) || seen.has(binding.assetId)) continue;
+      const asset = findSampleByAssetId(binding.assetId);
+      if (asset === undefined) continue;
+      seen.add(binding.assetId);
+      assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
+    }
+    const serialized = serializeFormalProject({
+      format: "anae-project",
+      fileVersion: 4,
+      graph: graph.value,
+      layout: positions.value,
+      nodeNames: nodeNames.value,
+      sampleBindings: { ...sampleBindings.value },
+      assets,
+      subgraphDefinitions: trialDefinitions.value,
+    });
+    const name = `${graph.value.graphId}-revision-${graph.value.revision}-v4.soundgraph.json`;
+    downloadBlob(new Blob([serialized], { type: "application/json" }), name);
+    exportOpen.value = false;
+    message.value = assets.length > 0
+      ? `已另存为 v4 工程 ${name}，内含 ${assets.length} 个素材。`
+      : `已另存为 v4 工程 ${name}，重开时会恢复作者图、布局和定义。`;
+    return;
+  }
   if (trialMode.value) {
     const blocker = trialSaveBlocker({
       graph: graph.value,
@@ -1319,7 +2361,7 @@ function saveProject() {
 function chooseFile() { fileInput.value?.click(); }
 function chooseTrialFile() {
   trialEntryRequested.value = true;
-  message.value = '打开带子图调用节点的候选工程；正式默认入口不变。';
+  message.value = '打开 v3 子图试用工程。';
   fileInput.value?.click();
 }
 function clearVariantState() {
@@ -1623,6 +2665,7 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   }
   const modulesResult = await engine.listModules();
   if (modulesResult.ok) modules.value = modulesResult.value;
+  explicitExportDuration.value = undefined;
   stop();
   closePreviewContext();
   graphId.value = parsed.value.source.graph.graphId;
@@ -1648,10 +2691,107 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   exportOpen.value = false;
   projectSession.value += 1;
   trialMode.value = true;
+  formalMode.value = false;
   trialDefinitions.value = parsed.value.definitions;
   clearVariantState();
   clearAgentDraft();
   message.value = `已在子图试用入口打开 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
+  return true;
+}
+
+/**
+ * Keep the v4 author graph, layout and embedded definitions editable and
+ * export the project in the same format.
+ */
+async function openFormalFile(fileName: string, text: string): Promise<boolean> {
+  const parsed = parseFormalProject(text, baseNodeDefinitions());
+  if (!parsed.ok) {
+    message.value = `无法打开 v4 工程：${parsed.error.code} · ${parsed.error.message}`;
+    return false;
+  }
+  const project = parsed.value.project;
+  // M2-R-05d: load the embedded assets and rebuild the sample bindings exactly
+  // as the normal entry does, so a v4 file with material opens and renders.
+  type FormalAsset = { assetId: string; name: string; mimeType: string; bytes: string };
+  type FormalBinding = { assetId: string; name: string; sampleRate: number; durationSeconds: number; channels: number };
+  const embedded = (project.assets as readonly FormalAsset[]).map((asset) => ({
+    assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: decodeBase64(asset.bytes),
+  }));
+  let resolvedAssets = new Map<string, SampleAsset>();
+  const remapped: string[] = [];
+  if (embedded.length > 0) {
+    const loaded = await loadProjectAssets(embedded, { verifyAssetId: false });
+    if (!loaded.ok) {
+      message.value = `无法打开 v4 工程：素材无法读取（${loaded.error}）。当前工程保持不变。`;
+      return false;
+    }
+    resolvedAssets = new Map(loaded.resolved);
+    remapped.push(...loaded.remapped.map((entry) => `${entry.name} → ${entry.to.slice(0, 12)}…`));
+  }
+  const formalBindings = project.sampleBindings as Readonly<Record<string, FormalBinding>>;
+  const bindings = new Map<string, SampleAsset>();
+  // M2-R-05e: bindings always follow the asset resolved from this file's bytes,
+  // so a placeholder id shared with another project cannot pick up its sample.
+  const resolvedBindings: Record<string, FormalBinding> = {};
+  let missingBinding: string | undefined;
+  const nodes = project.graph.nodes.map(node => {
+    if (node.moduleId !== 'anae.sample-player') return node;
+    const binding = formalBindings[node.id];
+    if (binding === undefined) return node;
+    const asset = resolvedAssets.get(binding.assetId) ?? findSampleByAssetId(binding.assetId);
+    if (asset === undefined) {
+      missingBinding = `${node.id} 绑定的素材 ${binding.name || binding.assetId}`;
+      return node;
+    }
+    resolvedBindings[node.id] = { ...binding, assetId: asset.assetId };
+    bindings.set(node.id, asset);
+    return { ...node, parameters: { ...node.parameters, sampleId: asset.handle } };
+  });
+  if (missingBinding !== undefined) {
+    message.value = `无法打开 v4 工程：${missingBinding} 不在文件中。当前工程保持不变。`;
+    return false;
+  }
+  const openedGraph = { ...project.graph, nodes };
+  const opened = openTrialEngine(openedGraph, project.subgraphDefinitions, bindings);
+  if (!opened.ok) {
+    message.value = `无法打开 v4 工程：${opened.error.code} · ${opened.error.message}`;
+    return false;
+  }
+  const modulesResult = await engine.listModules();
+  if (modulesResult.ok) modules.value = modulesResult.value;
+  explicitExportDuration.value = undefined;
+  stop();
+  closePreviewContext();
+  graphId.value = openedGraph.graphId;
+  await refresh();
+  positions.value = layoutForGraph(openedGraph, project.layout);
+  nodeNames.value = { ...project.nodeNames };
+  activeLayerId.value = openedGraph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  newLayerName.value = '';
+  sampleBindings.value = resolvedBindings;
+  undoStack.value = [];
+  redoStack.value = [];
+  pendingModule.value = undefined;
+  selectedIds.value = [];
+  clipboard.value = undefined;
+  marquee.value = undefined;
+  contextMenu.value = undefined;
+  renaming.value = undefined;
+  clearConfirmOpen.value = false;
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  cancel();
+  exportOpen.value = false;
+  projectSession.value += 1;
+  trialMode.value = true;
+  formalMode.value = true;
+  trialDefinitions.value = project.subgraphDefinitions;
+  clearVariantState();
+  clearAgentDraft();
+  message.value = remapped.length > 0
+    ? `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。素材按内容重新登记：${remapped.join("、")}。`
+    : `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
   return true;
 }
 
@@ -1667,9 +2807,13 @@ async function openFile(event: Event) {
     message.value = '无法读取工程文件。';
     return;
   }
+  if (isFormalProjectText(text)) {
+    await openFormalFile(file.name, text);
+    return;
+  }
   if (isCandidateProjectText(text)) {
     if (!trialEntryRequested.value) {
-      message.value = '这是子图候选工程，请从「子图试用」入口打开。正式格式待评审。';
+      message.value = '这是 v3 子图试用工程，请从「子图试用」入口打开。';
       return;
     }
     await openTrialFile(file.name, text);
@@ -1712,9 +2856,11 @@ async function openFile(event: Event) {
   const modulesResult = await engine.listModules();
   if (modulesResult.ok) modules.value = modulesResult.value;
   trialMode.value = false;
+  formalMode.value = false;
   trialDefinitions.value = [];
   trialEntryRequested.value = false;
   clearVariantState();
+  explicitExportDuration.value = undefined;
   stop();
   closePreviewContext();
   graphId.value = openedGraph.graphId;
@@ -1754,12 +2900,12 @@ watch(() => graph.value?.revision, () => {
   if (audioExportOpen.value) refreshAudioAnalysis(false);
 });
 watch(() => graph.value, () => pruneSelection());
-onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
+onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); void loadThinkingPreference(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
 onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><button class="agent-draft-button" @click="openAgentDraft">Agent 草稿</button><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="formalMode" class="badge trial-badge">v4 工程</span><span v-else-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,.json,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
   <main class="editor-workbench">
   <aside class="node-library">
     <h2 id="node-library-title">添加模块</h2>
@@ -1772,9 +2918,9 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
     </div>
   </aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
-  <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
-    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id) }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
-      <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
+  <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><g v-if="agentDraft" class="draft-wires"><path v-for="c in agentDraftConnections" :key="`draft-${c.id}`" class="draft-wire" :class="{ 'replay-active': agentReplayActive?.connectionId === c.id }" :d="path(draftCoords(c.from.nodeId, 'out'), draftCoords(c.to.nodeId, 'in'))"/><path v-if="agentDraft.draft.output" class="draft-wire draft-output" :class="{ 'replay-active': agentReplayActive?.kind === 'output' }" :d="path(draftCoords(agentDraft.draft.output.nodeId, 'out'), draftCoords('$output', 'in'))"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
+    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id), 'draft-changed': agentDraftChangedNodeIds.has(node.id), 'replay-parameter': agentReplayActive?.kind === 'parameter' && agentReplayActive.nodeId === node.id }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
+      <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span v-if="agentDraftChangedNodeIds.has(node.id)" class="draft-change-badge" title="草稿会修改此节点的参数">草稿改参</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
       <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }} · {{ nodeLayerLabel(node) }}声层{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
       <template v-if="defFor(node.moduleId, node.moduleVersion)">
         <div class="ports" :class="{ mixer: node.moduleId === 'anae.mixer' }">
@@ -1810,24 +2956,81 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
         </div>
       </template>
     </article>
-    <article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
+    <article v-for="node in agentDraftNodes" :key="`draft-${node.id}`" class="node draft-node" :class="{ 'replay-active': agentReplayActive?.nodeId === node.id, 'layer-active': agentLayerHighlight?.nodeIds.includes(node.id) === true }" :data-draft-node-id="node.id" :style="{ left: `${agentDraftPositions[node.id]?.x ?? 120}px`, top: `${agentDraftPositions[node.id]?.y ?? 340}px`, minHeight: '110px' }"><div class="node-top"><span>{{ node.id }}</span><span class="draft-badge">草稿</span></div><small class="node-id">{{ moduleName(node.moduleId) }} · 未应用</small><small class="draft-parameters">{{ draftParameterText(node) }}</small></article><article class="node output" data-node-id="$output" :style="{ left: `${positions['$output']!.x}px`, top: `${positions['$output']!.y}px` }"><div class="node-top" @pointerdown="beginNode($event, '$output')"><span>输出</span><span>⋮⋮</span></div><p>最终声音</p><div class="ports"><span><button class="port in" data-input-node="$output" data-input-port="audioIn" aria-label="输出 输入"></button>输入</span></div></article>
   </div></div>
   <p class="status" role="status">{{ message }}</p>
   <div ref="workspaceInspector" class="workspace-inspector" role="region" aria-label="试听与工程信息" tabindex="0">
-  <section v-if="agentOpen" class="agent-panel" aria-label="Agent 草稿">
-    <div class="agent-head"><strong>Agent 草稿</strong><span class="agent-source">来源：模拟建议（未配置真实 API）</span></div>
-    <p class="agent-instruction">指令：{{ agentDraft?.instruction ?? '在输出前加一个增益，把音量调低' }}</p>
+  <section v-if="agentOpen" class="agent-panel agent-dock" aria-label="Agent 对话">
+    <div class="agent-head"><strong>Agent 对话</strong><span class="agent-source">来源：{{ sourceLabel(agentSource) }}{{ agentProvider === '' ? '' : ` · ${agentProvider}` }}{{ agentTaskId === '' ? '' : ` · ${agentTaskId}` }}{{ agentModel === '' ? '' : ` · ${agentModel}` }}{{ agentBackendStatus === '' ? '' : ` · 后端 ${agentBackendStatus}` }}{{ usageLine === '' ? '' : ` · ${usageLine}` }}</span></div>
+    <div class="agent-chat" role="log" aria-label="Agent 消息记录">
+      <div v-for="(message, index) in agentChat" :key="index" class="agent-message" :class="message.role"><span class="agent-message-time">{{ message.at }}</span><p>{{ message.text }}</p></div>
+      <p v-if="!agentChat.length" class="agent-chat-empty">输入一句声音需求，例如「做一个半秒的科幻激光声，音高从高到低，尾部淡出」。</p>
+    </div>
+    <ol v-if="agentProgress && agentProgress.steps.length" class="agent-progress" aria-label="任务进度">
+      <li v-for="step in agentProgress.steps" :key="step.sequence" :class="step.status"><strong>{{ step.title }}</strong><small v-if="step.detail">{{ step.detail }}</small></li>
+    </ol>
+    <p v-if="agentDraft" class="agent-replay">草稿回放 {{ agentReplayCount }}/{{ agentDraft.operations.length }} · {{ agentReplayCount === 0 ? '准备（尚未高亮）' : agentReplayActive?.label ?? '' }}（按操作顺序）</p>
     <p v-if="agentError" class="agent-error" role="alert">{{ agentError }}</p>
     <p v-else-if="agentNotice" class="agent-note">{{ agentNotice }}</p>
+    <p v-if="agentDraftStale" class="agent-error agent-stale" role="status">{{ agentDraftStale }}（试听、导出和应用已停用；请重新生成草稿）</p>
+    <div v-if="agentPlan || agentPlanStatus" class="agent-plan" aria-label="声音设计计划">
+      <strong>设计计划</strong>
+      <template v-if="agentPlan">
+        <small class="agent-plan-summary">总时长 {{ agentPlan.plan.durationSeconds.toFixed(3) }} 秒 · {{ agentPlan.plan.layers.length }} 层 · {{ agentPlan.model }} · {{ (agentPlan.latencyMs / 1000).toFixed(1) }} 秒{{ agentUsage.plan === undefined ? '' : ` · ${agentUsage.plan.totalTokens} tokens` }}{{ agentPlan.mode === undefined ? '' : ` · ${agentPlan.mode}` }}</small>
+        <ol class="agent-plan-layers">
+          <li v-for="layer in agentPlan.plan.layers" :key="layer.id"><b>{{ layer.name }}</b>：{{ layer.role }}，{{ layer.motion }}<small v-if="layer.sharesRhythmWith">（与 {{ agentPlan.plan.layers.find(item => item.id === layer.sharesRhythmWith)?.name ?? layer.sharesRhythmWith }} 共用节奏）</small></li>
+        </ol>
+        <small class="agent-plan-summary">{{ agentPlan.plan.summary }}</small>
+      </template>
+      <small v-else class="agent-plan-status">{{ agentPlanStatus }}</small>
+      <small v-if="agentPlanFallback" class="agent-plan-fallback" role="status">计划失败：本次已回退普通建图，不计入计划驱动。</small>
+    </div>
+    <div v-if="agentLayers.length" class="agent-layers" aria-label="声层制作进度">
+      <strong>制作进度</strong>
+      <ol>
+        <li v-for="layer in agentLayers" :key="layer.id" :class="layer.status"><b>{{ layer.name }}</b><small>{{ layer.detail }}</small></li>
+      </ol>
+    </div>
+    <div v-if="agentCoverage.length" class="agent-coverage" aria-label="声层对应">
+      <strong>声层对应（按实际草稿）</strong>
+      <ol>
+        <li v-for="layer in agentCoverage" :key="layer.id" :class="layer.status"><b>{{ layer.name }}</b><small>{{ layer.status === 'complete' ? `完成 · ${layer.nodeIds.length} 个节点` : layer.status === 'missing' ? '缺口 · 没有节点' : '缺口 · 没有接到输出' }}</small></li>
+      </ol>
+    </div>
+    <div v-if="agentRhythm" class="agent-rhythm" :class="agentRhythm.verdict" aria-label="节奏检查">
+      <strong>节奏检查</strong>
+      <small>{{ agentRhythm.detail }}</small>
+    </div>
     <p v-if="agentDraft" class="agent-summary">{{ agentDraft.summary }}（基线修订 {{ agentDraft.baseRevision }}）</p>
+    <p v-if="agentDraft?.recipe" class="agent-recipe">配方 {{ agentDraft.recipe.name }} · {{ recipeParameterText(agentDraft.recipe) }} · {{ agentDraft.recipe.mode === 'create' ? '新建' : '调整' }}</p>
+    <p v-if="agentDraft && agentDraftDurationNote" class="agent-duration-note">{{ agentDraftDurationNote }}</p>
+    <label class="agent-endpoint"><span>后端地址（留空使用内置模拟）</span><input v-model.trim="agentEndpoint" type="text" class="agent-endpoint-input" aria-label="Agent 后端地址" placeholder="http://127.0.0.1:8787" :disabled="agentBusy"></label>
+    <div class="agent-compose"><input v-model.trim="agentInstruction" class="agent-instruction-input" type="text" maxlength="200" :disabled="agentBusy" aria-label="Agent 指令" @keydown.enter.prevent="generateAgentDraft"><button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">发送</button></div>
+    <div class="agent-thinking">
+      <label class="agent-thinking-toggle"><input type="checkbox" class="agent-thinking-input" :checked="agentThinking" @change="setThinking(($event.target as HTMLInputElement).checked)"> 深度思考（只在规划阶段）</label>
+      <small v-if="agentThinkingNote" class="agent-thinking-note">{{ agentThinkingNote }}</small>
+      <small v-else class="agent-thinking-note">{{ agentThinking ? '开启：规划低档思考，建图常规。' : '关闭：沿用常规请求，与旧流程一致。' }}</small>
+    </div>
     <div class="agent-actions">
-      <button type="button" class="agent-generate" :disabled="agentBusy" @click="generateAgentDraft">生成建议草稿</button>
-      <button type="button" class="agent-preview" :disabled="agentDraft === undefined" @click="toggleAgentPreview">{{ agentPreviewing ? '停止试听' : '试听草稿' }}</button>
-      <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy" @click="applyAgentDraft">应用</button>
+      <button type="button" class="agent-cancel" :disabled="!agentRequesting" @click="cancelAgentRequest">取消请求</button>
+      <button type="button" class="agent-preview" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="toggleAgentPreview">{{ agentPreviewing ? '停止试听' : '试听草稿' }}</button>
+      <button type="button" class="agent-export-draft" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="exportAgentDraftWav">导出草稿 WAV</button>
+      <button type="button" class="agent-apply" :disabled="agentDraft === undefined || agentBusy || agentDraftStale !== null" @click="applyAgentDraft">应用</button>
       <button type="button" class="agent-discard" :disabled="agentDraft === undefined" @click="discardAgentDraft">丢弃</button>
       <button type="button" class="agent-close" @click="agentOpen = false">收起</button>
     </div>
+    <div v-if="agentDraft || agentCompare" class="agent-compare" aria-label="比较窗导出">
+      <span class="agent-compare-window">{{ agentCompare === undefined ? '比较窗尚未建立：导出任一份时按当前草稿与导出设置建立。' : compareWindowLabel(agentCompare) }}</span>
+      <div class="agent-compare-actions">
+        <button type="button" class="agent-compare-original" :disabled="agentDraft === undefined && agentCompare === undefined" @click="exportAgentCompare('original')">导出原稿</button>
+        <button type="button" class="agent-compare-draft" :disabled="agentDraft === undefined || agentDraftStale !== null" @click="exportAgentCompare('draft')">导出草稿</button>
+        <button type="button" class="agent-compare-applied" :disabled="agentCompare === undefined || !agentCompare.applied || agentCompareUndone" @click="exportAgentCompare('applied')">导出应用后</button>
+        <button type="button" class="agent-compare-undone" :disabled="!agentCompareUndone" @click="exportAgentCompare('undone')">导出撤销后</button>
+      </div>
+      <small v-if="agentCompareStatus" class="agent-compare-status">{{ agentCompareStatus }}</small>
+    </div>
   </section>
+  <button v-if="!agentOpen" type="button" class="agent-draft-button agent-dock-toggle" @click="openAgentDraft">Agent 对话</button>
   <AudioMonitor :state="monitorState" :frame="monitorFrame" />
   <div class="connection-list"><strong>当前连线</strong><span v-if="!connectionSummary.length">暂无连线</span><button v-for="c in connectionSummary" :key="c.id" @click="disconnect(c.id)" :aria-label="`拆除 ${c.text}`">{{ c.text }} ×</button></div>
   <div class="timeline-panel">
@@ -1848,7 +3051,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
       <h2>导出音频</h2>
       <p class="modal-hint">使用当前已保存的工程修订 {{ exportRevision ?? '—' }}。WAV 为 16 位{{ effectiveChannels === 2 ? '立体声' : '单声道' }} PCM，MP3 为固定码率单声道。</p>
       <div v-if="durationMode === 'auto'" class="duration-field"><span>时长（秒）</span><strong>自动 · {{ autoDuration !== undefined ? autoDuration.toFixed(3) : '—' }} 秒</strong></div>
-      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" max="2" step="0.01" :disabled="exporting"></label>
+      <label v-else-if="durationMode === 'manual'" class="modal-field">时长（秒）<input v-model.number="exportDuration" type="number" min="0.08" :max="exportDurationMaximum" step="0.01" :disabled="exporting"></label>
       <p v-else-if="durationMode === 'silent'" class="duration-silent" role="alert">{{ durationError }}</p>
       <p v-else class="duration-error">{{ durationError }}</p>
       <label class="modal-field">格式<select v-model="audioFormat" :disabled="exporting"><option value="wav">WAV</option><option value="mp3">MP3</option></select></label>

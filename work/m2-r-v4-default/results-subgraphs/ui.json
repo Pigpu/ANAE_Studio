@@ -1,0 +1,43 @@
+{
+  "generatedAt": "2026-12-06T04:42:53.251Z",
+  "browser": "Chrome/158.0.8127.108",
+  "rate": 48000,
+  "openFile": "project-b-v4.soundgraph",
+  "savedFile": "project-b-revision-2-v4.soundgraph.json",
+  "field": "anae.subgraph.wrapped-pulse 1 强度数值",
+  "revisions": {
+    "opened": 1,
+    "edited": 2,
+    "reopened": 2
+  },
+  "intensities": {
+    "saved": 0.7,
+    "reopened": 0.7,
+    "other": 0.35
+  },
+  "audio": {
+    "beforeLeftRms": 0.06607795247346922,
+    "editLeftRms": 0.09250927983970339,
+    "reopenedLeftRms": 0.09250927983970339,
+    "beforeRightRms": 0.04625441921313991,
+    "editRightRms": 0.04625441921313991,
+    "rightDelta": {
+      "max": 0,
+      "changed": 0
+    }
+  },
+  "checks": {
+    "standardV4Badge": true,
+    "v1Readable": true,
+    "v4AuthorGraphKept": true,
+    "savedDefinitionsPresent": true,
+    "savedLayoutPresent": true,
+    "savedEditPersisted": true,
+    "reopenedEditPersisted": true,
+    "otherInstanceUnchanged": true,
+    "reopenedSoundIdentical": true,
+    "rightChannelUnchanged": true,
+    "leftChannelRaised": true,
+    "originalFileUntouched": true
+  }
+}

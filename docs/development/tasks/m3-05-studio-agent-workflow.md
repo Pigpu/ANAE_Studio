@@ -1,7 +1,7 @@
 # M3-05 · Studio 的 Agent 画布反馈
 
 - **负责人** B，A 评审。
-- **前置** [M3-03](m3-03-studio-canvas.md)、[M4-08](m4-08-agent-prototype-acceptance.md)、[M5-03](m5-03-advanced-mode.md)。
+- **前置** [M3-03](m3-03-studio-canvas.md)、[M4-08](m4-08-agent-prototype-acceptance.md)、[M4-11](m4-11-advanced-mode.md)。
 - **状态** 已规划。
 
 ## 执行交接

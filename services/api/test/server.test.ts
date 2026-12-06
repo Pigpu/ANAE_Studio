@@ -10,7 +10,14 @@ const body = {
   instruction: '在输出前加一个增益，把音量调低',
   graph: {
     graphId: 'agent-draft', revision: 0, nodeCount: 1,
-    modules: ['anae.sine@0.1.0'], output: { nodeId: 'osc', portId: 'audioOut' },
+    modules: ['anae.sine@0.1.0'],
+    catalog: [{
+      id: 'anae.gain', version: '0.1.0',
+      inputs: [{ id: 'audioIn', kind: 'audio' }],
+      outputs: [{ id: 'audioOut', kind: 'audio' }],
+      parameters: [{ id: 'gain', minimum: 0, maximum: 1, default: 0.5, unit: 'linear' }],
+    }],
+    output: { nodeId: 'osc', portId: 'audioOut' },
   },
 };
 
@@ -20,10 +27,11 @@ test('the HTTP service starts a suggestion task and reports events and result', 
   const started = await startApiServer({ service, providerId: provider.id, mode: 'mock', port: 0 });
   const base = `http://127.0.0.1:${started.port}`;
   try {
-    const health = await (await fetch(`${base}/healthz`)).json() as { ok: boolean; provider: string; mode: string; stage: string };
+    const health = await (await fetch(`${base}/healthz`)).json() as { ok: boolean; provider: string; mode: string; stage: string; source: string };
     assert.equal(health.ok, true);
     assert.equal(health.provider, 'scripted');
     assert.equal(health.mode, 'mock');
+    assert.equal(health.source, 'scripted');
     assert.equal(health.stage, 'suggestions-only');
 
     const response = await fetch(`${base}/agent/tasks`, {
@@ -33,7 +41,7 @@ test('the HTTP service starts a suggestion task and reports events and result', 
     const accepted = await response.json() as { taskId: string };
     assert.match(accepted.taskId, /^task-\d+$/);
 
-    let snapshot: { terminal: boolean; status: string; result?: { tools: unknown[]; model: string } } | undefined;
+    let snapshot: { terminal: boolean; status: string; source?: string; provider?: string; result?: { tools: unknown[]; model: string } } | undefined;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       snapshot = await (await fetch(`${base}/agent/tasks/${accepted.taskId}`)).json() as typeof snapshot;
       if (snapshot?.terminal === true) break;
@@ -41,6 +49,8 @@ test('the HTTP service starts a suggestion task and reports events and result', 
     }
     assert.equal(snapshot?.terminal, true);
     assert.equal(snapshot?.status, 'succeeded');
+    assert.equal(snapshot?.source, 'scripted', 'the task snapshot labels the scripted source');
+    assert.equal(snapshot?.provider, 'scripted');
     assert.equal(snapshot?.result?.tools.length, 3);
     assert.equal(snapshot?.result?.model, 'scripted-test-double');
 

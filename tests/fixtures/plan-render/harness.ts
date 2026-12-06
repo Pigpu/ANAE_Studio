@@ -24,6 +24,14 @@ export const planDefinitions: readonly NodeDefinition[] = [
     parameters: [{ id: 'pan', description: 'Pan', unit: 'ratio', minimum: -1, maximum: 1, default: 0, automatable: true }],
   },
   {
+    id: 'anae.reverb', version: '0.1.0', description: 'Reverb',
+    inputs: [{ id: 'audioIn', kind: 'audio' }], outputs: [{ id: 'audioOut', kind: 'audio' }],
+    parameters: [
+      { id: 'tailSeconds', description: 'Reverb tail', unit: 's', minimum: 0.2, maximum: 3, default: 1, automatable: false },
+      { id: 'wet', description: 'Wet mix', unit: 'ratio', minimum: 0, maximum: 1, default: 0.3, automatable: false },
+    ],
+  },
+  {
     id: 'anae.mixer', version: '0.1.0', description: 'Mixer',
     inputs: [{ id: 'in1', kind: 'audio' }, { id: 'in2', kind: 'audio' }],
     outputs: [{ id: 'audioOut', kind: 'audio' }],

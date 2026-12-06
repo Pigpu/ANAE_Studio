@@ -16,6 +16,7 @@ export interface HistoryEntry {
   namesAfter: NodeNames;
   bindingsBefore: SampleBindingSnapshot;
   bindingsAfter: SampleBindingSnapshot;
+  explicitDuration?: { before: number | undefined; after: number | undefined };
   label: string;
 }
 

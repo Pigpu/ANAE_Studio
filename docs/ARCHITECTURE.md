@@ -12,6 +12,38 @@ ANAE 是面向可编辑、可复用声音程序的开源音频引擎。游戏音
 
 当前浏览器编辑器通过 SDK 改图并使用 Web Audio 试听、监测和导出。SoundGraph 和 Core 负责数据与事务校验。SDK 校验当前修订，将快照交给渲染器。Web Audio 渲染器把快照编译成自己的内部信号描述。可发现子图、统一公开参数和通用运行实例是待评审的升级目标。 [STATUS](STATUS.md) · [架构审计](development/soundgraph-upgrade.md)
 
+当前文本 Agent 由浏览器编辑器编排。模型返回计划和受限的建图建议，浏览器使用 SDK 建草稿并通过 Web Audio 发声。 [当前 Agent 流程图](development/agent-current-flow.md)
+
+## M2-R 公共声音编程层
+
+M2-R 已获批从方案 A 实施，先在现有执行图上验证公共编程层。下图记录这一阶段的职责。M2-R 后期准备更高级的编写示例，M3 初期用受控模型实验比较不同表达的成本和成功率。 [ADR 0007](adr/0007-soundgraph-authoring-boundary.md) · [M2-R](development/tasks/plan/m2-r-soundgraph.md)
+
+M2-R 的子图定义保存内部图、音频与控制及事件端口、公开参数映射、版本和依赖。模块目录用同一入口查找子图、DSP 节点和插件。Core 验证变更，编译器按精确版本解析嵌套和素材并保留展开来源，后端按实例创建运行状态。Studio 普通画布通过公共 SDK 编辑这套结构，M3 使用同一套接口。 [子图契约与验收提案](development/m2-r-subgraph-implementation.md)
+
+```mermaid
+flowchart TD
+    U["人工编辑器、脚本、插件消费者与未来 Agent"] --> SDK["公共 SDK · 查询、组合、基础操作"]
+    CATALOG["模块目录 · 端口、参数、时间和调制能力"] --> SDK
+    SDK --> CORE["Core · 修订、锁和原子提交"]
+    CORE --> IR["SoundGraph · 实际节点、连线和时间事件"]
+    DEFS["子图定义 · 端口、参数、版本及依赖"] --> CATALOG
+    DEFS --> PLAN
+    IR --> PLAN["Validator 与 Execution Plan · 校验、展开、排序"]
+    CATALOG --> PLAN
+    PLAN --> RENDER["Renderer · 实例、调度和音频"]
+    RENDER --> AUDIO["WAV、试听与声学分析"]
+```
+
+| 边界 | 职责 |
+| --- | --- |
+| 模块和插件目录 | 描述精确版本、输入输出、时序、控制与后端能力。可执行声明由实际注册及渲染用例复验。 |
+| 公共声音编写层 | 通过图、修订与拓扑查询结构。产生可查看、可编辑的操作。共享给人、脚本、插件与 Agent。 |
+| SoundGraph 和编译 | 平台无关的执行结构，校验模块、端口、事件、资源依赖及子图，生成只读计划。 |
+| 工程封装及运行实例 | 封装持有布局、名称和资源，实例持有时钟、参数、随机状态及后端资源。两者的版本和生命周期分别维护。 |
+| Agent 与评价 | Agent 持有意图、规划与任务预算，分析器消费实际音频。M3 在 M2-R 验收后试验通用调用，M4 复用该能力。 |
+
+M5 以真实提交、产物和 Agent 事件驱动界面。M6 使用平台无关模块、作为可保存声音程序的资产、实例及公开参数。事件动画、模型名称和 Web Audio 实例对象由相应宿主持有。 [Core SDK](contracts/core-sdk.md) · [SoundGraph](contracts/soundgraph.md) · [Agent 事件](contracts/agent-sdk-specification.md)
+
 ## 系统边界
 
 沿用 Monorepo 和模块化单体。浏览器现有入口组装 Core、SDK 和 Web Audio 渲染器。Agent 与评价服务以后可以部署在同一后端，通过公开接口交换任务、工程补丁和音频产物。研发期 CLAP 已有独立浏览器入口和本地命令。 [架构决策](adr/0001-contract-first-modular-monolith.md)
@@ -64,6 +96,16 @@ flowchart LR
 早期 Engine Lab 已退役。引擎测试直接调用公共包，CLAP 实验从 `benchmarks/clap/index.html` 使用同一个渲染器。
 
 ## Runtime 替换与事件可视化
+
+Agent 的长期任务编排、框架依赖和复评条件见 [ADR 0006 提案](adr/0006-agent-task-orchestration.md)。
+
+当前工作台的规划与建图请求、声层如何落实、深度思考和供应商的接入顺序见 [Agent 编排、深度思考与模型供应商](development/agent-orchestration-and-providers.md)。
+
+### 多模态声音设计
+
+Agent SDK 提交文本和带角色的媒体引用。后端在任务上下文中验证资源、授权和所选 Provider 的输入能力。视觉和参考音频分析产出声源、接触材质和空间传播的设计依据。编排器将计划转成受限 SDK 工具建议，Studio 在基线工程副本中试听与渲染。用户确认后才写入正式工程。图片或视频的分析结果随任务与候选流转。确认用于播放的参考音频由编辑器按工程素材保存。 [Agent Specification](contracts/agent-specification.md) · [Agent SDK Specification](contracts/agent-sdk-specification.md)
+
+多条件变体可共享声源、时间轴和锁定声层，每个候选将变化限定到相关材质或空间处理链。先用已经注册的 DSP 交付可编辑图。可复用子图和外部 Runtime 按各自的格式及能力验收。空间建议标为视觉推断，DSP 指标以实际音频为依据。
 
 现有公共契约中的 `Runtime` 是设计工作台的组装接口，提供 `AudioEngine`、`AgentRuntime` 和按游标读取的 `ExecutionEventSource`。未来 ANAE Runtime 是声音程序执行系统，两者的接口在评审时分别命名。Studio 可在应用入口注入 Mock 或真实实现，并以同一方式读图、改图、订阅事件。Mock 从明确标记的示例重放，真实任务只发布实际执行事件。
 

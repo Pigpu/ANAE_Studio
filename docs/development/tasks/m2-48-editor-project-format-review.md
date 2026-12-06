@@ -18,7 +18,7 @@
 
 - 正式工程建议 `format: "anae-project"`、`fileVersion: 4`，字段为 `graph`（原始调用图和宿主图）、`layout`、`nodeNames`、`sampleBindings`、`assets`、`subgraphDefinitions`。展开图由调用图和内嵌定义生成，不作为作者数据保存。
 - 公共 `SoundGraph` 仍为 0.2.0，SDK 入口不变；子图只在工程包装层解释。
-- 完整决策、备选方案、字段说明、Studio／第三方工具影响和审批回退见 [ADR 0005](../../adr/0005-editor-project-subgraphs.md)；规范摘要见 [SoundGraph 正式工程格式提案](../../contracts/soundgraph.md#正式工程格式提案待评审)。
+- 完整决策、备选方案、字段说明、Studio／第三方工具影响和审批回退见 [ADR 0005](../../adr/0005-editor-project-subgraphs.md)；规范摘要见 [SoundGraph 正式工程格式提案](../../contracts/soundgraph.md#v4-正式工程格式)。
 
 ### 兼容矩阵
 

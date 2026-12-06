@@ -20,6 +20,7 @@ const display: Record<string, ModuleDisplay> = {
   "anae.sawtooth": { name: "锯齿波振荡器", hint: "明亮，谐波连续", category: "声源", idPrefix: "saw" },
   "anae.white-noise": { name: "白噪声", hint: "均匀覆盖全频段", category: "声源", idPrefix: "white" },
   "anae.pink-noise": { name: "粉红噪声", hint: "低频更多，频谱平缓", category: "声源", idPrefix: "pink" },
+  "anae.noise-burst": { name: "噪声脉冲", hint: "产生一次短促撞击，可接共振节点", category: "声源", idPrefix: "burst" },
   "anae.lowpass": { name: "低通滤波", hint: "削弱截止频率以上", category: "信号处理", idPrefix: "lp" },
   "anae.highpass": { name: "高通滤波", hint: "削弱截止频率以下", category: "信号处理", idPrefix: "hp" },
   "anae.bandpass": { name: "带通滤波", hint: "保留中心频率附近", category: "信号处理", idPrefix: "bp" },

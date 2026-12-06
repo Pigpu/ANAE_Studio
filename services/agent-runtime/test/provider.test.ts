@@ -35,7 +35,16 @@ async function canned(handler: (body: unknown, res: ServerResponse) => void): Pr
 function input(overrides: Partial<ProviderInput> = {}): ProviderInput {
   return {
     instruction: '在输出前加一个增益，把音量调低',
-    graph: { graphId: 'agent-draft', revision: 0, nodeCount: 1, modules: ['anae.sine@0.1.0'], output: { nodeId: 'osc', portId: 'audioOut' } },
+    graph: {
+      graphId: 'agent-draft', revision: 0, nodeCount: 1, modules: ['anae.sine@0.1.0'],
+      catalog: [{
+        id: 'anae.gain', version: '0.1.0',
+        inputs: [{ id: 'audioIn', kind: 'audio' }],
+        outputs: [{ id: 'audioOut', kind: 'audio' }],
+        parameters: [{ id: 'gain', minimum: 0, maximum: 1, default: 0.5, unit: 'linear' }],
+      }],
+      output: { nodeId: 'osc', portId: 'audioOut' },
+    },
     signal: new AbortController().signal,
     ...overrides,
   };
@@ -61,10 +70,87 @@ test('a configured provider returns the parsed tool proposal and model metadata'
     assert.ok(result.value.latencyMs >= 0);
     const body = server.requests[0] as { model?: string; messages?: { content?: string }[] };
     assert.equal(body.model, 'test-model');
+    assert.match(body.messages?.[0]?.content ?? '', /graph\.catalog/, 'the prompt tells the model to use the catalog');
     assert.match(body.messages?.[1]?.content ?? '', /在输出前加一个增益/);
+    assert.match(body.messages?.[1]?.content ?? '', /"catalog":\[\{"id":"anae\.gain"/, 'the SDK catalog is sent to the model');
     assert.equal(JSON.stringify(result.value).includes('secret-key'), false, 'the API key must not appear in the result');
   } finally {
     server.server.close();
+  }
+});
+
+test('a model reply missing a module version uses the unique catalog version before tool validation', async () => {
+  const [node, ...operations] = TOOLS.tools;
+  const suggestion = { tools: [{ ...node, moduleVersion: undefined }, ...operations] };
+  const request = input();
+  const gain = { ...request.graph.catalog![0]!, version: '0.3.2' };
+  const provider = createOpenAiCompatibleProvider({
+    baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+    fetchImpl: async () => Response.json(completion(JSON.stringify(suggestion))),
+  });
+  const result = await provider.complete({ ...request, graph: { ...request.graph, catalog: [gain] } });
+  assert.ok(result.ok);
+  assert.deepEqual(result.value.tools, [{ ...node, moduleVersion: '0.3.2' }, ...operations]);
+});
+
+test('a bare model tool array gets the same validation as a tool envelope', async () => {
+  for (const tools of [TOOLS.tools, [{ tool: 'delete-graph' }]]) {
+    const provider = createOpenAiCompatibleProvider({
+      baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+      fetchImpl: async () => Response.json(completion(JSON.stringify(tools))),
+    });
+    const result = await provider.complete(input());
+    if (tools === TOOLS.tools) {
+      assert.ok(result.ok);
+      assert.deepEqual(result.value.tools, TOOLS.tools);
+    } else {
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'UNSUPPORTED_CAPABILITY');
+    }
+  }
+});
+
+test('only a client that advertises a recipe can receive that recipe', async () => {
+  const tool = { tool: 'add-node', nodeId: 'recipe', moduleId: 'anae.recipe.forge', moduleVersion: '0.1.0', parameters: { ringSeconds: 0.7 } };
+  const request = input({ instruction: '做一个打铁音效' });
+  const recipe = { id: tool.moduleId, version: tool.moduleVersion, inputs: [], outputs: [], parameters: [] };
+  const prompts: string[] = [];
+  const provider = createOpenAiCompatibleProvider({
+    baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+    fetchImpl: async (_url, init) => {
+      prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+      return Response.json(completion(JSON.stringify({ tools: [tool] })));
+    },
+  });
+  const legacy = await provider.complete(request);
+  assert.ok(!legacy.ok);
+  assert.equal(legacy.error.code, 'UNSUPPORTED_CAPABILITY');
+  assert.doesNotMatch(prompts[0]!, /anae\.recipe\./);
+  const current = await provider.complete({ ...request, graph: { ...request.graph, catalog: [recipe] } });
+  assert.ok(current.ok);
+  assert.deepEqual(current.value.tools, [tool]);
+  assert.match(prompts[1]!, /anae\.recipe\.forge/);
+});
+
+test('a model reply with a missing or invalid version stays rejected when the catalog cannot safely fill it', async () => {
+  const request = input();
+  const gain = request.graph.catalog![0]!;
+  const missing = { tool: 'add-node', nodeId: 'new', moduleId: gain.id };
+  const cases = [
+    { tool: missing, catalog: [] },
+    { tool: { ...missing, moduleId: 'unknown-module' }, catalog: [gain] },
+    { tool: missing, catalog: [gain, { ...gain, version: '0.2.0' }] },
+    { tool: { ...missing, moduleVersion: null }, catalog: [gain] },
+    { tool: { ...missing, invented: true }, catalog: [gain] },
+  ];
+  for (const { tool, catalog } of cases) {
+    const provider = createOpenAiCompatibleProvider({
+      baseUrl: 'http://127.0.0.1', model: 'test-model', apiKey: 'fixture', timeoutMs: 2000,
+      fetchImpl: async () => Response.json(completion(JSON.stringify({ tools: [tool] }))),
+    });
+    const result = await provider.complete({ ...request, graph: { ...request.graph, catalog } });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, 'INVALID_SCHEMA');
   }
 });
 

@@ -5,7 +5,7 @@ import { createPreviewEngine } from '../../packages/sdk/src/index.ts';
 import type { PreviewRequest, RenderRequest, Renderer, Result, SoundGraph } from '../../packages/contracts/src/index.ts';
 import { planDefinitions } from '../fixtures/plan-render/harness.ts';
 import {
-  DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, type DraftToolCall,
+  DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall,
 } from '../../apps/anae-editor/src/agent-draft.ts';
 
 function valueOf<T>(result: Result<T>): T {
@@ -76,6 +76,26 @@ test('the source graph keeps its nodes, connections and revision', async () => {
   assert.equal(after.connections.length, 0);
 });
 
+test('an occupied input can get a repair request without replacing the existing wire', async () => {
+  const source = graph();
+  const firstEngine = (await harness(source)).engine;
+  const initial = valueOf(await buildDraft(firstEngine, source.graphId, valueOf(mockToolCallsFor(DRAFT_INSTRUCTION, source))));
+  const { engine } = await harness(initial.draft);
+  const conflicting: DraftToolCall[] = [
+    { tool: 'add-node', nodeId: 'activation', moduleId: 'anae.sine', moduleVersion: '0.1.0' },
+    { tool: 'connect', connectionId: 'activation-occupied', from: { nodeId: 'activation', portId: 'audioOut' }, to: { nodeId: 'agent-gain', portId: 'audioIn' } },
+  ];
+  const result = await buildDraft(engine, source.graphId, conflicting);
+  assert.ok(!result.ok);
+  assert.deepEqual(valueOf(await engine.readGraph(source.graphId)), initial.draft);
+  const request = '做一个能量护盾展开的音效，要展开过程和护盾持续功能两个部分';
+  const repair = repairDraftInstruction(request, result.error);
+  assert.ok(repair?.startsWith(request));
+  assert.match(repair ?? '', /agent-gain\.audioIn is already connected/);
+  assert.match(repair ?? '', /newly added mixer/);
+  assert.equal(repairDraftInstruction(request, { code: 'LOCKED_SCOPE', message: 'calls[1] touches a locked node' }), null);
+});
+
 test('an unknown port is rejected with its path and leaves the source alone', async () => {
   const { engine } = await harness();
   const calls: DraftToolCall[] = [
@@ -105,6 +125,17 @@ test('an unknown port is rejected with its path and leaves the source alone', as
   const reversed = await buildDraft(engine, 'agent-draft', badSource);
   assert.equal(reversed.ok, false);
   if (!reversed.ok) assert.match(reversed.error.message, /calls\[1\]\.from\.portId audioIn/);
+});
+
+test('an unknown module is rejected before any write', async () => {
+  const { engine } = await harness();
+  const calls: DraftToolCall[] = [
+    { tool: 'add-node', nodeId: 'laser', moduleId: 'anae.laser', moduleVersion: '0.1.0', parameters: {} },
+  ];
+  const built = await buildDraft(engine, 'agent-draft', calls);
+  assert.equal(built.ok, false);
+  if (!built.ok) assert.match(built.error.code, /UNKNOWN_MODULE|INVALID_GRAPH/);
+  assert.equal(valueOf(await engine.readGraph('agent-draft')).nodes.length, 1);
 });
 
 test('an out-of-range or undeclared parameter is rejected before any write', async () => {
@@ -178,6 +209,27 @@ test('the mock model only answers the supported instruction and needs an output'
   const noOutput = mockToolCallsFor(DRAFT_INSTRUCTION, silent);
   assert.equal(noOutput.ok, false);
   if (!noOutput.ok) assert.equal(noOutput.error.code, 'INVALID_GRAPH');
+});
+
+test('a reverb proposal uses the registered wet parameter, not mix', async () => {
+  const { engine } = await harness();
+  const reverb = await buildDraftFromProposal(engine, 'agent-draft', {
+    tools: [
+      { tool: 'add-node', nodeId: 'space', moduleId: 'anae.reverb', moduleVersion: '0.1.0', parameters: { wet: 0.25, tailSeconds: 0.8 } },
+      { tool: 'connect', connectionId: 'osc-space', from: { nodeId: 'osc', portId: 'audioOut' }, to: { nodeId: 'space', portId: 'audioIn' } },
+      { tool: 'set-output', output: { nodeId: 'space', portId: 'audioOut' } },
+    ],
+  });
+  assert.equal(reverb.ok, true);
+  if (reverb.ok) {
+    assert.equal(reverb.value.draft.nodes.find(node => node.id === 'space')?.parameters.wet, 0.25);
+  }
+
+  const wrongName = await buildDraftFromProposal(engine, 'agent-draft', {
+    tools: [{ tool: 'add-node', nodeId: 'space-2', moduleId: 'anae.reverb', moduleVersion: '0.1.0', parameters: { mix: 0.25 } }],
+  });
+  assert.equal(wrongName.ok, false, 'mix is not a registered reverb parameter');
+  assert.equal(valueOf(await engine.readGraph('agent-draft')).nodes.length, 1);
 });
 
 test('an external proposal rejects unknown tools and missing endpoints without throwing', async () => {

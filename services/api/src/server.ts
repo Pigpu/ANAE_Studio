@@ -1,6 +1,9 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import type { AgentTaskService } from "../../agent-runtime/src/service.ts";
 import type { AgentTaskRequest } from "../../agent-runtime/src/service.ts";
+import { sourceOf } from "../../agent-runtime/src/service.ts";
+import type { ModuleCatalogEntry } from "../../agent-runtime/src/provider.ts";
+import { parseSoundPlan } from "../../agent-runtime/src/plan.ts";
 
 /**
  * Minimal HTTP surface for the suggestion-only agent service. It deliberately
@@ -12,6 +15,14 @@ export interface ApiServerOptions {
   readonly service: AgentTaskService;
   readonly providerId: string;
   readonly mode: "mock" | "real";
+  readonly allowCors?: boolean;
+  /**
+   * M4-08e: the local Studio entry accepts the validated plan and the prompt
+   * variant. The standalone endpoints keep their old body shape and drop them.
+   */
+  readonly acceptPlan?: boolean;
+  /** One-line structured logs; no request bodies, prompts or secrets. */
+  readonly log?: (line: Record<string, unknown>) => void;
 }
 
 const maxBodyBytes = 256 * 1024;
@@ -22,8 +33,8 @@ function cors(res: ServerResponse): void {
   res.setHeader("access-control-allow-headers", "content-type");
 }
 
-function json(res: ServerResponse, status: number, body: unknown): void {
-  cors(res);
+function json(res: ServerResponse, status: number, body: unknown, allowCors: boolean): void {
+  if (allowCors) cors(res);
   const text = JSON.stringify(body);
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
   res.end(text);
@@ -46,7 +57,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseTaskRequest(value: unknown): AgentTaskRequest | string {
+function parseCatalog(value: unknown): ModuleCatalogEntry[] | string {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return "graph.catalog must be an array";
+  const entries: ModuleCatalogEntry[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index];
+    const path = `graph.catalog[${index}]`;
+    if (!isRecord(entry)) return `${path} must be an object`;
+    if (typeof entry.id !== "string" || entry.id.length === 0) return `${path}.id is required`;
+    if (typeof entry.version !== "string" || entry.version.length === 0) return `${path}.version is required`;
+    if (!Array.isArray(entry.inputs) || !Array.isArray(entry.outputs) || !Array.isArray(entry.parameters)) {
+      return `${path} needs inputs, outputs and parameters arrays`;
+    }
+    const ports = (list: unknown[], prefix: string): Array<{ id: string; kind: string }> | string => {
+      const parsed: Array<{ id: string; kind: string }> = [];
+      for (let portIndex = 0; portIndex < list.length; portIndex += 1) {
+        const port = list[portIndex];
+        if (!isRecord(port) || typeof port.id !== "string" || typeof port.kind !== "string") {
+          return `${prefix}[${portIndex}] needs id and kind`;
+        }
+        parsed.push({ id: port.id, kind: port.kind });
+      }
+      return parsed;
+    };
+    const inputs = ports(entry.inputs, `${path}.inputs`);
+    if (typeof inputs === "string") return inputs;
+    const outputs = ports(entry.outputs, `${path}.outputs`);
+    if (typeof outputs === "string") return outputs;
+    const parameters: ModuleCatalogEntry["parameters"][number][] = [];
+    for (let parameterIndex = 0; parameterIndex < entry.parameters.length; parameterIndex += 1) {
+      const parameter = entry.parameters[parameterIndex];
+      const parameterPath = `${path}.parameters[${parameterIndex}]`;
+      if (!isRecord(parameter) || typeof parameter.id !== "string"
+        || typeof parameter.minimum !== "number" || typeof parameter.maximum !== "number"
+        || typeof parameter.default !== "number" || typeof parameter.unit !== "string") {
+        return `${parameterPath} needs id, minimum, maximum, default and unit`;
+      }
+      parameters.push({
+        id: parameter.id, minimum: parameter.minimum, maximum: parameter.maximum,
+        default: parameter.default, unit: parameter.unit,
+      });
+    }
+    entries.push({ id: entry.id, version: entry.version, inputs, outputs, parameters });
+  }
+  return entries;
+}
+
+function parseTaskRequest(value: unknown, acceptPlan = false): AgentTaskRequest | string {
   if (!isRecord(value)) return "body must be a JSON object";
   if (typeof value.graphId !== "string" || value.graphId.length === 0) return "graphId is required";
   if (!Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return "expectedRevision must be a non-negative integer";
@@ -59,31 +117,50 @@ function parseTaskRequest(value: unknown): AgentTaskRequest | string {
   if (!Array.isArray(graph.modules) || graph.modules.some(module => typeof module !== "string")) {
     return "graph.modules must be a string array";
   }
+  const catalog = parseCatalog(graph.catalog);
+  if (typeof catalog === "string") return catalog;
   const output = graph.output;
   if (output !== null && (!isRecord(output) || typeof output.nodeId !== "string" || typeof output.portId !== "string")) {
     return "graph.output must be null or an endpoint";
   }
   const endpoint = output as { nodeId: string; portId: string } | null;
+  const summary = {
+    graphId: graph.graphId,
+    revision: graph.revision as number,
+    nodeCount: graph.nodeCount as number,
+    modules: graph.modules as readonly string[],
+    ...(catalog.length === 0 ? {} : { catalog }),
+    output: endpoint === null ? null : { nodeId: endpoint.nodeId, portId: endpoint.portId },
+  };
+  let plan: AgentTaskRequest["plan"];
+  if (acceptPlan && value.plan !== undefined) {
+    const parsed = parseSoundPlan(value.plan, catalog);
+    if (!parsed.ok) return `plan is invalid: ${parsed.error.message}`;
+    plan = parsed.value;
+  }
+  let promptVersion: AgentTaskRequest["promptVersion"];
+  if (acceptPlan && value.promptVersion !== undefined) {
+    if (value.promptVersion !== "legacy" && value.promptVersion !== "features") return "promptVersion must be legacy or features";
+    promptVersion = value.promptVersion;
+  }
   return {
     graphId: value.graphId,
     expectedRevision: value.expectedRevision as number,
     instruction: value.instruction,
-    graph: {
-      graphId: graph.graphId,
-      revision: graph.revision as number,
-      nodeCount: graph.nodeCount as number,
-      modules: graph.modules as readonly string[],
-      output: endpoint === null ? null : { nodeId: endpoint.nodeId, portId: endpoint.portId },
-    },
+    graph: summary,
+    ...(plan === undefined ? {} : { plan }),
+    ...(promptVersion === undefined ? {} : { promptVersion }),
   };
 }
 
-export function createApiServer(options: ApiServerOptions): Server {
+export function createApiHandler(options: ApiServerOptions): RequestListener {
   const { service } = options;
-  return createServer((req, res) => {
+  const allowCors = options.allowCors !== false;
+  return (req, res) => {
+    const send = (status: number, body: unknown) => json(res, status, body, allowCors);
     void (async () => {
       if (req.method === "OPTIONS") {
-        cors(res);
+        if (allowCors) cors(res);
         res.writeHead(204);
         res.end();
         return;
@@ -92,7 +169,13 @@ export function createApiServer(options: ApiServerOptions): Server {
       const path = url.pathname;
       try {
         if (req.method === "GET" && path === "/healthz") {
-          json(res, 200, { ok: true, provider: options.providerId, mode: options.mode, stage: "suggestions-only" });
+          send(200, {
+            ok: true,
+            provider: options.providerId,
+            mode: options.mode,
+            source: sourceOf(options.mode, options.providerId),
+            stage: "suggestions-only",
+          });
           return;
         }
         if (req.method === "POST" && path === "/agent/tasks") {
@@ -100,20 +183,29 @@ export function createApiServer(options: ApiServerOptions): Server {
           try {
             body = await readJson(req);
           } catch {
-            json(res, 400, { error: { code: "INVALID_SCHEMA", message: "Body must be valid JSON under 256 KiB." } });
+            send(400, { error: { code: "INVALID_SCHEMA", message: "Body must be valid JSON under 256 KiB." } });
             return;
           }
-          const request = parseTaskRequest(body);
+          const request = parseTaskRequest(body, options.acceptPlan === true);
           if (typeof request === "string") {
-            json(res, 400, { error: { code: "INVALID_SCHEMA", message: request } });
+            send(400, { error: { code: "INVALID_SCHEMA", message: request } });
             return;
           }
           const started = await service.start(request);
           if (!started.ok) {
-            json(res, 400, { error: started.error });
+            send(400, { error: started.error });
             return;
           }
-          json(res, 202, { taskId: started.value.taskId });
+          options.log?.({
+            event: "task.created",
+            taskId: started.value.taskId,
+            source: sourceOf(options.mode, options.providerId),
+            provider: options.providerId,
+            mode: options.mode,
+            graphId: request.graphId,
+            revision: request.expectedRevision,
+          });
+          send(202, { taskId: started.value.taskId });
           return;
         }
         const match = path.match(/^\/agent\/tasks\/([^/]+)(\/events|\/cancel)?$/);
@@ -123,42 +215,52 @@ export function createApiServer(options: ApiServerOptions): Server {
           if (req.method === "GET" && suffix === "") {
             const snapshot = service.snapshot(taskId);
             if (!snapshot.ok) {
-              json(res, 404, { error: snapshot.error });
+              send(404, { error: snapshot.error });
               return;
             }
-            json(res, 200, snapshot.value);
+            const value = snapshot.value;
+            if (options.acceptPlan === true || value.result?.usage === undefined) {
+              send(200, value);
+            } else {
+              const { usage: _localUsage, ...result } = value.result;
+              send(200, { ...value, result });
+            }
             return;
           }
           if (req.method === "GET" && suffix === "/events") {
             const after = Number(url.searchParams.get("after") ?? "0");
             if (!Number.isSafeInteger(after) || after < 0) {
-              json(res, 400, { error: { code: "INVALID_SCHEMA", message: "after must be a non-negative integer." } });
+              send(400, { error: { code: "INVALID_SCHEMA", message: "after must be a non-negative integer." } });
               return;
             }
             const snapshot = service.snapshot(taskId);
             if (!snapshot.ok) {
-              json(res, 404, { error: snapshot.error });
+              send(404, { error: snapshot.error });
               return;
             }
-            json(res, 200, { taskId, events: snapshot.value.events.filter(event => event.sequence > after) });
+            send(200, { taskId, events: snapshot.value.events.filter(event => event.sequence > after) });
             return;
           }
           if (req.method === "POST" && suffix === "/cancel") {
             const cancelled = await service.cancel(taskId);
             if (!cancelled.ok) {
-              json(res, 404, { error: cancelled.error });
+              send(404, { error: cancelled.error });
               return;
             }
-            json(res, 200, { taskId, cancelled: true });
+            send(200, { taskId, cancelled: true });
             return;
           }
         }
-        json(res, 404, { error: { code: "NOT_FOUND", message: `No route for ${req.method ?? "GET"} ${path}.` } });
+        send(404, { error: { code: "NOT_FOUND", message: `No route for ${req.method ?? "GET"} ${path}.` } });
       } catch (error) {
-        json(res, 500, { error: { code: "INTERNAL", message: error instanceof Error ? error.message : "Unexpected error." } });
+        send(500, { error: { code: "INTERNAL", message: error instanceof Error ? error.message : "Unexpected error." } });
       }
     })();
-  });
+  };
+}
+
+export function createApiServer(options: ApiServerOptions): Server {
+  return createServer(createApiHandler(options));
 }
 
 export interface StartedApi {

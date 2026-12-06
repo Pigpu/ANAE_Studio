@@ -2,9 +2,9 @@
 
 <a id="from-main-deploy"></a>
 
-## 从 main 部署并试用当前编辑器
+## 从试用基线部署编辑器
 
-从 `cks-aoba/AudioForge` 的 `main` 创建独立副本。在仓库根目录使用 Node.js 24 执行：
+从 `cks-aoba/ANAE_Studio` 创建独立副本。旧版浏览器试用的已核对提交为 `13c0d32ed2a4c68353d3ad2499775a65410c5678`，按本次交接指定的提交复验。在仓库根目录使用 Node.js 24 执行：
 
 ```text
 npm ci
@@ -22,12 +22,12 @@ npm run dev:editor
 
 记录用到的提交、浏览器、窗口大小、复现步骤、预期和实际表现；音频问题附可重开的工程与 WAV。此次是编辑器部署体验，Studio 正式接入按下方交接条件推进。
 
-**正式接入条件** [M5-05](tasks/m5-05-prototype-handoff.md) 验收后，B 接入 ANAE Studio 的真实运行时。交接时共同评审可运行的原型、契约和示例，把确认的基线提交记到 [M3-01 · Studio 与 Mock 切片](tasks/sk-020-studio-mock.md)。在此之前，B 可从已批准的公共契约开独立分支，准备 Mock、主题、交互原型及插件示例。 [SoundGraph 升级](soundgraph-upgrade.md)
+**正式接入条件**由 A、B 核对可运行提交、公共接口和样例后，按 [M5-03](tasks/plan/m5-studio.md#m5-03--接入真实引擎与节点画布) 接入真实引擎，Text Agent 按 [M5-05](tasks/plan/m5-studio.md#m5-05--agent-对话草稿与反馈) 接入。Developer B 可以提前做 [M5-02 Mock](tasks/plan/m5-studio.md#m5-02--独立工作台与-mock)。
 
 ## 只需先读这几份
 
 1. [AGENTS.md](../../AGENTS.md) 和 [Studio 局部 AGENTS.md](../../apps/studio/AGENTS.md)说明工作规则与目录边界。
-2. [M3-01 任务卡](tasks/sk-020-studio-mock.md)说明改动范围和验收条件。
+2. [M5-02 任务节](tasks/plan/m5-studio.md#m5-02--独立工作台与-mock)说明改动范围和验收条件。
 3. [公共契约](../contracts/README.md)和 [TypeScript 类型](../../packages/contracts/src/index.ts)说明如何读取、编辑和订阅。
 4. [契约示例](../contracts/README.md)提供初始工程、已提交工程、命令和事件序列。按交接基线选取随附的版本。
 
@@ -40,4 +40,4 @@ npm run dev:editor
 
 ## 可直接发给 B 或他的 Coding Agent
 
-> 整体原型验收并交接后，请负责 M3-01。先读根目录和 Studio 的 AGENTS.md，再读任务卡、公共契约及 tone-session.json。与 A 确认同一个基线提交后，在独立分支开发。可独立启动的 Mock 界面需显示一张示例图，通过公共 AudioEngine 改一个频率参数并显示提交结果，支持成功、冲突和取消的事件回放。使用公共 Runtime 接口，改动范围以任务卡为准。交付时附启动命令、实际测试结果和人工验收步骤。
+> 请按 M5-02 准备独立工作台与 Mock。先读根目录和 Studio 的 AGENTS.md，再读任务卡、公共契约及 tone-session.json。与 A 确认同一个基线提交后，在独立分支开发。可独立启动的 Mock 界面需显示一张示例图，通过公共 AudioEngine 改一个频率参数并显示提交结果，支持成功、冲突和取消的事件回放。使用公共 Runtime 接口，改动范围以任务卡为准。交付时附启动命令、实际测试结果和人工验收步骤。

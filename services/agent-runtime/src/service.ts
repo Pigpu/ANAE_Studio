@@ -3,6 +3,7 @@ import type {
 } from "../../../packages/contracts/src/index.ts";
 import type { AgentToolCall } from "../../../packages/agent-tools/src/index.ts";
 import type { GraphSummary, ProviderReply, TextProvider } from "./provider.ts";
+import type { SoundPlan } from "./plan.ts";
 
 /**
  * Suggestion-only agent service: it talks to one text provider and publishes
@@ -28,6 +29,10 @@ export interface AgentTaskRequest {
   readonly expectedRevision: number;
   readonly instruction: string;
   readonly graph: GraphSummary;
+  /** M4-08e: the plan validated earlier in this task, when the host has one. */
+  readonly plan?: SoundPlan;
+  /** M4-08e ablation: which build prompt the provider should use. */
+  readonly promptVersion?: "legacy" | "features";
 }
 
 export interface AgentTaskResult {
@@ -36,14 +41,32 @@ export interface AgentTaskResult {
   readonly latencyMs: number;
   readonly rawText: string;
   readonly source: "provider";
+  /** Provider-reported token usage, when the provider returns it. */
+  readonly usage?: { readonly promptTokens: number; readonly completionTokens: number; readonly totalTokens: number };
 }
 
 export type AgentTaskStatus = "running" | "succeeded" | "failed" | "cancelled";
+
+/**
+ * Where a task's suggestion came from. `real` means the configured provider
+ * answered; `scripted` is the explicit HTTP test double; `mock` is anything
+ * else that is not a real provider. The label is attached to every snapshot so
+ * the UI and logs can tell them apart, including failed tasks.
+ */
+export type AgentSource = "real" | "scripted" | "mock";
+
+export function sourceOf(mode: "mock" | "real", providerId: string): AgentSource {
+  if (mode === "real") return "real";
+  return providerId === "scripted" ? "scripted" : "mock";
+}
 
 export interface AgentTaskSnapshot {
   readonly taskId: Id;
   readonly status: AgentTaskStatus;
   readonly terminal: boolean;
+  readonly mode: "mock" | "real";
+  readonly provider: string;
+  readonly source: AgentSource;
   readonly events: readonly ExecutionEvent[];
   readonly result?: AgentTaskResult;
   readonly error?: ContractError;
@@ -68,6 +91,8 @@ export interface AgentTaskServiceOptions {
   readonly timeoutMs?: number;
   readonly clock?: ServiceClock;
   readonly mode?: "mock" | "real";
+  /** Optional observer for logs; receives no request bodies or secrets. */
+  readonly onTerminal?: (snapshot: AgentTaskSnapshot) => void;
 }
 
 function failure(code: ContractError["code"], message: string): Result<never> {
@@ -83,6 +108,7 @@ export class AgentTaskService implements ExecutionEventSource {
   private readonly timeoutMs: number;
   private readonly clock: ServiceClock;
   private readonly mode: "mock" | "real";
+  private readonly onTerminal: ((snapshot: AgentTaskSnapshot) => void) | undefined;
   private readonly tasks = new Map<Id, TaskState>();
   private counter = 0;
 
@@ -91,6 +117,7 @@ export class AgentTaskService implements ExecutionEventSource {
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.clock = options.clock ?? realServiceClock;
     this.mode = options.mode ?? "real";
+    this.onTerminal = options.onTerminal;
   }
 
   async start(request: AgentTaskRequest): Promise<Result<{ taskId: Id }>> {
@@ -180,6 +207,9 @@ export class AgentTaskService implements ExecutionEventSource {
         taskId: state.id,
         status: state.status,
         terminal: state.terminal,
+        mode: this.mode,
+        provider: this.provider.id,
+        source: sourceOf(this.mode, this.provider.id),
         events: state.events,
         ...(state.result === undefined ? {} : { result: state.result }),
         ...(state.error === undefined ? {} : { error: state.error }),
@@ -197,6 +227,8 @@ export class AgentTaskService implements ExecutionEventSource {
       reply = await this.provider.complete({
         instruction: state.request.instruction,
         graph: state.request.graph,
+        ...(state.request.plan === undefined ? {} : { plan: state.request.plan }),
+        ...(state.request.promptVersion === undefined ? {} : { promptVersion: state.request.promptVersion }),
         signal: state.controller.signal,
       });
     } catch (error) {
@@ -218,6 +250,7 @@ export class AgentTaskService implements ExecutionEventSource {
       latencyMs: reply.value.latencyMs,
       rawText: reply.value.rawText,
       source: "provider",
+      ...(reply.value.usage === undefined ? {} : { usage: reply.value.usage }),
     };
     this.append(state, event(state.id, state.events.length + 1, "agent.tool.finished", {
       callId: state.id,
@@ -250,6 +283,8 @@ export class AgentTaskService implements ExecutionEventSource {
     }
     state.events.push(item);
     this.wake(state);
+    const snapshot = this.snapshot(state.id);
+    if (snapshot.ok) this.onTerminal?.(snapshot.value);
   }
 
   private append(state: TaskState, item: ExecutionEvent): void {
