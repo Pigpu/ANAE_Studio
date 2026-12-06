@@ -2,6 +2,20 @@ import type { AnaeCore } from "../../anae-core/src/index.ts";
 import type { AudioEngine, GraphRevision, PortDefinition, Renderer, Result, SoundGraph } from "../../contracts/src/index.ts";
 import { effectiveInputPorts } from "../../soundgraph/src/index.ts";
 
+// M2-R-04c candidate: read-only structure and module behaviour queries.
+export {
+  createGraphQuery, describeModuleBehavior, executionCapabilities, queryModuleBehavior, controlTargets,
+  type GraphQuery, type GraphQueryConditions, type GraphQueryOptions,
+} from "./query.ts";
+export { builtinModuleBehaviors } from "./module-behaviors.ts";
+
+// M2-R-09: catalog view over the registered NodeDefinition list, backed by the
+// same queryModuleBehavior() call an external consumer can make directly.
+export {
+  listModuleCatalog,
+  type ModuleCatalog, type ModuleCatalogEntry, type ModuleCatalogPorts, type ModuleCatalogSummary,
+} from "./module-catalog.ts";
+
 export interface NodePorts {
   readonly inputs: readonly PortDefinition[];
   readonly outputs: readonly PortDefinition[];

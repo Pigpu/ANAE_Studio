@@ -1,0 +1,125 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r08-public-params",
+    "version": "0.1.0",
+    "description": "Public level on a trim stage and public intensity on a modulated envelope stage",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "trim",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "mod",
+        "kind": "control",
+        "targets": [
+          {
+            "nodeId": "amp",
+            "portId": "modulationIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "amp",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [
+      {
+        "id": "level",
+        "description": "Trim level",
+        "unit": "linear",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.5,
+        "automatable": true,
+        "targets": [
+          {
+            "nodeId": "trim",
+            "parameterId": "gain",
+            "scale": 0.5,
+            "offset": 0.1
+          }
+        ]
+      },
+      {
+        "id": "intensity",
+        "description": "Envelope intensity",
+        "unit": "ratio",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.8,
+        "automatable": true,
+        "targets": [
+          {
+            "nodeId": "amp",
+            "parameterId": "gain",
+            "kind": "parameter"
+          },
+          {
+            "nodeId": "amp",
+            "parameterId": "gain",
+            "kind": "envelope-start"
+          }
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "id": "trim",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.2
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.8
+        },
+        "envelopes": {
+          "gain": [
+            {
+              "timeSeconds": 0,
+              "value": 0.8
+            },
+            {
+              "timeSeconds": 0.12,
+              "value": 0
+            }
+          ]
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "trim-amp",
+        "from": {
+          "nodeId": "trim",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ]
+  }
+]

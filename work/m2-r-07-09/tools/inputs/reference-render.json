@@ -1,0 +1,19 @@
+{
+  "durationSeconds": 5,
+  "sampleRateHz": 48000,
+  "channels": 1,
+  "outputDir": "work/m2-r-07-09/results/reference-render",
+  "isolate": true,
+  "renders": [
+    {
+      "name": "washer-rhythm-reference",
+      "mode": "preview",
+      "graphFile": "../../../../tests/fixtures/agent/washer-rhythm.soundgraph"
+    },
+    {
+      "name": "washer-rhythm-rebuilt",
+      "mode": "preview",
+      "graphFile": "../../../../work/m2-r-audit/rebuilt.soundgraph"
+    }
+  ]
+}

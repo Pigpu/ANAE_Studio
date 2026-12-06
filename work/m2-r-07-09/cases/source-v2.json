@@ -1,0 +1,53 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r07-source",
+    "version": "0.1.0",
+    "description": "Zero-input source: sine through a fixed gain",
+    "inputs": [],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "amp",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "frequency": 440
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.4
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-amp",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ]
+  }
+]

@@ -14,9 +14,18 @@ export interface Endpoint {
   portId: Id;
 }
 
+/**
+ * M2-R-07 candidate: declared channel policy for an audio port.
+ * `input` means the port follows its source; `mono`/`stereo` are claims about
+ * the signal a port carries. This is additive metadata on the runtime module
+ * catalog and is not serialized in the SoundGraph file format.
+ */
+export type ChannelPolicy = "mono" | "stereo" | "input";
+
 export interface PortDefinition {
   id: Id;
   kind: "audio" | "control" | "event";
+  channels?: ChannelPolicy;
 }
 
 export interface ParameterDefinition {
@@ -270,3 +279,11 @@ export interface Runtime {
   readonly agent: AgentRuntime;
   readonly eventSource: ExecutionEventSource;
 }
+
+// M2-R-04c candidate: read-only structure and module behaviour query types.
+export type {
+  BehaviorEvidence, BehaviorExecutionPath, BehaviorStart, BehaviorStop, ExecutionCapabilities,
+  GraphQueryControlLink, GraphQueryControlTargetRoute, GraphQueryLayer, GraphQueryNode, GraphQueryOutputs,
+  GraphQueryPublicParameter, GraphQueryPublicParameterTarget, GraphQuerySubgraphRoute, MeasurementScope,
+  ModuleBehavior, ModuleBehaviorQuery, RunMode, UnverifiedReason,
+} from "./query.ts";

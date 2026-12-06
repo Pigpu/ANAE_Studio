@@ -1,0 +1,443 @@
+{
+  "probe": "m1-06-flat-event-gate",
+  "generatedAt": "2026-12-06T07:58:14.916Z",
+  "runCommand": "node work/m1-06-repro/probe.mjs",
+  "runtime": {
+    "node": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "sourceFingerprints": {
+    "note": "本次运行读到的产品源码/夹具指纹（SHA-256 前 16 位）。工作区有并行 M2-R-07/09 候选改动，指纹用于说明证据对应的文件状态。",
+    "files": {
+      "packages/contracts/src/index.ts": {
+        "bytes": 9130,
+        "sha256_16": "8c2c51af98a2c526"
+      },
+      "packages/soundgraph/src/index.ts": {
+        "bytes": 1527,
+        "sha256_16": "cea0badefc474cb0"
+      },
+      "packages/soundgraph/src/validation.ts": {
+        "bytes": 9189,
+        "sha256_16": "417253328990d3a2"
+      },
+      "packages/soundgraph/src/execution-plan.ts": {
+        "bytes": 2435,
+        "sha256_16": "6be7ff67147c43d9"
+      },
+      "packages/soundgraph/src/subgraph.ts": {
+        "bytes": 49244,
+        "sha256_16": "94f22436d26d03d1"
+      },
+      "packages/anae-core/src/index.ts": {
+        "bytes": 19135,
+        "sha256_16": "c94096de93b52aa0"
+      },
+      "packages/renderer-webaudio/src/index.ts": {
+        "bytes": 66812,
+        "sha256_16": "9af63ded75e5d0a1"
+      },
+      "packages/renderer-webaudio/src/graph-routing.ts": {
+        "bytes": 2846,
+        "sha256_16": "0a88034b15976324"
+      },
+      "packages/plugin-sdk/src/index.ts": {
+        "bytes": 4414,
+        "sha256_16": "ff8193f42efaba1b"
+      },
+      "packages/sdk/src/index.ts": {
+        "bytes": 3827,
+        "sha256_16": "eaa95ab090e32df5"
+      },
+      "apps/anae-editor/src/engine.ts": {
+        "bytes": 22727,
+        "sha256_16": "b56d82989cf6def7"
+      },
+      "tests/anae-editor/timeline.test.ts": {
+        "bytes": 23864,
+        "sha256_16": "27ce8b492de5d714"
+      },
+      "work/m1-06-repro/flat-event-gate.soundgraph": {
+        "bytes": 1444,
+        "sha256_16": "c40683601671dbaa"
+      },
+      "work/m1-06-repro/probe.mjs": {
+        "bytes": 36977,
+        "sha256_16": "3632ce3bc36716df"
+      }
+    }
+  },
+  "baseline": {
+    "repository": "work/anae-agent-real-model-20261204",
+    "branch": "agent-real-model-validation",
+    "baseCommit": "57f0dac",
+    "note": "本机没有 git 可执行文件，基线由任务卡记录；本探针不执行也不提交 git。"
+  },
+  "fixture": {
+    "path": "work/m1-06-repro/flat-event-gate.soundgraph",
+    "graphId": "m1-06-flat-event-gate",
+    "revision": 0,
+    "nodeIds": [
+      "open-source",
+      "close-source",
+      "osc",
+      "gate"
+    ],
+    "connections": [
+      {
+        "id": "open-source-gate-open",
+        "from": {
+          "nodeId": "open-source",
+          "portId": "eventOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "open"
+        }
+      },
+      {
+        "id": "close-source-gate-close",
+        "from": {
+          "nodeId": "close-source",
+          "portId": "eventOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "close"
+        }
+      },
+      {
+        "id": "osc-gate",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "gate",
+      "portId": "audioOut"
+    }
+  },
+  "localInjectedDefinition": {
+    "note": "只在探针里注入 validateSoundGraph / buildExecutionPlan / createAnaeCore，不写入产品注册表。",
+    "definition": {
+      "id": "anae.test.trigger-source",
+      "version": "0.1.0",
+      "description": "本地测试用定时事件生产者；不在产品注册表中",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "eventOut",
+          "kind": "event"
+        }
+      ],
+      "parameters": [
+        {
+          "id": "atSeconds",
+          "description": "Event time from instance start",
+          "unit": "s",
+          "minimum": 0,
+          "maximum": 30,
+          "default": 0.1,
+          "automatable": false
+        }
+      ]
+    }
+  },
+  "productRegistry": {
+    "imported": true,
+    "source": "apps/anae-editor/src/engine.ts baseNodeDefinitions()",
+    "moduleCount": 26,
+    "hasAnaeGate": true,
+    "hasLocalEventProducer": false,
+    "editorDefaultRenderPath": "plan"
+  },
+  "productRegistryCore": {
+    "attempted": true,
+    "ok": false,
+    "error": {
+      "code": "UNKNOWN_MODULE",
+      "message": "Unknown module anae.test.trigger-source@0.1.0."
+    }
+  },
+  "expectedEventTrace": [
+    {
+      "timeSeconds": 0.1,
+      "action": "open",
+      "producerNodeId": "open-source",
+      "via": "open-source.eventOut -> gate.open"
+    },
+    {
+      "timeSeconds": 0.7,
+      "action": "close",
+      "producerNodeId": "close-source",
+      "via": "close-source.eventOut -> gate.close"
+    }
+  ],
+  "observedEventTrace": {
+    "legacyRender": [
+      {
+        "timeSeconds": 0,
+        "open": false
+      }
+    ],
+    "note": "legacy 渲染成功，但 Gate 只收到初始 set(0)；0.1s open 与 0.7s close 均未出现。"
+  },
+  "checks": {
+    "a_validation": {
+      "acceptsEventConnection": {
+        "ok": true
+      },
+      "rejectsWrongPortKind": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Invalid connection event-output-to-audio-input at gate.audioIn."
+      },
+      "rejectsDuplicateEventInputSource": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Input gate.open already has a source."
+      }
+    },
+    "b_executionPlan": {
+      "ok": true,
+      "order": [
+        "open-source",
+        "close-source",
+        "osc",
+        "gate"
+      ],
+      "keptEventConnections": [
+        {
+          "id": "open-source-gate-open",
+          "from": "open-source.eventOut",
+          "to": "gate.open"
+        },
+        {
+          "id": "close-source-gate-close",
+          "from": "close-source.eventOut",
+          "to": "gate.close"
+        }
+      ],
+      "snapshotTimeline": []
+    },
+    "b2_coreApply": {
+      "attempted": true,
+      "createAnaeCoreOk": true,
+      "listsLocalDefinition": true,
+      "describeModuleOk": true,
+      "applyOk": true,
+      "revision": 1,
+      "storedEventConnections": [
+        "open-source-gate-open",
+        "close-source-gate-close"
+      ],
+      "storedTimeline": []
+    },
+    "b3_productRegistry": {
+      "registry": {
+        "imported": true,
+        "source": "apps/anae-editor/src/engine.ts baseNodeDefinitions()",
+        "moduleCount": 26,
+        "hasAnaeGate": true,
+        "hasLocalEventProducer": false,
+        "editorDefaultRenderPath": "plan"
+      },
+      "createAnaeCoreWithProductDefinitions": {
+        "attempted": true,
+        "ok": false,
+        "error": {
+          "code": "UNKNOWN_MODULE",
+          "message": "Unknown module anae.test.trigger-source@0.1.0."
+        }
+      }
+    },
+    "c_legacyRender": {
+      "request": {
+        "durationSeconds": 1,
+        "sampleRateHz": 48000,
+        "channels": 1
+      },
+      "renderOk": true,
+      "storedArtifacts": [
+        {
+          "id": "wav-0",
+          "bytes": 96044
+        }
+      ],
+      "gainNodeCount": 2,
+      "setOnlyGainNodeCount": 1,
+      "gateGainNodeIndex": 1,
+      "gateGainEvents": [
+        {
+          "kind": "set",
+          "value": 0,
+          "timeSeconds": 0
+        }
+      ],
+      "gateEventTrace": [
+        {
+          "timeSeconds": 0,
+          "open": false
+        }
+      ],
+      "durationAnalysis": {
+        "kind": "finite",
+        "seconds": 0
+      },
+      "exportDurationAnalysis": {
+        "kind": "finite",
+        "seconds": 0
+      }
+    },
+    "c2_planRender": {
+      "planOrder": [
+        "open-source",
+        "close-source",
+        "osc",
+        "gate"
+      ],
+      "renderOk": false,
+      "error": {
+        "code": "UNSUPPORTED_CAPABILITY",
+        "message": "No renderer for this oscillator."
+      }
+    },
+    "c3_planDuration": {
+      "code": "UNSUPPORTED_CAPABILITY",
+      "message": "No renderer for this oscillator."
+    },
+    "c4_pluginRendererAttempt": {
+      "attempted": true,
+      "renderOk": false,
+      "error": {
+        "code": "INVALID_GRAPH",
+        "message": "The oscillator frequency is missing."
+      },
+      "note": "renderer 扩展点只接受振荡器工厂，触发源被当作发声节点编译，并要求 frequency 参数。"
+    },
+    "d_timelineBaseline": {
+      "graphId": "m1-06-flat-gate-timeline-baseline",
+      "nodes": [
+        "osc",
+        "gate"
+      ],
+      "connections": [
+        "osc-gate"
+      ],
+      "timeline": [
+        {
+          "id": "open",
+          "type": "trigger",
+          "timeSeconds": 0.1,
+          "target": {
+            "nodeId": "gate",
+            "portId": "open"
+          }
+        },
+        {
+          "id": "close",
+          "type": "trigger",
+          "timeSeconds": 0.7,
+          "target": {
+            "nodeId": "gate",
+            "portId": "close"
+          }
+        }
+      ],
+      "validationOk": true,
+      "legacyRenderOk": true,
+      "gainNodeCount": 2,
+      "setOnlyGainNodeCount": 1,
+      "gateGainNodeIndex": 1,
+      "gateGainEvents": [
+        {
+          "kind": "set",
+          "value": 0,
+          "timeSeconds": 0
+        },
+        {
+          "kind": "set",
+          "value": 1,
+          "timeSeconds": 0.1
+        },
+        {
+          "kind": "set",
+          "value": 0,
+          "timeSeconds": 0.7
+        }
+      ],
+      "gateEventTrace": [
+        {
+          "timeSeconds": 0,
+          "open": false
+        },
+        {
+          "timeSeconds": 0.1,
+          "open": true
+        },
+        {
+          "timeSeconds": 0.7,
+          "open": false
+        }
+      ],
+      "planRenderOk": true,
+      "planGateGainEvents": [
+        {
+          "kind": "set",
+          "value": 0,
+          "timeSeconds": 0
+        },
+        {
+          "kind": "set",
+          "value": 1,
+          "timeSeconds": 0.1
+        },
+        {
+          "kind": "set",
+          "value": 0,
+          "timeSeconds": 0.7
+        }
+      ],
+      "durationAnalysis": {
+        "kind": "finite",
+        "seconds": 0.7
+      }
+    }
+  },
+  "conclusion": {
+    "definitionWritableThroughInjectedCore": true,
+    "productRegistryHasLocalEventProducer": false,
+    "validationAcceptsEventConnection": true,
+    "executionPlanKeepsEventNodesAndConnections": true,
+    "legacyRenderSchedulesNoEventDrivenGateOpen": true,
+    "planRenderDiagnostic": {
+      "code": "UNSUPPORTED_CAPABILITY",
+      "message": "No renderer for this oscillator."
+    },
+    "timelineBaselineStillWorks": true,
+    "verdict": "定义可写、图校验通过、执行计划保留 —— 但事件连线在 Web Audio 编译/调度链里没有任何执行通路：legacy 渲染成功却只调度初始关闭，plan 路径直接把事件生产者当成缺失/不支持的节点报错。",
+    "missingExecutionPoints": [
+      "注册入口：产品注册表（apps/anae-editor/src/engine.ts baseNodeDefinitions / plugin-sdk）没有事件生产者模块，也没有事件输出端口在渲染后端的编译绑定。",
+      "图路由：GraphRouting 保留了全部连线（含 event 边），但没有任何“沿 event 边收集事件”的查询/缓存；只有 timeline 数组被 Gate 读取。",
+      "compileNode：anae.gate 分支只做 graph.timeline.filter(target.nodeId === gate)，完全不看 routing.incoming(gate, 'open'/'close')。",
+      "执行计划/Renderer：neededNodeIds 沿全部连线回溯导致计划把事件生产者列为待准备节点，但 compileNode 只有振荡器工厂扩展点，未知模块直接失败或落到 oscillator 分支。",
+      "时长分析：analyzeGraphDuration / analyzeExportDuration 复用同一 compile 结果，事件连线图被判为 finite 0 秒。",
+      "契约：PortDefinition 只有 kind，TimelineEvent 是持久化在 graph.timeline 的 target 事件，没有“事件实例（类别/时间戳/数据/来源）”的公共表示。"
+    ]
+  },
+  "checksSummary": {
+    "total": 13,
+    "passed": 13,
+    "failed": 0,
+    "failedChecks": [],
+    "note": "每个 check 的 expected/actual 明细见上面的 checks 对象；脚本按这些断言设置退出码。"
+  }
+}

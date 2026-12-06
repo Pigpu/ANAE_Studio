@@ -4,6 +4,8 @@
 
 **M3 前先验收通用子图。** 先做多路音频与控制，再补事件、嵌套和内部采样。模块目录、公共 SDK、普通画布及工程兼容一起纳入 M2-R-06。 [本批任务](plan/m2-r-soundgraph.md#本批任务)
 
+首批 07b、08a、09b 通过独立技术复验和 Developer A 契约评审。第二批从 M1-06 开始。 [独立复验](../m2-r-first-batch-review.md#2026-12-06-第二轮独立复验)
+
 Developer B 从 M5 参与开发，负责 [M5-02 Studio 模拟工作台](plan/m5-studio.md#m5-02--独立工作台与-mock)。
 
 ## M1 至 M6 任务表
@@ -42,9 +44,14 @@ A 负责引擎和 Agent，Tech Leader 独立验收，B 从 M5 负责正式前端
 | [M2-R-05d v4 素材与绑定往返](plan/m2-r-soundgraph.md#m2-r-05d-v4-素材与绑定往返) | 含素材工程打开能渲染，另存重开保留绑定和声音。 | M2-R-05c、ADR 0005 格式评审 | Programmer，Tech Leader 验收 | 干净会话通过，同一会话转 05e |
 | [M2-R-05e v4 素材身份与缓存复用](plan/m2-r-soundgraph.md#m2-r-05e-v4-素材身份与缓存复用) | 连续打开多个工程时，播放和另存使用当前文件的素材。 | M2-R-05d、素材身份评审 | Programmer，Tech Leader 验收 | 串音修复通过，同内容多标识转 05f |
 | [M2-R-05f v4 同内容多标识绑定](plan/m2-r-soundgraph.md#m2-r-05f-v4-同内容多标识绑定) | 同一素材的多个声明标识都能解析，冷、热会话一致。 | M2-R-05e、素材身份评审 | Programmer，Tech Leader 验收 | 候选复验通过 |
-| [M2-R-07 子图音频输入输出](plan/m2-r-soundgraph.md#m2-r-07-子图音频输入输出) | 统一端口与映射，多路音频可进出子图。 | M2-R-05f、端口设计 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
-| [M2-R-08 子图外部共享控制](plan/m2-r-soundgraph.md#m2-r-08-子图外部共享控制) | 双向控制、跨实例共享和公开参数联动。 | M2-R-07、03／04 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
-| [M2-R-09 DSP 模块发现核查](plan/m2-r-soundgraph.md#m2-r-09-dsp-模块发现核查) | 核对所有注册模块、行为证据和缺项，公共查询与清单一致。 | M2-R-02b、04d | Programmer，A 评审，Tech Leader 验收 | 待实施 |
+| [M2-R-07 子图音频输入输出](plan/m2-r-soundgraph.md#m2-r-07-子图音频输入输出) | 统一端口与映射，多路音频可进出子图。 | M2-R-05f、端口设计 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-08 子图外部共享控制](plan/m2-r-soundgraph.md#m2-r-08-子图外部共享控制) | 双向控制、跨实例共享和公开参数联动。 | M2-R-07、03／04 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-09 DSP 模块发现核查](plan/m2-r-soundgraph.md#m2-r-09-dsp-模块发现核查) | 核对所有注册模块、行为证据和缺项，公共查询与清单一致。 | M2-R-02b、04d | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-07a 端口声明与实际执行一致](plan/m2-r-soundgraph.md#m2-r-07a-端口声明与实际执行一致) | 拒绝冲突映射，可选输入空接的实际行为与声明一致。 | M2-R-07 候选 | Programmer，A 评审，Tech Leader 复验 | 已复验，组合用例转 07b |
+| [M2-R-08a 公共查询列全控制目标](plan/m2-r-soundgraph.md#m2-r-08a-公共查询列全控制目标) | 从公共查询能找到共享控制所驱动的每个内部目标。 | M2-R-08 候选 | Programmer，A 评审，Tech Leader 复验 | 技术复验与契约评审通过 |
+| [M2-R-09a 目录证据区分执行路径](plan/m2-r-soundgraph.md#m2-r-09a-目录证据区分执行路径) | 区分执行路径、能力限制和实测范围，修复交付说明。 | M2-R-09 候选 | Programmer，A 评审，Tech Leader 复验 | 已复验，冲突查询转 09b |
+| [M2-R-07b 混音器全部可选输入为空](plan/m2-r-soundgraph.md#m2-r-07b-混音器全部可选输入为空) | 在执行前定位无来源的子图输入，保留单路空槽及内部固定来源。 | M2-R-07a | Programmer，A 评审，Tech Leader 复验 | 技术复验与契约评审通过 |
+| [M2-R-09b 渲染器与路径查询冲突](plan/m2-r-soundgraph.md#m2-r-09b-渲染器与路径查询冲突) | 执行路径选择一致才可给出该路径的证据。 | M2-R-09a | Programmer，A 评审，Tech Leader 复验 | 技术复验与契约评审通过 |
 | [M2-R-11 子图事件输入输出](plan/m2-r-soundgraph.md#m2-r-11-子图事件输入输出) | 双向事件跨子图连接并驱动真实音频行为。 | M1-06、M2-R-07 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
 | [M2-R-12 嵌套子图与依赖](plan/m2-r-soundgraph.md#m2-r-12-嵌套子图与依赖) | 多层参数、控制和事件可执行，展开可追溯，循环被拒绝。 | M2-R-07、08、11 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
 | [M2-R-13 子图内部采样与迁移](plan/m2-r-soundgraph.md#m2-r-13-子图内部采样与迁移) | 素材随依赖跨工程，实例独立播放，迁移可复验。 | M2-R-05f、12，格式评审 | Programmer，A 评审，Tech Leader 验收 | 待实施 |

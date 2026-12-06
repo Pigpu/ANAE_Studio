@@ -20,9 +20,9 @@
 | [M2-R-05d v4 素材与绑定往返](#m2-r-05d-v4-素材与绑定往返) | 含采样的 v4 工程照常发声，另存重开保留素材与绑定 | M2-R-05c、ADR 0005 格式评审 | — | 干净会话通过，同一会话转 05e |
 | [M2-R-05e v4 素材身份与缓存复用](#m2-r-05e-v4-素材身份与缓存复用) | 连续打开两个工程时，素材按本文件的内容播放与另存 | M2-R-05d、素材身份评审 | — | 串音修复通过，同内容多标识转 05f |
 | [M2-R-05f v4 同内容多标识绑定](#m2-r-05f-v4-同内容多标识绑定) | 同一文件内多个声明标识解析到正确素材，结果与缓存状态无关 | M2-R-05e、素材身份评审 | — | 候选复验通过 |
-| [M2-R-07 子图音频输入输出](#m2-r-07-子图音频输入输出) | 统一端口映射，多路音频进出，处理 WAV 与平铺图一致 | 05f、端口和兼容评审 | 3–5 天 | 待实施 |
-| [M2-R-08 子图外部共享控制](#m2-r-08-子图外部共享控制) | 控制输入输出、跨实例共享控制、参数联动 | 07 的端口与展开、03／04 的控制基线 | 2–4 天 | 待实施 |
-| [M2-R-09 DSP 模块发现核查](#m2-r-09-dsp-模块发现核查) | 公共目录覆盖全部已注册模块，标明已验证和缺项 | 02b／04d，可独立于 07／08 开始 | 2–3 天 | 待实施 |
+| [M2-R-07 子图音频输入输出](#m2-r-07-子图音频输入输出) | 统一端口映射，多路音频进出，处理 WAV 与平铺图一致 | 05f、端口和兼容评审 | 3–5 天 | 技术复验与契约评审通过 |
+| [M2-R-08 子图外部共享控制](#m2-r-08-子图外部共享控制) | 控制输入输出、跨实例共享控制、参数联动 | 07 的端口与展开、03／04 的控制基线 | 2–4 天 | 技术复验与契约评审通过 |
+| [M2-R-09 DSP 模块发现核查](#m2-r-09-dsp-模块发现核查) | 公共目录覆盖全部已注册模块，标明已验证和缺项 | 02b／04d，可独立于 07／08 开始 | 2–3 天 | 技术复验与契约评审通过 |
 | [M2-R-11 子图事件输入输出](#m2-r-11-子图事件输入输出) | 双向事件跨子图边界，实际驱动发声 | 07、M1-06 | 2–3 天 | 待实施 |
 | [M2-R-12 嵌套子图与依赖](#m2-r-12-嵌套子图与依赖) | 多层子图运行、能查询展开来源并拒绝递归 | 07、08、11 | 3–5 天 | 待实施 |
 | [M2-R-13 子图内部采样与迁移](#m2-r-13-子图内部采样与迁移) | 跨工程携带素材，实例独立播放，确认保存和迁移规则 | 05f、12、格式评审 | 3–5 天 | 待实施 |
@@ -33,6 +33,8 @@
 返修沿用主任务号，第一次加 a，后续按 b、c 递增。已归档的编号保留，从各任务最近一次的字母继续。时间是工程估计，评审等待另计。每张卡保留失败样例及回退范围。 [问题与推荐方案](../../m2-r-soundgraph-audit.md) · [评审决定](../../../adr/0007-soundgraph-authoring-boundary.md)
 
 ## 本批任务
+
+2026-12-06 首批返修技术复验通过，21 组 WAV 对照差异样本为 0。Developer A 已批准首批公共契约。功能分支交接后开启第二批。 [返修详情](#首批返修与复验) · [独立复验](../../m2-r-first-batch-review.md)
 
 | 顺序 | 任务 | 本批交付 |
 | --- | --- | --- |
@@ -238,18 +240,64 @@ A、B 用于工程验收和归因，C、D 可用于附加评价。当前参考�
 
 ## M2-R-07 子图音频输入输出
 
+候选执行结果已复验。20 份 WAV、8 组对照及 1 项空必选端口诊断通过，旧 v4 读取器明确拒绝新定义。可选行为和外部端口重复映射转 07a。 [结果](../../m2-r-first-batch-review.md)
+
 - **范围与前置** Programmer 先在 `packages/contracts/`、`packages/soundgraph/`、`packages/renderer-webaudio/` 及工程读写中验证统一端口表示和音频执行。Developer A 评审零个或多个 Audio、Control、Event 端口、稳定 ID、映射、必选及可选输入、旧定义适配。此卡实现音频，08 和 11 继续沿用同一端口模型。优先保留底层 SoundGraph 0.2.0。评审前交最小平铺与封装对照图、版本建议及失败样例。
 - **验收** 覆盖无输入发声和多个音频输入、输出。把可区分的确定性信号送到普通滤波／失真／混响链和封装后的子图，比较各路 WAV 与尾音。端口改显示名后保持连线，类型变更检查现有连接。覆盖必选未接、可选未接、声道不兼容、隐式类型转换、非法合并、环路及旧定义读取。两个实例独立，保存重开声音一致。
 
 ## M2-R-08 子图外部共享控制
+
+候选执行结果已复验。19 份 WAV、10 组对照及 1 项空必选控制端口诊断通过。查询遗漏内部目标转 08a。 [结果](../../m2-r-first-batch-review.md)
 
 - **范围与前置** 沿用 07 的端口和展开路径。Programmer 在图包、Web Audio 及公共查询中实现控制输入输出、参数直接和线性多目标映射。Developer A 评审控制单位、范围、速率、调制方式、平滑、深度及多来源组合，并确定公开参数、实例自动化、外部控制和实时改参的运行顺序。目标用端口和参数 ID 表达。
 - **验收** 同一个低频控制器驱动同一子图内多个目标和两个子图实例。封装一个控制源，分别驱动外部普通节点和另一个子图，结果与直接接线一致。SDK 返回真实来源及内部目标。比较分路 WAV，覆盖两只同速但独立的控制器、未接控制口、非法目标、保存重开与撤销。
 
 ## M2-R-09 DSP 模块发现核查
 
+已独立复核 26 个注册项。离线 48 kHz 单声道证据覆盖 8 个模块，18 个只有源码依据。目录的运行路径与证据范围转 09a。 [结果](../../m2-r-first-batch-review.md)
+
 - **范围与前置** Programmer 从各实际支持的宿主注册入口枚举模块 ID、版本与后端，包括 Studio 内建与项目随附插件，并与 Renderer 支持表、现有行为记录对照。Developer A 评审公共查询的目录位置、状态含义与兼容。使用 `packages/sdk/`、`packages/plugin-sdk/` 和已有目录证据。
 - **验收** 输出一张覆盖所有现有注册模块的矩阵，逐个列出用途、端口、参数、时序或触发、控制能力和证据范围。清楚标出已有可靠描述、已说明但未证实、缺描述或不支持。补齐 M3 首批会使用的模块与 07／08／11 的关键模块，纳入 M1-06 新增注册项。所有缺项在公共查询有明确状态，证据缺失时不能返回已验证。自动将清单与注册表按 ID、版本和后端比对。外部消费者通过公共 SDK 得到同一结果。可独立于 07／08 开始。
+
+## 首批返修与复验
+
+07a、08a、09a 的 19 组 WAV 均复验通过。08a 技术复验通过。07a 与 09a 的新组合反例转 07b、09b。 [本轮复验](../../m2-r-first-batch-review.md#07a08a09a-独立复验)
+
+### M2-R-07a 端口声明与实际执行一致
+
+Programmer 修复子图定义校验及执行准备。对两个外部输入映射同一单源目标，在定义校验拒绝并指出冲突端口。保留一个输入映射多个合法目标。可选输入按真实行为验证，分别交付未接的混音空槽正例、未接但内部目标要求信号的诊断反例和必选未接回归。Developer A 评审端口定义和声道声明范围。现有旧定义、v4 新旧读取器和多声路 WAV 对照继续通过。
+
+- **返修结果，2026-12-06** 定义校验新增内部输入占用表：两个外部端口绑定同一内部目标时拒绝并点名两个端口与目标（`shared-internal-target`），一个输入映射多个不同目标继续允许。新增经验证的未连接输入能力表 `packages/soundgraph/src/input-capabilities.ts`：mixer 空槽把缺失来源当静音（至少一路要保持连接），filter／gain 等需要真实信号的输入没有未连接默认行为；可选音频输入指向这类目标时定义校验拒绝并点名外部端口（`optional-input-requires-source`），必选未接执行准备回归保留。正例 `cases/optional-lane-project.json` 经 v4 保存重开、展开图与内存版一致；Chrome WAV `optional-lane-flat/wrapped` 逐字节一致。新增 `subgraph-ports.test.ts` 用例后共 17 项。提案返修章节见 [port-model-and-migration](../../../../work/m2-r-07-09/proposals/port-model-and-migration.md#m2-r-07a-返修2026-12-06)，失败样例与 WAV 读数见 [交付包](../../../../work/m2-r-07-09/README.md)。
+
+### M2-R-08a 公共查询列全控制目标
+
+Programmer 修复 SDK 查询，返回每一个实际内部目标端口、局部节点和对应参数。以现有一个 LFO 控制 `gainA` 和 `gainB` 的参考图，对照展开结构与查询结果，同时复跑一对一、跨实例、独立同速和只读回归。维持既有调用方兼容，Developer A 评审新增字段。
+
+- **返修结果，2026-12-06** `GraphQueryControlLink` 新增 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回 `{callNodeId, definitionId, definitionVersion, localNodeId, localPortId, parameterIds}`；`targetThrough` 保留为第一个目标的兼容字段，`target.parameterIds` 仍是聚合列表，两份结果都深拷贝冻结。现有“一个 LFO 驱动 gainA／gainB”参考图：展开两条调制连接，查询 `targetRoutes` 两项、参数各为 `gain`、共享同一来源与实例身份，`controlTargets()` 返回同一条链路；一对一、跨实例、同速独立控制器与只读回归全部复跑通过。`subgraph-control.test.ts` 增至 16 项。提案返修章节见 [control-and-public-parameters](../../../../work/m2-r-07-09/proposals/control-and-public-parameters.md#m2-r-08a-返修2026-12-06)，08 的 10 组 WAV 对照差异样本为 0。
+
+- **本轮回归，2026-12-06** 同一 LFO 的 `targetRoutes` 继续列出 `gainA`、`gainB` 的端口及参数，`targetThrough` 兼容且结果只读，10 组控制 WAV 对照通过。技术复验通过，Developer A 已批准本轮共享控制查询字段。 [独立复验](../../m2-r-first-batch-review.md#公共契约)
+
+### M2-R-09a 目录证据区分执行路径
+
+Programmer 补齐目录的后端路径声明及证据归属。限制和验证范围分别可查。禁止把其他执行路径或运行条件的测量冒充本次证据。交付已测、仅有源码、受限且已测、超出实测范围的自动对照。保留 26 模块全量对账和来源。修复首批交付包 README 的 UTF-8，并让复跑说明注明预期失败样本会触发渲染脚本退出码 1。Developer A 评审目录公共状态形态。
+
+- **返修结果，2026-12-06** 目录保留 `webaudio` 后端家族，新增 `legacy`（旧渲染入口，运行时 backend id `webaudio`）与 `plan`（计划适配器，运行时 `webaudio-plan`）执行路径；M2-R-01／02b 的既有测量归到 `plan`，旧路径没有模块级测量、查询返回 `unverified` / `path-not-covered`，不借用其他路径证据。`limited` 收紧为“必须有匹配该路径与条件的测量”，查询带 `scope`、`evidenceIds`、`path`、`executionPaths`；gate 作为受限且已测正例，lowpass 作为“受限声明但无测量”反例；实时／44.1 kHz／立体声继续 `scope-not-covered`。目录新增 `executionPaths`、`measuredScopes`、`summary.paths`，26 模块对账保留，`plan` 路径 7 verified／1 limited／18 unverified、`legacy` 26 unverified。`module-catalog.test.ts` 12 项通过。矩阵新增 [执行路径、限制与实测范围](../../../module-catalog-matrix.md#执行路径限制与实测范围m2-r-09a) 章节；公共状态提案见 [proposal-catalog-status](../../../../work/m2-r-09/proposal-catalog-status.md)。交付包 README 已重建为 UTF-8，并注明含预期拒绝样本的渲染批次返回退出码 1。
+
+### M2-R-07b 混音器全部可选输入为空
+
+Programmer 补齐组合输入规则。一边保留子图可以在画布上暂时未接线，一边保证执行准备在没有任何有效来源时给出子图实例及对应输入的诊断。若允许把全部音频入口声明为可选，应验证固定内部来源或定义明确的静音行为。用全部未接、只接一路、内部固定来源三种图复验时长、试听与 WAV，同时保留 07a 的重复映射诊断及既有 9 组多路音频对照。Developer A 评审执行条件是否需要持久化字段。
+
+- **返修结果，2026-12-06** 严格展开（渲染、试听、时长分析共用）在展开后新增可达 mixer 来源检查：活动输入槽没有任何真实来源（内部固定连接或宿主连接）时返回 `INVALID_GRAPH`，消息定位到子图实例、内部 mixer 与相关外部输入口；画布打开/编辑继续用 `requireInputsConnected: false` 的宽松展开，悬空不可达的 mixer 不影响执行准备。全部空接：`probe-07b-09b.mjs` 的时长分析返回 `Subgraph call call internal mixer mix has no connected audio source; input port(s) audioIn, extraIn are unconnected and the definition has no fixed internal source.`，渲染批次按预期拒绝；v4 工程仍可打开（`results/mixer-open-vs-execute.json`）。只接一路与固定内部来源两种图各产生 1 组 WAV 对照，与平铺图逐字节一致；07 批共 11 组对照全部差异样本 0（原有 9 组 + 新增 2 组）。`subgraph-ports.test.ts` 增至 18 项。07a 的重复映射诊断保留。若定义要承诺“全部可选输入可同时留空”，需新增显式静音语义字段，本轮未加持久化字段。提案见 [port-model-and-migration](../../../../work/m2-r-07-09/proposals/port-model-and-migration.md#m2-r-07b-返修混音器全部输入为空2026-12-06)，失败样例与读数见 [交付包](../../../../work/m2-r-07-09/README.md)。
+
+- **独立复验，2026-12-06** 音频执行与工程兼容通过。普通画布打开空接 v4，三个执行入口返回相同的 `INVALID_GRAPH`。单路与内部固定来源成功试听并生成非静音 WAV。悬空混音器的结果与移除后逐字节一致。重复映射、必选缺线及旧 v4 读取复验通过。Developer A 已批准混音器执行准备规则和声道声明范围。 [独立复验](../../m2-r-first-batch-review.md#2026-12-06-第二轮独立复验)
+
+### M2-R-09b 渲染器与路径查询冲突
+
+Programmer 修正公共目录的路径选择。运行时后端 ID 已隐含路径时，只接受一致的显式路径。家族名加路径继续可用。用同时具备两条路径测量的测试目录，验证一致选择、家族加路径、路径冲突和缺测条件，保持 26 个内建注册项的对账及有限证据语义。与 07b 一次性交给 Tech Leader 复验和 Developer A 评审。
+
+- **返修结果，2026-12-06** 查询解析到运行时路径（如 `webaudio-plan` → `plan`）后，显式 `conditions.path` 必须一致；冲突返回 `unverified` / `path-conflict` 及可定位 `diagnostic`（`Backend id webaudio-plan selects execution path plan, but path legacy was requested…`），不返回证据 ID 或验证结论。家族名加显式路径（`webaudio` + `legacy`/`plan`）、运行时 ID 单独自动定位、未测条件 `scope-not-covered` 与 26 模块对账继续通过。用同时拥有 `plan` 与 `legacy` 测量（legacy 为注入测试数据）的目录覆盖一致选择、家族加路径、冲突和缺测条件；`module-catalog.test.ts` 增至 13 项。`UnverifiedReason` 增加 `path-conflict`，`unverified` 查询与目录条目增加 `diagnostic` 字段（加性候选）。修复后复现输出见 `results/probe-07b-09b-after.json`。提案返修章节见 [proposal-catalog-status](../../../../work/m2-r-09/proposal-catalog-status.md#m2-r-09b-返修运行时-id-与显式路径冲突2026-12-06)。
+
+- **独立复验，2026-12-06** 技术复验通过。双路径目录的冲突查询给出定位诊断，主结果无匹配证据。家族与运行时 ID、未覆盖条件、带匹配测量的 `limited` 以及 26 项全量对账通过。Developer A 已批准 `path-conflict`、两处 `diagnostic` 以及主查询与逐路径证据的规则。 [独立复验](../../m2-r-first-batch-review.md#公共契约)
 
 ## M2-R-11 子图事件输入输出
 

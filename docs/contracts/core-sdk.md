@@ -16,6 +16,10 @@
 
 为同一能力面补模块行为、图与局部结构查询、控制关系、实际后端能力和验证结果。节点、连线、参数、包络、事件、层、输出和子图操作可通过普通结构化事务提交。共享调制、时间序列、批量改参、公开参数联动和封装应能产生可检查的操作或定义数据。客户端提交前可以预览并读取实际修改目标，提交时以当前图、权限和修订为准。
 
+### 子图控制与公开参数查询（候选，2026-12-06）
+
+M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, definitions, { subgraphCatalog? })`（第三参数可选，缺省行为与 M2-R-04c 一致）；`controlSources()/controlTargets()` 的跨子图链路返回真实内部来源与目标参数，并新增可选 `sourceThrough/targetThrough` 路径；`publicParameters()` 返回每个调用实例的公开参数值、可自动化标记和每个目标的有效内部值。公开参数的值映射与宿主自动化映射是 `internal = offset + scale × public`，执行顺序为“定义默认值 → 实例公开值 → 实例自动化 → 外部控制调制 → 重新准备式实时改参”。M2-R-08a 补 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回局部节点、局部端口和该端口实际调制的参数 ID，`targetThrough` 保留为第一个目标的兼容字段。M2-R-09a 给 `GraphQueryConditions` 增加可选 `path`，行为查询与目录按执行路径归属证据，`limited` 必须带证据、测量范围和限制。相关类型在 [query.ts](../../packages/contracts/src/query.ts) 中按候选导出，评审前不改现有字段语义。提案见 [控制与公开参数](../../work/m2-r-07-09/proposals/control-and-public-parameters.md)。
+
 接口实现须用一个不依赖应用私有代码的消费者做完整参考图重建，另测锁、冲突、重放、子图依赖、保存重开和实际 WAV。当前 Renderer 对调度、控制、资源和生命周期的限制须能查询。M3 后续工具承接已经独立验证的能力。 [验收卡](../development/tasks/plan/m2-r-soundgraph.md) · [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md)
 
 子图公共操作覆盖创建与封装、创建和修改端口与映射、公开参数与自动化、定义和实例编辑与复制、版本与依赖、导入与导出、跨节点及子图连线、校验、试听和渲染。查询按公开能力、端口与参数、内部结构、指定控制与依赖、实际展开关系分层，调用方可按需读取。定义与实例各自有明确的修改、影响、版本升级和回退语义。

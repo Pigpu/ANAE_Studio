@@ -1,9 +1,53 @@
 # 进度
 
-## 2026-12-06 · M2-R 主分支进度快照
+## 2026-12-06 · M2-R 首批公共契约批准
 
-- 收入 v4 普通打开、另存与素材绑定修正，以及通用子图的实施计划。SDK 行为目录、时间线和 Text Agent 的其他候选实验继续按各自任务评审。通用子图仍处于实施阶段，M2-R-06 尚未完成。
-- 这笔快照在独立副本复跑 v4 浏览器检查 32 项、Node 测试 480 项、Python 契约 11 项、契约类型检查和编辑器构建。 [v4 复验入口](../work/m2-r-v4-default/README.md)
+- Developer A 批准空接混音器的执行规则、声道声明验证范围、共享控制目标兼容和目录路径冲突规则。技术复验已通过，首批由 Tech Leader 在功能分支提交。第二批从 M1-06 开始。 [批准记录](development/m2-r-first-batch-review.md#developer-a-公共契约批准)
+
+## 2026-12-06 · M2-R 07b／09b 第二轮独立复验
+
+- 音频执行通过。普通画布打开空接混音器，试听、渲染和时长分析返回同一条定位诊断。只接一路、固定内部来源可发声，悬空混音器未影响正常声路。
+- 工程兼容通过。新读取器可读并重开新旧定义的 v4，已推送的旧读取器会明确拒绝新版定义。
+- 公共查询通过。08a 的双目标、兼容与只读结果通过。09b 的冲突诊断、匹配证据边界和 26 模块对账通过。本次复验结束时，公共契约评审留待 Developer A。
+- 交付快照通过 566 项 Node。以 `d5ee641` 为底的功能分支副本通过 552 项，排除了 14 项并行 Agent 测试。两份均通过 11 项 Python 契约、类型检查和编辑器构建，各生成 45 份 WAV，3 个预期拒绝，21 组对照差异样本为 0。
+- 复验结束时首批等待契约评审。第二批顺序为 M1-06 → M2-R-11 → M2-R-12 → M2-R-13。 [独立复验](development/m2-r-first-batch-review.md#2026-12-06-第二轮独立复验)
+
+## 2026-12-06 · M2-R 07b／09b 返修与交付
+
+- 分支 `agent-real-model-validation`，规划基线 `57f0dac`。本机无 git 可执行文件：本地 HEAD 与跟踪引用 `origin/agent-real-model-validation` 均为 `57f0dac`（复验文档提到的已推送快照 `d5ee641` 未在本地 refs 中）；未提交未推送。工作区保留并行未提交改动。
+- M2-R-07b：严格展开（渲染、试听、时长分析共用）新增可达 mixer 来源检查，活动输入槽没有真实来源时返回定位到子图实例、内部 mixer 与相关外部输入口的 `INVALID_GRAPH`；画布/v4 打开继续允许暂时未接线，悬空且不可达的 mixer 不影响执行准备。复现探针修复前在时长分析返回渲染器内部 ID，修复后返回 `Subgraph call call internal mixer mix has no connected audio source; input port(s) audioIn, extraIn are unconnected…`。只接一路、固定内部来源两组 WAV 与平铺逐字节一致；全部空接在渲染批次按预期拒绝，v4 工程仍可打开。
+- M2-R-09b：运行时后端 ID 已隐含执行路径时，显式 `conditions.path` 必须一致；冲突返回 `unverified / path-conflict` 和可定位 `diagnostic`，不返回证据或验证结论。家族加路径、运行时 ID 自动定位、未测条件 `scope-not-covered` 与 26 模块对账保持；`UnverifiedReason` 增加 `path-conflict`，查询与目录条目增加 `diagnostic`（加性候选）。用同时具备 plan/legacy 测量（legacy 为注入测试数据）的目录覆盖一致选择、家族加路径、冲突与缺测条件。
+- 复跑读数：Node 566/566、Python 契约 11/11、`vue-tsc --noEmit` 退出 0、`npm run build:editor` 退出 0；Chrome 158 离线 WAV 45 份（07 批 28 请求/26 WAV、08 批 20 请求/19 WAV），3 个预期拒绝（全部空接混音器、必选音频缺线、必选控制缺线），21 组对照（原有 19 组 + 新增 2 组混音器正例）差异样本均为 0；`enumerate-registry.mjs` 与 `check-measured-cases.mjs` 退出 0。
+- 待复验与评审：Tech Leader 复验 07b/09b 与本批回归；Developer A 评审执行准备诊断、路径冲突状态与既有候选字段。通过后统一提交并推送，再启动 M1-06 普通节点事件执行。
+
+## 2026-12-06 · M2-R 首批返修独立复验
+
+- 独立复跑 564 项 Node、11 项契约、编辑器类型检查及构建。43 个实际渲染请求产生 41 份 WAV，2 个必选端口缺线按预期被拒绝，19 组对照差异样本为 0。
+- 08a 查询技术复验通过。07a 的混音器所有可选输入都为空时，执行准备才失败，转 07b。09a 的后端 ID 与执行路径明确冲突时可以返回另一条路径的证据，转 09b。首批候选未提交，Developer A 评审保持待办。 [验收与复现](development/m2-r-first-batch-review.md#07a08a09a-独立复验)
+
+## 2026-12-06 · M2-R 首批 07a／08a／09a 返修与交付
+
+- 分支 `agent-real-model-validation`，基线 `57f0dac`，HEAD 未变；本机无 git 命令，未提交未推送。工作区保留并行未提交改动，本批文件级范围与证据见 `work/m2-r-07-09/README.md` 和 `work/m2-r-07-09/git-state/batch-changes.json`。
+- M2-R-07a：定义校验新增内部输入占用表，两个外部输入绑定同一单源目标时拒绝并点名两个端口与目标；一个输入映射多个不同目标保留。新增经验证的未连接输入能力表（mixer 空槽 = 静音，至少一路保持连接），可选音频输入指向 filter／gain 等需信号端口时拒绝并点名外部端口；必选未接回归保留。Chrome WAV 可选输入空槽正例与平铺逐字节一致，v4 保存重开展开一致；失败样例 `shared-internal-target`、`optional-input-requires-source`。
+- M2-R-08a：公共查询 `GraphQueryControlLink` 新增 `targetRoutes`，逐目标返回局部节点、端口与参数，`targetThrough` 兼容保留；共享控制一 LFO 驱动 gainA／gainB 的查询返回两个目标、共享来源身份，只读冻结；一对一、跨实例、同速独立控制器与 10 组 WAV 对照复跑通过。
+- M2-R-09a：目录区分后端家族 `webaudio` 与执行路径 `legacy`／`plan`，测量证据按实际路径归属（M2-R-01／02b 归计划路径），跨路径返回 `path-not-covered` 不借用；`limited` 必须有匹配测量并附证据 ID、测量范围与限制，gate 为受限且已测正例、lowpass 为反例；26 模块对账保留，`plan` 7 verified／1 limited／18 unverified、`legacy` 26 unverified。首批交付包 README 重建为 UTF-8，并注明含预期拒绝样本的渲染批次返回退出码 1。
+- 复跑读数：Node 564/564、Python 契约 11/11、`vue-tsc --noEmit` 退出 0、`npm run build:editor` 退出 0；Chrome 158 离线 WAV 共 43 个渲染请求（07 批 23、08 批 20），按预期各拒绝 1 个必选端口缺线样本，其余 41 份 WAV 全部产生；07 的 9 组、08 的 10 组对照（含原有 18 组）差异样本均为 0；渲染装置容差自验通过。
+- 待复验与评审：Tech Leader 独立复验本批与 19 组 WAV 对照；Developer A 评审子图定义单源占用与可选输入规则、声道声明范围、`targetRoutes`、执行路径与目录状态形态。通过后统一提交并启动 M1-06。
+
+## 2026-12-06 · M2-R 首批独立复验
+
+- 独立副本复跑 18 组 WAV 配对、26 模块目录对账、M1-06 复现的 13 项断言，以及 559 项 Node、11 项契约和编辑器构建。
+- 新负例确认重复映射的输入及缺信号的可选端口在定义校验阶段未被挡住，共享控制的公共查询遗漏内部目标，模块目录证据没有保留实际执行路径。新增 07a、08a、09a。修复两张任务计划的编码，评审与独立复验结束后再提交首批候选。 [验收记录](development/m2-r-first-batch-review.md)
+
+## 2026-12-06 · M2-R 首批 07/08/09 候选交付与 M1-06 最小复现
+
+- 分支 `agent-real-model-validation`，基线 `57f0dac`；本机无 git 命令，未提交未推送。工作区保留上一批并行改动，本批文件级改动范围与证据单独列在交付包。
+- M2-R-07：子图定义单独升 0.2.0（多路 Audio／Control／Event 端口、稳定 ID、显式内部映射、必选／可选、声道声明）；SoundGraph 保持 0.2.0，0.1.0 定义只读适配，v4 封装保留（旧读取器实测明确拒绝新定义、不丢数据）。Chrome 158 离线 WAV：零输入声源、滤波→失真→延迟链与尾音、混响链、多输入多输出、改显示名、v4 保存重开、旧定义均与平铺参考逐字节一致；新增 15 项测试。提案 `work/m2-r-07-09/proposals/port-model-and-migration.md`。
+- M2-R-08：控制输入进子图、内部 LFO 驱动外部节点／另一子图、一个输入扇出多个内部目标、共享控制驱动两实例、两只同速独立控制器；公开参数直接与线性多目标映射，宿主自动化按同一线性关系映射，执行顺序固定为「默认值 → 公开值 → 实例自动化 → 控制调制 → 重新准备式实时改参」。WAV 对照全部逐字节一致，两路控制器幅度调制比 0.803／0.108；新增 15 项测试。提案 `work/m2-r-07-09/proposals/control-and-public-parameters.md`。
+- M2-R-09：从真实注册入口枚举 26 个模块（23 内建 + 3 个随附波形插件），矩阵与公共行为记录补齐；8 个有数值证据返回 `verified`，18 个如实返回 `unverified / no-matching-measurement`；新增公共 `listModuleCatalog` 与自动比对测试。矩阵 `docs/development/module-catalog-matrix.md`，原始枚举 `work/m2-r-09/`。
+- M1-06 最小复现：本地事件生产者定义可写、可过图校验、可进执行计划，但 Web Audio 编译链没有节点级事件通路；Gate 只调度指向自身的时间线 trigger，plan 路径把事件生产者当音频依赖报无 renderer。平铺探针 13 项断言通过，期望轨迹与失败图见 `work/m1-06-repro/`。
+- 本批复跑读数：Node 559/559、Python 契约 11/11、`vue-tsc --noEmit` 退出 0、编辑器构建通过；Chrome WAV 装置按 0.01% 样本／1 LSB 容差自验通过，trial 展开三条逐字节一致。全套命令与文件清单见 `work/m2-r-07-09/README.md`。
+- 待 Developer A 评审：子图定义 0.2.0 字段与迁移、`PortDefinition.channels` 加性字段、控制组合规则与执行顺序、查询新增字段、模块目录状态含义。评审通过且 Tech Leader 复验后统一提交并启动第二批（M1-06 → M2-R-11 → M2-R-12 → M2-R-13）。
 
 ## 2026-12-06 · 扩大 M2-R 子图验收范围
 

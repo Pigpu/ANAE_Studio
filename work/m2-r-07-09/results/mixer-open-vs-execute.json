@@ -1,0 +1,11 @@
+{
+  "project": "cases/empty-mixer-project.json",
+  "opened": true,
+  "reopenedCallNodeParameters": {},
+  "authoringExpansion": true,
+  "strictExpansion": {
+    "ok": false,
+    "code": "INVALID_GRAPH",
+    "message": "Subgraph call call internal mixer mix has no connected audio source; input port(s) audioIn, extraIn are unconnected and the definition has no fixed internal source."
+  }
+}

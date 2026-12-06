@@ -56,6 +56,26 @@ function validateNode(node: NodeInstance, definition: NodeDefinition): Result<vo
   return { ok: true, value: undefined };
 }
 
+/**
+ * M2-R-07 candidate: compare two declared audio channel policies.
+ *
+ * `undefined` or `input` means the port does not constrain its peers. A mono
+ * source feeding a stereo input is the implicit up-mix the Web Audio graph
+ * already performs. A stereo source into a declared mono input would need an
+ * explicit down-mix and is rejected. Returns a diagnostic or null when the
+ * pair is compatible.
+ */
+export function channelIncompatibility(source: PortDefinition, target: PortDefinition): string | null {
+  if (source.kind !== "audio" || target.kind !== "audio") return null;
+  const from = source.channels;
+  const to = target.channels;
+  if (from === undefined || from === "input" || to === undefined || to === "input") return null;
+  if (to === "mono" && from === "stereo") {
+    return "a stereo output cannot feed a mono input without an explicit down-mix";
+  }
+  return null;
+}
+
 export function validateGraphWithOrder(graph: SoundGraph, definitions: readonly NodeDefinition[]): Result<readonly string[]> {
   if ((graph.schemaVersion !== "0.1.0" && graph.schemaVersion !== "0.2.0")
     || !Number.isSafeInteger(graph.revision) || graph.revision < 0) {
@@ -99,6 +119,10 @@ export function validateGraphWithOrder(graph: SoundGraph, definitions: readonly 
     if (connectionIds.has(id) || output === undefined || input === undefined || output.kind !== input.kind) {
       return invalid(`Invalid connection ${id} at ${to.nodeId}.${to.portId}.`);
     }
+    const channelError = channelIncompatibility(output, input);
+    if (channelError !== null) {
+      return invalid(`Connection ${id} at ${to.nodeId}.${to.portId} is channel-incompatible: ${channelError}.`);
+    }
     // An input port takes one source. A mixer spreads its lanes over separate
     // ports, so this still lets several signals meet in one mixer.
     const occupiedPorts = occupied.get(to.nodeId);
@@ -134,13 +158,22 @@ export function validateGraphWithOrder(graph: SoundGraph, definitions: readonly 
   if (graph.timeline.length > 0) {
     const eventIds = new Set<string>();
     for (const event of graph.timeline) {
-      if (eventIds.has(event.id)) return invalid(`Duplicate timeline event ${event.id}.`);
-      eventIds.add(event.id);
+      const eventId = event.id;
+      if (eventIds.has(eventId)) return invalid(`Duplicate timeline event ${eventId}.`);
+      eventIds.add(eventId);
       if (!Number.isFinite(event.timeSeconds) || event.timeSeconds < 0) {
-        return invalid(`Timeline event ${event.id} needs a finite time at or after zero.`);
+        return invalid(`Timeline event ${eventId} needs a finite time at or after zero.`);
       }
       if (event.type !== "trigger") {
-        return invalid(`Timeline event ${event.id} has an unsupported type.`, "UNSUPPORTED_CAPABILITY");
+        // The 0.2.0 type and Schema can express a scheduled parameter change,
+        // but this engine slice has no automation. Say so directly and name the
+        // supported alternatives instead of a generic type error.
+        return invalid(
+          event.type === "parameter.set"
+            ? "Timeline parameter.set is not executable in this version; use an envelope or trigger events."
+            : `Timeline event ${eventId} has an unsupported type.`,
+          "UNSUPPORTED_CAPABILITY",
+        );
       }
       const target = modulesByNode.get(event.target.nodeId)?.inputs.find((port) => port.id === event.target.portId);
       if (target === undefined || target.kind !== "event") {

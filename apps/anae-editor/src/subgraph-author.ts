@@ -1,6 +1,7 @@
 import type { NodeDefinition, NodeInstance, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import {
-  validateSubgraphDefinition, type SubgraphDefinition,
+  normalizeSubgraphDefinition, validateSubgraphDefinition,
+  type SubgraphDefinition, type SubgraphDefinitionV1,
 } from "../../../packages/soundgraph/src/index.ts";
 import { parseDefinitionValue, validateDefinitionModules } from "./subgraph-project.ts";
 
@@ -48,8 +49,70 @@ function sortedRecord<T>(record: Readonly<Record<string, T>>): Record<string, T>
  * Canonical form of everything the exporter writes, without the ID itself.
  * The output endpoint is part of it: two definitions that differ only in which
  * node feeds the output are different sounds and must not share an ID.
+ *
+ * The legacy 0.1.0 branch is kept byte-for-byte so existing content-addressed
+ * IDs stay stable; the 0.2.0 branch adds the external port bindings.
  */
 function canonicalDefinitionMaterial(definition: SubgraphDefinition): string {
+  if (definition.schemaVersion === "0.2.0") {
+    return JSON.stringify({
+      schemaVersion: definition.schemaVersion,
+      version: definition.version,
+      description: definition.description,
+      inputs: definition.inputs.map(port => ({
+        id: port.id,
+        kind: port.kind,
+        displayName: port.displayName ?? "",
+        description: port.description ?? "",
+        required: port.required ?? null,
+        channels: port.channels ?? "input",
+        targets: port.targets.map(target => ({ nodeId: target.nodeId, portId: target.portId })),
+      })),
+      outputs: definition.outputs.map(port => ({
+        id: port.id,
+        kind: port.kind,
+        displayName: port.displayName ?? "",
+        description: port.description ?? "",
+        channels: port.channels ?? "input",
+        source: { nodeId: port.source.nodeId, portId: port.source.portId },
+      })),
+      parameters: definition.parameters.map(parameter => ({
+        id: parameter.id,
+        description: parameter.description,
+        unit: parameter.unit,
+        minimum: parameter.minimum,
+        maximum: parameter.maximum,
+        default: parameter.default,
+        automatable: parameter.automatable,
+        targets: parameter.targets.map(target => ({
+          nodeId: target.nodeId,
+          parameterId: target.parameterId,
+          kind: target.kind ?? "parameter",
+          scale: target.scale ?? 1,
+          offset: target.offset ?? 0,
+        })),
+      })),
+      nodes: definition.nodes.map(node => ({
+        id: node.id,
+        moduleId: node.moduleId,
+        moduleVersion: node.moduleVersion,
+        layerId: node.layerId ?? null,
+        parameters: sortedRecord(node.parameters),
+        envelopes: node.envelopes === undefined
+          ? null
+          : sortedRecord(Object.fromEntries(Object.entries(node.envelopes).map(([key, points]) => [
+            key,
+            points.map(point => ({ timeSeconds: point.timeSeconds, value: point.value })),
+          ]))),
+        locked: node.locked ?? false,
+      })),
+      connections: definition.connections.map(connection => ({
+        id: connection.id,
+        from: { nodeId: connection.from.nodeId, portId: connection.from.portId },
+        to: { nodeId: connection.to.nodeId, portId: connection.to.portId },
+      })),
+    });
+  }
   return JSON.stringify({
     schemaVersion: definition.schemaVersion,
     version: definition.version,
@@ -104,14 +167,16 @@ export function definitionContentId(definition: SubgraphDefinition): string {
  * Minimal trial authoring: one layer, zero external inputs, one audio output,
  * and exactly two numeric public parameters. The source graph is read only.
  * The ID is derived from the definition that will actually be written, so a
- * different output endpoint produces a different ID.
+ * different output endpoint produces a different ID. Multi-port authoring and
+ * the ordinary canvas arrive in M2-R-10; this path keeps writing the reviewed
+ * 0.1.0 shape so existing files and IDs are unaffected.
  */
 export function definitionFromSelection(
   graph: SoundGraph,
   selectedIds: readonly string[],
   definitions: readonly NodeDefinition[],
   options: AuthorDefinitionOptions,
-): Result<SubgraphDefinition> {
+): Result<SubgraphDefinitionV1> {
   const selected = new Set(selectedIds);
   const nodes = graph.nodes.filter(node => selected.has(node.id));
   if (nodes.length === 0) return failure("请先选择至少一个节点。");
@@ -179,7 +244,7 @@ export function definitionFromSelection(
       from: { ...connection.from },
       to: { ...connection.to },
     }));
-  const draft: SubgraphDefinition = {
+  const draft: SubgraphDefinitionV1 = {
     schemaVersion: "0.1.0",
     id: "",
     version: options.version,
@@ -196,7 +261,7 @@ export function definitionFromSelection(
   if (options.existingDefinitions?.some(item => item.id === id && item.version === draft.version)) {
     return failure(`子图定义 ${id}@${draft.version} 已存在，相同内容无需重复导出。`);
   }
-  const written: SubgraphDefinition = { ...draft, id };
+  const written: SubgraphDefinitionV1 = { ...draft, id };
   const valid = validateSubgraphDefinition(written);
   if (!valid.ok) return valid;
   return { ok: true, value: written };
@@ -237,7 +302,7 @@ export function validateImportedDefinition(
     const modules = validateDefinitionModules(definition, definitions);
     if (!modules.ok) return modules;
   }
-  const valid = validateSubgraphDefinition(definition);
+  const valid = validateSubgraphDefinition(definition, definitions);
   if (!valid.ok) return valid;
   return { ok: true, value: definition };
 }

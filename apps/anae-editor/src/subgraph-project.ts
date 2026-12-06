@@ -1,9 +1,11 @@
 import type {
-  Envelope, Id, NodeDefinition, NodeInstance, ParameterDefinition,
+  ChannelPolicy, Envelope, Id, NodeDefinition, NodeInstance, ParameterDefinition,
   PortDefinition, Result, SoundGraph,
 } from "../../../packages/contracts/src/index.ts";
 import {
-  expandSubgraphs, isSubgraphModuleId, type SubgraphDefinition,
+  expandSubgraphs, isSubgraphModuleId, normalizeSubgraphDefinition, validateSubgraphDefinition,
+  type SubgraphDefinition, type SubgraphDefinitionV1, type SubgraphDefinitionV2,
+  type SubgraphInputPort, type SubgraphOutputPort,
 } from "../../../packages/soundgraph/src/index.ts";
 
 export const candidateFormat = 'anae-subgraph-candidate';
@@ -52,6 +54,7 @@ export function atPath(prefix: string, suffix: string): string {
 }
 
 const nodePortKinds = ["audio", "control", "event"] as const;
+const channelPolicies = ["mono", "stereo", "input"] as const;
 const parameterUnits = ["Hz", "s", "dB", "linear", "ratio", "semitone", "unitless"] as const;
 const targetKinds = ["parameter", "envelope-start"] as const;
 
@@ -183,15 +186,24 @@ function normalizeParameter(value: Record<string, unknown>): SubgraphDefinition[
 }
 
 /**
- * One validator for both a definition file and a definition entry inside a
- * project file. Every rejection names the failing path, and nothing throws on
- * `null`, arrays or wrong element types.
+ * The legacy reader branch keeps the original 0.1.0 rules and diagnostics.
+ * Every rejection names the failing path, and nothing throws on `null`, arrays
+ * or wrong element types.
  */
 export function parseDefinitionValue(
   value: unknown, prefix = "",
 ): Result<SubgraphDefinition> {
   if (!isRecord(value)) return failure('INVALID_SCHEMA', `${prefix.length === 0 ? 'Subgraph definition' : prefix} is not an object`);
-  if (value.schemaVersion !== '0.1.0') return failure('INVALID_SCHEMA', `${atPath(prefix, 'schemaVersion')} must be 0.1.0`);
+  if (value.schemaVersion === '0.2.0') return parsePortDefinitionValue(value, prefix);
+  if (value.schemaVersion !== '0.1.0') {
+    return failure('INVALID_SCHEMA', `${atPath(prefix, 'schemaVersion')} must be 0.1.0 or 0.2.0`);
+  }
+  return parseLegacyDefinitionValue(value, prefix);
+}
+
+function parseLegacyDefinitionValue(
+  value: Record<string, unknown>, prefix = "",
+): Result<SubgraphDefinition> {
   if (!isNonEmptyString(value.id)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'id')} is missing`);
   if (!isNonEmptyString(value.version)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'version')} is missing`);
   if (value.description !== undefined && typeof value.description !== 'string') {
@@ -229,7 +241,7 @@ export function parseDefinitionValue(
   const outputError = validateEndpoint(value.output, atPath(prefix, 'output'));
   if (outputError !== null) return failure('INVALID_SCHEMA', outputError);
 
-  const definition: SubgraphDefinition = {
+  const definition: SubgraphDefinitionV1 = {
     schemaVersion: '0.1.0',
     id: value.id,
     version: value.version,
@@ -301,6 +313,218 @@ export function parseDefinitionValue(
   return { ok: true, value: definition };
 }
 
+function optionalText(value: Record<string, unknown>, field: string, path: string): string | null {
+  if (value[field] !== undefined && typeof value[field] !== 'string') return `${path}.${field} is invalid`;
+  return null;
+}
+
+function channelPolicyError(value: Record<string, unknown>, path: string): string | null {
+  if (value.channels === undefined) return null;
+  if (typeof value.channels !== 'string' || !(channelPolicies as readonly string[]).includes(value.channels)) {
+    return `${path}.channels is invalid`;
+  }
+  if (value.kind !== 'audio') return `${path}.channels is only valid on audio ports`;
+  return null;
+}
+
+function validateInputPort(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} is not an object`;
+  if (!isNonEmptyString(value.id)) return `${path}.id is missing`;
+  if (typeof value.kind !== 'string' || !(nodePortKinds as readonly string[]).includes(value.kind)) {
+    return `${path}.kind is invalid`;
+  }
+  const text = optionalText(value, 'displayName', path) ?? optionalText(value, 'description', path);
+  if (text !== null) return text;
+  if (value.required !== undefined && typeof value.required !== 'boolean') return `${path}.required is invalid`;
+  const channel = channelPolicyError(value, path);
+  if (channel !== null) return channel;
+  if (!Array.isArray(value.targets) || value.targets.length === 0) return `${path}.targets is missing`;
+  for (let index = 0; index < value.targets.length; index += 1) {
+    const error = validateEndpoint(value.targets[index], `${path}.targets[${index}]`);
+    if (error !== null) return error;
+  }
+  return null;
+}
+
+function validateOutputPort(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} is not an object`;
+  if (!isNonEmptyString(value.id)) return `${path}.id is missing`;
+  if (typeof value.kind !== 'string' || !(nodePortKinds as readonly string[]).includes(value.kind)) {
+    return `${path}.kind is invalid`;
+  }
+  const text = optionalText(value, 'displayName', path) ?? optionalText(value, 'description', path);
+  if (text !== null) return text;
+  const channel = channelPolicyError(value, path);
+  if (channel !== null) return channel;
+  return validateEndpoint(value.source, `${path}.source`);
+}
+
+function normalizeConnection(value: Record<string, unknown>): {
+  id: string;
+  from: { nodeId: string; portId: string };
+  to: { nodeId: string; portId: string };
+} {
+  const from = value.from as Record<string, unknown>;
+  const to = value.to as Record<string, unknown>;
+  return {
+    id: value.id as string,
+    from: { nodeId: from.nodeId as string, portId: from.portId as string },
+    to: { nodeId: to.nodeId as string, portId: to.portId as string },
+  };
+}
+
+/**
+ * M2-R-07 reader for the unified 0.2.0 definition: any number of Audio,
+ * Control and Event inputs and outputs, stable port IDs, explicit internal
+ * target/source mappings and optional display names. Display names are
+ * metadata only, so renaming one leaves every saved connection valid.
+ */
+function parsePortDefinitionValue(
+  value: Record<string, unknown>, prefix = '',
+): Result<SubgraphDefinition> {
+  if (!isNonEmptyString(value.id)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'id')} is missing`);
+  if (!isNonEmptyString(value.version)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'version')} is missing`);
+  if (value.description !== undefined && typeof value.description !== 'string') {
+    return failure('INVALID_SCHEMA', `${atPath(prefix, 'description')} is invalid`);
+  }
+  for (const field of ['inputs', 'outputs', 'parameters', 'nodes', 'connections'] as const) {
+    if (!Array.isArray(value[field])) return failure('INVALID_SCHEMA', `${atPath(prefix, field)} is missing`);
+  }
+
+  const rawInputs = value.inputs as unknown[];
+  for (let index = 0; index < rawInputs.length; index += 1) {
+    const error = validateInputPort(rawInputs[index], `${atPath(prefix, 'inputs')}[${index}]`);
+    if (error !== null) return failure('INVALID_SCHEMA', error);
+  }
+  const rawOutputs = value.outputs as unknown[];
+  for (let index = 0; index < rawOutputs.length; index += 1) {
+    const error = validateOutputPort(rawOutputs[index], `${atPath(prefix, 'outputs')}[${index}]`);
+    if (error !== null) return failure('INVALID_SCHEMA', error);
+  }
+  const rawParameters = value.parameters as unknown[];
+  for (let index = 0; index < rawParameters.length; index += 1) {
+    const error = validateParameter(rawParameters[index], `${atPath(prefix, 'parameters')}[${index}]`);
+    if (error !== null) return failure('INVALID_SCHEMA', error);
+  }
+  const rawNodes = value.nodes as unknown[];
+  for (let index = 0; index < rawNodes.length; index += 1) {
+    const error = validateNode(rawNodes[index], `${atPath(prefix, 'nodes')}[${index}]`);
+    if (error !== null) return failure('INVALID_SCHEMA', error);
+  }
+  const rawConnections = value.connections as unknown[];
+  for (let index = 0; index < rawConnections.length; index += 1) {
+    const error = validateConnection(rawConnections[index], `${atPath(prefix, 'connections')}[${index}]`);
+    if (error !== null) return failure('INVALID_SCHEMA', error);
+  }
+
+  const inputs: SubgraphInputPort[] = (rawInputs as Record<string, unknown>[]).map(port => ({
+    id: port.id as string,
+    kind: port.kind as PortDefinition['kind'],
+    ...(typeof port.displayName === 'string' ? { displayName: port.displayName } : {}),
+    ...(typeof port.description === 'string' ? { description: port.description } : {}),
+    ...(typeof port.required === 'boolean' ? { required: port.required } : {}),
+    ...(typeof port.channels === 'string' ? { channels: port.channels as ChannelPolicy } : {}),
+    targets: (port.targets as Record<string, unknown>[]).map(target => ({
+      nodeId: target.nodeId as string,
+      portId: target.portId as string,
+    })),
+  }));
+  const outputs: SubgraphOutputPort[] = (rawOutputs as Record<string, unknown>[]).map(port => ({
+    id: port.id as string,
+    kind: port.kind as PortDefinition['kind'],
+    ...(typeof port.displayName === 'string' ? { displayName: port.displayName } : {}),
+    ...(typeof port.description === 'string' ? { description: port.description } : {}),
+    ...(typeof port.channels === 'string' ? { channels: port.channels as ChannelPolicy } : {}),
+    source: {
+      nodeId: (port.source as Record<string, unknown>).nodeId as string,
+      portId: (port.source as Record<string, unknown>).portId as string,
+    },
+  }));
+
+  const definition: SubgraphDefinitionV2 = {
+    schemaVersion: '0.2.0',
+    id: value.id,
+    version: value.version,
+    description: typeof value.description === 'string' ? value.description : '',
+    inputs,
+    outputs,
+    parameters: (rawParameters as Record<string, unknown>[]).map(normalizeParameter),
+    nodes: (rawNodes as Record<string, unknown>[]).map(normalizeNode),
+    connections: (rawConnections as Record<string, unknown>[]).map(normalizeConnection),
+  };
+
+  const nodeIds = new Set<string>();
+  for (let index = 0; index < definition.nodes.length; index += 1) {
+    const node = definition.nodes[index]!;
+    if (nodeIds.has(node.id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, `nodes[${index}]`)}.id '${node.id}' is duplicated`);
+    }
+    nodeIds.add(node.id);
+  }
+  const portIds = new Set<string>();
+  for (const [index, port] of definition.inputs.entries()) {
+    if (portIds.has(port.id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, `inputs[${index}]`)}.id '${port.id}' is duplicated`);
+    }
+    portIds.add(port.id);
+    for (let targetIndex = 0; targetIndex < port.targets.length; targetIndex += 1) {
+      const target = port.targets[targetIndex]!;
+      if (!nodeIds.has(target.nodeId)) {
+        return failure(
+          'INVALID_SCHEMA',
+          `${atPath(prefix, `inputs[${index}].targets[${targetIndex}].nodeId`)} '${target.nodeId}' does not reference a node`,
+        );
+      }
+    }
+  }
+  for (const [index, port] of definition.outputs.entries()) {
+    if (portIds.has(port.id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, `outputs[${index}]`)}.id '${port.id}' is duplicated`);
+    }
+    portIds.add(port.id);
+    if (!nodeIds.has(port.source.nodeId)) {
+      return failure(
+        'INVALID_SCHEMA',
+        `${atPath(prefix, `outputs[${index}].source.nodeId`)} '${port.source.nodeId}' does not reference a node`,
+      );
+    }
+  }
+  const connectionIds = new Set<string>();
+  for (let index = 0; index < definition.connections.length; index += 1) {
+    const connection = definition.connections[index]!;
+    if (connectionIds.has(connection.id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, `connections[${index}]`)}.id '${connection.id}' is duplicated`);
+    }
+    connectionIds.add(connection.id);
+    for (const side of ['from', 'to'] as const) {
+      if (!nodeIds.has(connection[side].nodeId)) {
+        return failure(
+          'INVALID_SCHEMA',
+          `${atPath(prefix, `connections[${index}].${side}.nodeId`)} '${connection[side].nodeId}' does not reference a node`,
+        );
+      }
+    }
+  }
+  const parameterIds = new Set<string>();
+  for (let index = 0; index < definition.parameters.length; index += 1) {
+    const parameter = definition.parameters[index]!;
+    if (parameterIds.has(parameter.id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, `parameters[${index}]`)}.id '${parameter.id}' is duplicated`);
+    }
+    parameterIds.add(parameter.id);
+    for (let targetIndex = 0; targetIndex < parameter.targets.length; targetIndex += 1) {
+      const target = parameter.targets[targetIndex]!;
+      if (!nodeIds.has(target.nodeId)) {
+        return failure(
+          'INVALID_SCHEMA',
+          `${atPath(prefix, `parameters[${index}].targets[${targetIndex}].nodeId`)} '${target.nodeId}' does not reference a node`,
+        );
+      }
+    }
+  }
+  return { ok: true, value: definition };
+}
+
 /**
  * Second half of definition validation: every local node must resolve to a
  * registered module and every public parameter target must name a parameter
@@ -310,20 +534,21 @@ export function parseDefinitionValue(
 export function validateDefinitionModules(
   definition: SubgraphDefinition, definitions: readonly NodeDefinition[], prefix = "",
 ): Result<SubgraphDefinition> {
+  const normalized = normalizeSubgraphDefinition(definition);
   const moduleOf = (node: NodeInstance): NodeDefinition | undefined => definitions.find(
     candidate => candidate.id === node.moduleId && candidate.version === node.moduleVersion,
   );
-  for (let index = 0; index < definition.nodes.length; index += 1) {
-    const node = definition.nodes[index]!;
+  for (let index = 0; index < normalized.nodes.length; index += 1) {
+    const node = normalized.nodes[index]!;
     if (moduleOf(node) === undefined) {
       return failure('UNKNOWN_MODULE', `${atPath(prefix, `nodes[${index}]`)} uses unregistered module ${node.moduleId}@${node.moduleVersion}`);
     }
   }
-  for (let index = 0; index < definition.parameters.length; index += 1) {
-    const parameter = definition.parameters[index]!;
+  for (let index = 0; index < normalized.parameters.length; index += 1) {
+    const parameter = normalized.parameters[index]!;
     for (let targetIndex = 0; targetIndex < parameter.targets.length; targetIndex += 1) {
       const target = parameter.targets[targetIndex]!;
-      const node = definition.nodes.find(candidate => candidate.id === target.nodeId);
+      const node = normalized.nodes.find(candidate => candidate.id === target.nodeId);
       if (node === undefined) continue;
       const module = moduleOf(node);
       if (module === undefined) continue;
@@ -470,7 +695,13 @@ export function parseCandidateProject(
   if (!parsedLayout.ok) return parsedLayout;
   let expanded: ReturnType<typeof expandSubgraphs>;
   try {
-    expanded = expandSubgraphs(value.graph as unknown as SoundGraph, parsedDefinitions.value, definitions);
+    // Reading a project is an authoring step: a required input may still be
+    // unconnected while the author edits. Execution preparation expands again
+    // with the default strict rule and reports the missing source there.
+    expanded = expandSubgraphs(
+      value.graph as unknown as SoundGraph, parsedDefinitions.value, definitions,
+      { requireInputsConnected: false },
+    );
   } catch {
     return failure('INVALID_GRAPH', 'Candidate graph could not be expanded.');
   }

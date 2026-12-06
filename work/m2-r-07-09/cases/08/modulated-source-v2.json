@@ -1,0 +1,64 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r08-modulated-source",
+    "version": "0.1.0",
+    "description": "Sine source whose gain is modulated by one control input",
+    "inputs": [
+      {
+        "id": "mod",
+        "kind": "control",
+        "targets": [
+          {
+            "nodeId": "amp",
+            "portId": "modulationIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "amp",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "frequency": 220
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.5
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-amp",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ]
+  }
+]

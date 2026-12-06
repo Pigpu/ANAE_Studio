@@ -1,0 +1,158 @@
+{
+  "format": "anae-project",
+  "fileVersion": 4,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "m2r07-chain-wrapped",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220
+        }
+      },
+      {
+        "id": "call",
+        "moduleId": "anae.subgraph.m2r07-chain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-call",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "call",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "call",
+      "portId": "audioOut"
+    }
+  },
+  "layout": {
+    "osc": {
+      "x": 0,
+      "y": 0
+    },
+    "call": {
+      "x": 240,
+      "y": 0
+    }
+  },
+  "nodeNames": {
+    "osc": "Source",
+    "call": "Chain"
+  },
+  "sampleBindings": {},
+  "assets": [],
+  "subgraphDefinitions": [
+    {
+      "schemaVersion": "0.2.0",
+      "id": "anae.subgraph.m2r07-chain",
+      "version": "0.1.0",
+      "description": "Deterministic effect chain: low-pass, hard clip, feedback delay",
+      "inputs": [
+        {
+          "id": "audioIn",
+          "kind": "audio",
+          "displayName": "Chain in",
+          "targets": [
+            {
+              "nodeId": "filter",
+              "portId": "audioIn"
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audioOut",
+          "kind": "audio",
+          "displayName": "Chain out",
+          "source": {
+            "nodeId": "echo",
+            "portId": "audioOut"
+          }
+        }
+      ],
+      "parameters": [],
+      "nodes": [
+        {
+          "id": "filter",
+          "moduleId": "anae.lowpass",
+          "moduleVersion": "0.1.0",
+          "layerId": "local",
+          "parameters": {
+            "frequency": 900,
+            "resonance": 0
+          }
+        },
+        {
+          "id": "clip",
+          "moduleId": "anae.distortion",
+          "moduleVersion": "0.1.0",
+          "layerId": "local",
+          "parameters": {
+            "drive": 2
+          }
+        },
+        {
+          "id": "echo",
+          "moduleId": "anae.delay",
+          "moduleVersion": "0.1.0",
+          "layerId": "local",
+          "parameters": {
+            "timeMs": 120,
+            "feedback": 0.3,
+            "wet": 0.4
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "filter-clip",
+          "from": {
+            "nodeId": "filter",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "clip",
+            "portId": "audioIn"
+          }
+        },
+        {
+          "id": "clip-echo",
+          "from": {
+            "nodeId": "clip",
+            "portId": "audioOut"
+          },
+          "to": {
+            "nodeId": "echo",
+            "portId": "audioIn"
+          }
+        }
+      ]
+    }
+  ]
+}

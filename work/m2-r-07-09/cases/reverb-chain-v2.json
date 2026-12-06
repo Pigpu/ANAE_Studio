@@ -1,0 +1,106 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r07-reverb-chain",
+    "version": "0.1.0",
+    "description": "One-shot burst through low-pass, hard clip and a reverb tail",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "trim",
+            "portId": "audioIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "rev",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "trim",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.4
+        }
+      },
+      {
+        "id": "filter",
+        "moduleId": "anae.lowpass",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "frequency": 900,
+          "resonance": 0
+        }
+      },
+      {
+        "id": "clip",
+        "moduleId": "anae.distortion",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "drive": 1.5
+        }
+      },
+      {
+        "id": "rev",
+        "moduleId": "anae.reverb",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "tailSeconds": 0.8,
+          "wet": 0.5
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "trim-filter",
+        "from": {
+          "nodeId": "trim",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "filter",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "filter-clip",
+        "from": {
+          "nodeId": "filter",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "clip",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "clip-rev",
+        "from": {
+          "nodeId": "clip",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "rev",
+          "portId": "audioIn"
+        }
+      }
+    ]
+  }
+]

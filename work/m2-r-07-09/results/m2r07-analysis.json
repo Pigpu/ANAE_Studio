@@ -1,0 +1,209 @@
+{
+  "generatedAt": "2026-12-06T07:58:29.167Z",
+  "renderResults": "results/m2r07-render/results.json",
+  "wavDirectory": "results/m2r07-render",
+  "environment": {
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "browser": "Chrome/158.0.8127.108",
+    "renderer": "editor plan adapter"
+  },
+  "tolerance": {
+    "audioEquality": "byte-identical preferred; otherwise at most 0.01% of samples different with max |diff| 1 LSB (wav.mjs DEFAULT_WAV_TOLERANCE)",
+    "toneAmplitude": {
+      "expected": 0.5,
+      "tolerance": 0.01
+    },
+    "reverbTail": {
+      "tailEndDifferenceSeconds": 0.25,
+      "naturalIdNote": "Reverb impulse response is seeded by graph.seed plus node ID, so the natural-ID flat graph and the expanded graph must differ in the noise IR. The same-effective-ID flat graph is the byte-identical reference; the natural-ID tail only has to exist and end within 0.25 s."
+    }
+  },
+  "comparisons": [
+    {
+      "purpose": "zero-input source: flat graph vs subgraph expansion",
+      "left": "source-flat",
+      "right": "source-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "effect chain and tail: flat graph vs subgraph expansion",
+      "left": "chain-flat",
+      "right": "chain-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "display-name change has no audio effect",
+      "left": "chain-wrapped",
+      "right": "chain-renamed",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "saved v4 project reopened and rendered",
+      "left": "chain-wrapped",
+      "right": "chain-saved",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "legacy 0.1.0 definition expands to the same audio as the flat manual graph",
+      "left": "legacy-flat",
+      "right": "legacy-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "deterministic delay tail: flat one-shot chain vs subgraph expansion",
+      "left": "chain-tail-flat",
+      "right": "chain-tail-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "reverb chain tail with the same effective node IDs",
+      "left": "reverb-chain-flat-sameid",
+      "right": "reverb-chain-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "multi-output routing: swapped sources follow the port mapping",
+      "left": "dual-b",
+      "right": "dual-swapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "optional audio input left unconnected uses the mixer empty lane",
+      "left": "optional-lane-flat",
+      "right": "optional-lane-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "one connected lane keeps the all-optional mixer executable",
+      "left": "mixer-one-lane-flat",
+      "right": "mixer-one-lane-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    },
+    {
+      "purpose": "fixed internal source keeps the all-optional mixer executable",
+      "left": "mixer-fixed-source-flat",
+      "right": "mixer-fixed-source-wrapped",
+      "byteIdentical": true,
+      "differentSamples": 0,
+      "withinTolerance": true,
+      "verdict": "identical-within-tolerance"
+    }
+  ],
+  "dualRouting": {
+    "windowSeconds": [
+      0.05,
+      0.45
+    ],
+    "dual-a": {
+      "amplitude220": 0.4999920512056185,
+      "amplitude660": 1.4570345699667779e-7
+    },
+    "dual-b": {
+      "amplitude220": 2.3829935079152663e-8,
+      "amplitude660": 0.49999173836701866
+    },
+    "dual-swapped": {
+      "amplitude220": 2.3829935079152663e-8,
+      "amplitude660": 0.49999173836701866
+    },
+    "dual-mixed": {
+      "amplitude220": 0.49999214787075374,
+      "amplitude660": 0.4999922363729343
+    }
+  },
+  "tails": {
+    "chain": {
+      "case": "noise-burst through trim, low-pass and a 120 ms feedback delay",
+      "flatTailSeconds": 0.7215208333333333,
+      "wrappedTailSeconds": 0.7215208333333333,
+      "tailSamplesIdentical": true,
+      "rmsWindowsSeconds": [
+        {
+          "from": 0.2,
+          "to": 0.25,
+          "rms": 0.002220843580485054
+        },
+        {
+          "from": 0.4,
+          "to": 0.45,
+          "rms": 0
+        },
+        {
+          "from": 0.8,
+          "to": 0.8500000000000001,
+          "rms": 0.000006039602705402587
+        },
+        {
+          "from": 1.2,
+          "to": 1.25,
+          "rms": 0
+        },
+        {
+          "from": 1.45,
+          "to": 1.5,
+          "rms": 0
+        }
+      ]
+    },
+    "reverb": {
+      "case": "noise-burst through trim, low-pass, hard clip and a 0.8 s reverb",
+      "declaredTolerance": {
+        "tailEndDifferenceSeconds": 0.25,
+        "naturalIdNote": "Reverb impulse response is seeded by graph.seed plus node ID, so the natural-ID flat graph and the expanded graph must differ in the noise IR. The same-effective-ID flat graph is the byte-identical reference; the natural-ID tail only has to exist and end within 0.25 s."
+      },
+      "sameIdTailSeconds": 0.6047916666666666,
+      "naturalIdTailSeconds": 0.5988541666666667,
+      "tailEndDifferenceSeconds": 0.005937499999999929,
+      "sameIdRms06to12": 0.00000644873165542906,
+      "naturalIdRms06to12": 0.000006433670369808714,
+      "naturalVsWrappedDifferentSamples": 28229
+    }
+  },
+  "checks": {
+    "equalityPairsPassed": true,
+    "dualPortRoutingPassed": true,
+    "chainTailPassed": true,
+    "reverbTailPassed": true,
+    "optionalLanePassed": true,
+    "mixerMixCasesPassed": true,
+    "mixerEmptyRejected": true,
+    "requiredMissingReported": true
+  },
+  "allPassed": true,
+  "notes": [
+    "source, chain, renamed, saved-project and legacy pairs are byte-identical because the expansion produces the same signal graph and the modules do not depend on node IDs.",
+    "reverb flat-sameid vs wrapped is byte-identical when the flat node uses the expanded internal ID; the natural-ID reverb differs because the reverb IR seed includes the node ID, which is existing backend behaviour, not an expansion defect.",
+    "required-missing is rendered through openTrialEngine and fails with the located diagnostic; render.mjs records it as a failed render."
+  ]
+}

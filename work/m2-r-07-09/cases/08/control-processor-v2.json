@@ -1,0 +1,53 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r08-control-processor",
+    "version": "0.1.0",
+    "description": "Audio gain modulated by a control input",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "amp",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "mod",
+        "kind": "control",
+        "targets": [
+          {
+            "nodeId": "amp",
+            "portId": "modulationIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "amp",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "amp",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "gain": 0.5
+        }
+      }
+    ],
+    "connections": []
+  }
+]

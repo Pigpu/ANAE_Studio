@@ -5,7 +5,8 @@ import {
   definitionContentId, definitionFromSelection, validateImportedDefinition,
 } from '../../apps/anae-editor/src/subgraph-author.ts';
 import type { Result, SoundGraph } from '../../packages/contracts/src/index.ts';
-import type { SubgraphDefinition } from '../../packages/soundgraph/src/index.ts';
+import type { SubgraphDefinition, SubgraphDefinitionV1 } from '../../packages/soundgraph/src/index.ts';
+import { normalizeSubgraphDefinition } from '../../packages/soundgraph/src/index.ts';
 import {
   parseCandidateProject, serializeCandidateProject,
 } from '../fixtures/plan-render/candidate-project.ts';
@@ -29,7 +30,7 @@ function sourceGraph(): SoundGraph {
   };
 }
 
-function exportDefinition(graph: SoundGraph, selected: readonly string[]): SubgraphDefinition {
+function exportDefinition(graph: SoundGraph, selected: readonly string[]): SubgraphDefinitionV1 {
   return valueOf(definitionFromSelection(graph, selected, planDefinitions, { version: '0.1.0' }));
 }
 
@@ -222,8 +223,8 @@ test('existing definition files keep their own IDs and stay importable', () => {
   const second = valueOf(validateImportedDefinition(fixture('definition-330.subgraph.json'), [first], planDefinitions));
   assert.equal(first.id, 'anae.subgraph.user-071f0ae0f9d58dcd');
   assert.notEqual(first.id, second.id);
-  assert.equal(first.output.nodeId, 'amp');
-  assert.equal(second.output.nodeId, 'amp');
+  assert.equal(normalizeSubgraphDefinition(first).outputs[0]!.source.nodeId, 'amp');
+  assert.equal(normalizeSubgraphDefinition(second).outputs[0]!.source.nodeId, 'amp');
 });
 
 test('duplicate and sample-bearing definitions are still rejected', () => {

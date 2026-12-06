@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "0.2.0",
+  "graphId": "m1-06-flat-event-gate",
+  "revision": 0,
+  "seed": 42,
+  "layers": [
+    { "id": "main", "name": "Main", "locked": false }
+  ],
+  "nodes": [
+    {
+      "id": "open-source",
+      "moduleId": "anae.test.trigger-source",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": { "atSeconds": 0.1 }
+    },
+    {
+      "id": "close-source",
+      "moduleId": "anae.test.trigger-source",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": { "atSeconds": 0.7 }
+    },
+    {
+      "id": "osc",
+      "moduleId": "anae.sine",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": { "frequency": 440 }
+    },
+    {
+      "id": "gate",
+      "moduleId": "anae.gate",
+      "moduleVersion": "0.1.0",
+      "layerId": "main",
+      "parameters": {}
+    }
+  ],
+  "connections": [
+    {
+      "id": "open-source-gate-open",
+      "from": { "nodeId": "open-source", "portId": "eventOut" },
+      "to": { "nodeId": "gate", "portId": "open" }
+    },
+    {
+      "id": "close-source-gate-close",
+      "from": { "nodeId": "close-source", "portId": "eventOut" },
+      "to": { "nodeId": "gate", "portId": "close" }
+    },
+    {
+      "id": "osc-gate",
+      "from": { "nodeId": "osc", "portId": "audioOut" },
+      "to": { "nodeId": "gate", "portId": "audioIn" }
+    }
+  ],
+  "timeline": [],
+  "output": { "nodeId": "gate", "portId": "audioOut" }
+}

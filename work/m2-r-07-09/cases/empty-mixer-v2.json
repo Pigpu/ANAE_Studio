@@ -1,0 +1,55 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r07b-empty-mixer",
+    "version": "0.1.0",
+    "description": "Both audio inputs are optional and reach mixer lanes",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "required": false,
+        "targets": [
+          {
+            "nodeId": "mix",
+            "portId": "in1"
+          }
+        ]
+      },
+      {
+        "id": "extraIn",
+        "kind": "audio",
+        "required": false,
+        "targets": [
+          {
+            "nodeId": "mix",
+            "portId": "in2"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "mix",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "mix",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "local",
+        "parameters": {
+          "inputs": 2
+        }
+      }
+    ],
+    "connections": []
+  }
+]

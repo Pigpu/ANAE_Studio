@@ -1,0 +1,131 @@
+{
+  "generatedAt": "2026-12-06T05:45:00.000Z",
+  "task": "M2-R-09",
+  "provenance": {
+    "sourceArtifact": "work/m2-r-baseline/results.json",
+    "sourceRunScript": "work/m2-r-baseline-tl-gate-probe/run.mjs",
+    "sourceFixtures": "work/m2-r-baseline-tl-gate-probe/fixtures.mjs",
+    "deliveredGraphs": "work/m2-r-baseline/*.soundgraph and *.wav",
+    "browser": "Chrome/158.0.8127.108",
+    "backendId": "webaudio",
+    "renderer": "editor plan adapter (createPlanWebAudioRenderer, reported backendId webaudio-plan) grouped under webaudio per the M2-R-04d reviewed records",
+    "mode": "offline",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "frames": 48000,
+    "seed": 31415,
+    "note": "Values are copied from the M2-R-01 baseline render results and only re-shaped into scalar metrics; no new audio was rendered for M2-R-09. Tolerances are the assertions written in run.mjs for the same cases."
+  },
+  "cases": [
+    {
+      "id": "sine-440-magnitude-under-gain-0.4",
+      "moduleId": "anae.sine",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "envelope",
+      "sourceField": "observed.high",
+      "metric": "magnitudeAt440Hz",
+      "value": 0.3999936771040327,
+      "tolerance": 0.004,
+      "sourceAssertion": "near(high, 0.4, 0.004)"
+    },
+    {
+      "id": "gain-envelope-level-low",
+      "moduleId": "anae.gain",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "envelope",
+      "sourceField": "observed.low",
+      "metric": "magnitudeAt440Hz",
+      "value": 0.2799954346260531,
+      "tolerance": 0.006,
+      "sourceAssertion": "near(low, 0.28, 0.006)"
+    },
+    {
+      "id": "gain-envelope-level-high",
+      "moduleId": "anae.gain",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "envelope",
+      "sourceField": "observed.high",
+      "metric": "magnitudeAt440Hz",
+      "value": 0.3999936771040327,
+      "tolerance": 0.004,
+      "sourceAssertion": "near(high, 0.4, 0.004)"
+    },
+    {
+      "id": "lfo-upper-level-120hz",
+      "moduleId": "anae.lfo",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "shared-modulation",
+      "sourceField": "observed.levels[0][0]",
+      "metric": "levelAt120HzUpperLfoPhase",
+      "value": 0.17881476147117298,
+      "tolerance": 0.006,
+      "sourceAssertion": "near(upper, 0.18, 0.006)"
+    },
+    {
+      "id": "lfo-lower-level-120hz",
+      "moduleId": "anae.lfo",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "shared-modulation",
+      "sourceField": "observed.levels[0][1]",
+      "metric": "levelAt120HzLowerLfoPhase",
+      "value": 0.03718207584514669,
+      "tolerance": 0.006,
+      "sourceAssertion": "near(lower, 0.036, 0.006)"
+    },
+    {
+      "id": "mixer-120hz-level",
+      "moduleId": "anae.mixer",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "shared-modulation",
+      "sourceField": "observed.levels[0][0]",
+      "metric": "component120HzInMixedOutput",
+      "value": 0.17881476147117298,
+      "tolerance": 0.006,
+      "sourceAssertion": "near(upper, 0.18, 0.006)"
+    },
+    {
+      "id": "mixer-280hz-level",
+      "moduleId": "anae.mixer",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "shared-modulation",
+      "sourceField": "observed.levels[1][0]",
+      "metric": "component280HzInMixedOutput",
+      "value": 0.17880997450173547,
+      "tolerance": 0.006,
+      "sourceAssertion": "near(upper, 0.18, 0.006)"
+    },
+    {
+      "id": "gate-active-rms",
+      "moduleId": "anae.gate",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "periodic-gate",
+      "sourceField": "observed.active[0]",
+      "metric": "rmsActiveWindow0",
+      "value": 0.28283800069313203,
+      "tolerance": 0.004,
+      "sourceAssertion": "near(level, 0.4 / Math.sqrt(2), 0.004)"
+    },
+    {
+      "id": "gate-quiet-rms",
+      "moduleId": "anae.gate",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "periodic-gate",
+      "sourceField": "observed.quiet[0]",
+      "metric": "rmsQuietWindow0",
+      "value": 0,
+      "tolerance": 0,
+      "sourceAssertion": "assert.equal(level, 0)"
+    },
+    {
+      "id": "delay-decay-ratio",
+      "moduleId": "anae.delay",
+      "moduleVersion": "0.1.0",
+      "sourceCaseId": "delay-tail",
+      "sourceField": "observed.decayRatio",
+      "metric": "secondEchoOverFirstEcho",
+      "value": 0.45000094935377427,
+      "tolerance": 0.03,
+      "sourceAssertion": "near(second / first, 0.45, 0.03)"
+    }
+  ]
+}

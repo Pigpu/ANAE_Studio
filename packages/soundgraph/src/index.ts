@@ -1,13 +1,18 @@
 import type { NodeDefinition, Result, SoundGraph } from "../../contracts/src/index.ts";
 import { validateGraphWithOrder } from "./validation.ts";
 
-export { effectiveInputPorts, mixerDefaultInputs, mixerMaxInputs } from "./validation.ts";
+export { channelIncompatibility, effectiveInputPorts, mixerDefaultInputs, mixerMaxInputs } from "./validation.ts";
+export { inputAbsentBehavior, inputAcceptsAbsentSource, type AbsentInputBehavior } from "./input-capabilities.ts";
 export { buildExecutionPlan, type ExecutionPlan } from "./execution-plan.ts";
 export {
-  expandSubgraphs, isSubgraphModuleId, mapSubgraphParameters, subgraphConnectionId, subgraphNodeId,
-  subgraphParameterOperations, validateSubgraphDefinition,
-  type SubgraphDefinition, type SubgraphParameterDefinition, type SubgraphParameterMapping,
-  type SubgraphParameterTarget, type SubgraphParameterTargetKind,
+  expandSubgraphs, isSubgraphModuleId, mapSubgraphParameters, mapSubgraphPublicEnvelopes,
+  normalizeSubgraphDefinition, subgraphCallDefinition, subgraphCallDefinitions, subgraphConnectionId,
+  subgraphInputConnectionId, subgraphInputIsRequired, subgraphNodeId, subgraphParameterOperations,
+  validateSubgraphDefinition,
+  type ExpandSubgraphOptions, type SubgraphDefinition, type SubgraphDefinitionV1, type SubgraphDefinitionV2,
+  type SubgraphInputPort, type SubgraphOutputPort, type SubgraphParameterDefinition,
+  type SubgraphParameterMapping, type SubgraphParameterTarget, type SubgraphParameterTargetKind,
+  type SubgraphPortKind, type SubgraphPublicEnvelopeMapping,
 } from "./subgraph.ts";
 
 /**

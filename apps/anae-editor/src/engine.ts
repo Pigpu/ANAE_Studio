@@ -7,12 +7,14 @@ import {
 } from "../../../packages/renderer-webaudio/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import {
-  buildExecutionPlan, expandSubgraphs, type ExecutionPlan, type SubgraphDefinition,
+  buildExecutionPlan, expandSubgraphs, isSubgraphModuleId, subgraphCallDefinitions,
+  type ExecutionPlan, type SubgraphDefinition,
 } from "../../../packages/soundgraph/src/index.ts";
 import type { NodeDefinition, PreviewSession, Renderer, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
 import { mixerDefaultInputs, mixerMaxInputs } from "./mixer-inputs.ts";
 import type { SampleAsset } from "./samples.ts";
 import { waveformPlugin } from "./oscillator-plugin.ts";
+import { prepareExecutionPlan } from "./execution-prepare.ts";
 
 const mixerInputs = Array.from({ length: mixerMaxInputs }, (_, index) => ({ id: `in${index + 1}`, kind: "audio" as const }));
 
@@ -133,26 +135,7 @@ export function currentTrialCatalog(): readonly SubgraphDefinition[] {
 }
 
 function trialCallDefinitions(catalog: readonly SubgraphDefinition[]): NodeDefinition[] {
-  return catalog.map(definition => {
-    const output = definition.outputs[0];
-    if (output === undefined) throw new Error(`Subgraph ${definition.id} has no output.`);
-    return {
-      id: definition.id,
-      version: definition.version,
-      description: definition.description,
-      inputs: [],
-      outputs: [{ id: output.id, kind: output.kind }],
-      parameters: definition.parameters.map(parameter => ({
-        id: parameter.id,
-        description: parameter.description,
-        unit: parameter.unit,
-        minimum: parameter.minimum,
-        maximum: parameter.maximum,
-        default: parameter.default,
-        automatable: false,
-      })),
-    };
-  });
+  return subgraphCallDefinitions(catalog);
 }
 
 function expandTrialGraph(graph: SoundGraph, catalog: readonly SubgraphDefinition[]): Result<SoundGraph> {
@@ -176,11 +159,31 @@ export function currentEditorRenderPath(): EditorRenderPath {
   return activeRenderPath;
 }
 
+/**
+ * Build the execution plan for one purpose. Registered defaults are filled on
+ * the author graph only, before any subgraph expansion, so a value inside a
+ * subgraph definition is never supplied by this rule. The derived graph and its
+ * plan are separate from the author graph, its locks and its revision.
+ *
+ * The fills belong to this preparation result and are returned to the caller of
+ * `prepareExecutionPlan`; the engine keeps no copy between calls.
+ */
+function planForExecution(
+  authorGraph: SoundGraph, purpose: EditorPlanTrace["purpose"],
+  prepare: (graph: SoundGraph) => Result<SoundGraph>,
+): Result<ExecutionPlan> {
+  const prepared = prepareExecutionPlan(authorGraph, definitions, prepare);
+  if (!prepared.ok) return prepared;
+  recordPlan(purpose, prepared.value.plan);
+  return { ok: true, value: prepared.value.plan };
+}
+
 function buildPlanRenderer(
   storeWav: (wav: Blob) => string, bindings: ReadonlyMap<string, SampleAsset>,
   prepare?: (graph: SoundGraph) => Result<SoundGraph>,
 ): Renderer {
   const prepareGraph = prepare ?? ((graph: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(graph) }));
+  const usesSubgraphCalls = (graph: SoundGraph): boolean => graph.nodes.some(node => isSubgraphModuleId(node.moduleId));
   const planned: PlanRenderer = createPlanWebAudioRenderer(
     storeWav,
     registry.resolveRenderer,
@@ -191,13 +194,21 @@ function buildPlanRenderer(
   return {
     backendId: planned.backendId,
     async render(request, context) {
-      const valid = validateRenderRequest(request);
-      if (!valid.ok) return valid;
-      const prepared = prepareGraph(request.graph);
-      if (!prepared.ok) return prepared;
-      const plan = buildExecutionPlan(prepared.value, definitions);
+      // A subgraph call output port carries its external port ID, which only
+      // becomes a backend audio output after expansion. For call graphs the
+      // request rules therefore run against the prepared plan graph; plain
+      // graphs keep the original order and diagnostics.
+      const direct = !usesSubgraphCalls(request.graph);
+      if (direct) {
+        const valid = validateRenderRequest(request);
+        if (!valid.ok) return valid;
+      }
+      const plan = planForExecution(request.graph, "render", prepareGraph);
       if (!plan.ok) return plan;
-      recordPlan("render", plan.value);
+      if (!direct) {
+        const valid = validateRenderRequest({ ...request, graph: plan.value.snapshot as unknown as SoundGraph });
+        if (!valid.ok) return valid;
+      }
       return planned.render({
         plan: plan.value,
         durationSeconds: request.durationSeconds,
@@ -206,13 +217,20 @@ function buildPlanRenderer(
       }, context);
     },
     async startPreview(request, signal) {
-      const valid = validatePreviewRequest(request);
-      if (!valid.ok) return valid;
-      const prepared = prepareGraph(request.render.graph);
-      if (!prepared.ok) return prepared;
-      const plan = buildExecutionPlan(prepared.value, definitions);
+      const direct = !usesSubgraphCalls(request.render.graph);
+      if (direct) {
+        const valid = validatePreviewRequest(request);
+        if (!valid.ok) return valid;
+      }
+      const plan = planForExecution(request.render.graph, "preview", prepareGraph);
       if (!plan.ok) return plan;
-      recordPlan("preview", plan.value);
+      if (!direct) {
+        const valid = validatePreviewRequest({
+          ...request,
+          render: { ...request.render, graph: plan.value.snapshot as unknown as SoundGraph },
+        });
+        if (!valid.ok) return valid;
+      }
       return planned.startPreview({
         render: {
           plan: plan.value,
@@ -246,6 +264,8 @@ function buildEngine(
   graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset>, path: EditorRenderPath,
   trial?: readonly SubgraphDefinition[],
 ): Result<EditorEngine> {
+  // A failed open must not leave the previous project's plan trace behind.
+  lastPlanTrace = undefined;
   const coreDefinitions = trial === undefined
     ? definitions
     : [...definitions, ...trialCallDefinitions(trial)];
@@ -263,7 +283,6 @@ function buildEngine(
       previewContextHost,
     );
   activeRenderPath = usePlan ? "plan" : "legacy";
-  lastPlanTrace = undefined;
   return { ok: true, value: createPreviewEngine(core.value, renderer) };
 }
 
@@ -340,13 +359,11 @@ export function analyzeDuration(graph: SoundGraph): Result<GraphDuration> {
   if (activeRenderPath === "legacy" && !trialActive) {
     return analyzeGraphDuration(graph, registry.resolveRenderer, sampleResolver(currentBindings));
   }
-  const prepared = trialActive
-    ? expandTrialGraph(graph, trialCatalog)
-    : { ok: true as const, value: plainGraph(graph) };
-  if (!prepared.ok) return prepared;
-  const plan = buildExecutionPlan(prepared.value, definitions);
+  const prepare = trialActive
+    ? (value: SoundGraph): Result<SoundGraph> => expandTrialGraph(value, trialCatalog)
+    : (value: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(value) });
+  const plan = planForExecution(graph, "duration", prepare);
   if (!plan.ok) return plan;
-  recordPlan("duration", plan.value);
   return analyzePlanDuration(plan.value, registry.resolveRenderer, sampleResolver(currentBindings));
 }
 /** Audible end plus the room the closing fade needs, settled onto whole samples. */
@@ -354,12 +371,10 @@ export function analyzeExport(graph: SoundGraph, sampleRateHz: number): Result<G
   if (activeRenderPath === "legacy" && !trialActive) {
     return analyzeExportDuration(graph, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
   }
-  const prepared = trialActive
-    ? expandTrialGraph(graph, trialCatalog)
-    : { ok: true as const, value: plainGraph(graph) };
-  if (!prepared.ok) return prepared;
-  const plan = buildExecutionPlan(prepared.value, definitions);
+  const prepare = trialActive
+    ? (value: SoundGraph): Result<SoundGraph> => expandTrialGraph(value, trialCatalog)
+    : (value: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(value) });
+  const plan = planForExecution(graph, "export-duration", prepare);
   if (!plan.ok) return plan;
-  recordPlan("export-duration", plan.value);
   return analyzePlanExportDuration(plan.value, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
 }

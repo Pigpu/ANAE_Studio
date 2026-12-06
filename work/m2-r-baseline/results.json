@@ -1,0 +1,139 @@
+{
+  "browser": "Chrome/158.0.8127.108",
+  "rate": 48000,
+  "frames": 48000,
+  "cases": [
+    {
+      "id": "envelope",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "frequencyHz": 440,
+        "low": 0.2799954346260531,
+        "high": 0.3999936771040327
+      }
+    },
+    {
+      "id": "continuous-noise",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "expectedRms": 0.02886751345948129,
+        "windows": [
+          0.02900547812437787,
+          0.02885253281092128,
+          0.028768940652414473
+        ]
+      }
+    },
+    {
+      "id": "impulse",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "onsetRms": 0.22361791299847264,
+        "tailRms": 0
+      }
+    },
+    {
+      "id": "periodic-gate",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "active": [
+          0.28283800069313203,
+          0.28283833576218814,
+          0.2828381106398625
+        ],
+        "quiet": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "shared-modulation",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "levels": [
+          [
+            0.17881476147117298,
+            0.03718207584514669,
+            0.1788145699639325,
+            0.037182152911249364
+          ],
+          [
+            0.17880997450173547,
+            0.03718653693946258,
+            0.17880987222977546,
+            0.037186465432528355
+          ]
+        ]
+      }
+    },
+    {
+      "id": "delay-tail",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "first": 0.13930052572314094,
+        "second": 0.06268536882089328,
+        "decayRatio": 0.45000094935377427
+      }
+    },
+    {
+      "id": "subgraph",
+      "passed": true,
+      "pcm": [
+        {
+          "max": 0,
+          "changed": 0
+        },
+        {
+          "max": 0,
+          "changed": 0
+        }
+      ],
+      "observed": {
+        "leftRatio": 1.9999932279019355,
+        "rightDelta": {
+          "max": 0,
+          "changed": 0
+        }
+      }
+    }
+  ]
+}

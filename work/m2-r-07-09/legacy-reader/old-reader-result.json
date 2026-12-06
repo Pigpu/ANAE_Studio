@@ -1,0 +1,27 @@
+{
+  "probe": "m2-r-07 legacy reader vs 0.2.0 subgraph definition",
+  "parser": {
+    "path": "apps/anae-editor/src/subgraph-project.ts",
+    "symbol": "parseDefinitionValue / parseCandidateProject",
+    "sha256": "50cc31d7cb0ef9a72e78fdeb8cf910d6838d74570df48eb9abd02b9c35ed53e9"
+  },
+  "formalParser": {
+    "path": "apps/anae-editor/src/formal-project.ts",
+    "symbol": "parseFormalProject"
+  },
+  "newDefinitionSchemaVersion": "0.2.0",
+  "definitionEntry": {
+    "outcome": "rejected",
+    "code": "INVALID_SCHEMA",
+    "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0",
+    "path": null
+  },
+  "formalProjectRead": {
+    "outcome": "rejected",
+    "code": "INVALID_SCHEMA",
+    "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0",
+    "path": null
+  },
+  "sourceDefinitionFileUnchanged": true,
+  "dataLossRisk": "old reader rejected the file before creating a project value"
+}
