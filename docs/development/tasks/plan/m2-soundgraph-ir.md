@@ -1,6 +1,6 @@
 # M2 · SoundGraph IR
 
-SoundGraph IR 定义声音程序怎样保存、校验并执行。Developer A 负责图、编译和兼容性，Developer B 复核 Studio 和其他消费者。工程文件 v4 是编辑器保存包装，SoundGraph 0.2.0 是公共图契约。
+SoundGraph IR 定义声音程序怎样保存、校验并执行。Developer A 负责图、编译和兼容性，Tech Leader 复核当前编辑器和其他消费者。工程文件 v4 是编辑器保存包装，SoundGraph 0.2.0 是公共图契约。
 
 ## M2-01 · 固定图的版本与兼容读取
 
@@ -32,7 +32,7 @@ Graph 0.2.0 已实施，0.1.0 兼容基线已有验收。依赖 M1-03。
 
 ## M2-05 · 正式工程格式与迁移
 
-待公共格式评审后开工。依赖 M2-04 和可移植验收样例。现行手动编辑与 Text Agent 的技术基线可继续使用。
+正式接入和格式评审并入 [M2-R-05](m2-r-soundgraph.md#m2-r-05-子图与工程重开)。现行手动编辑、子图试用和 Text Agent 的技术基线用于回归。
 
 - 交付从正常画布明确打开和另存 v4 工程的入口，提交旧文件与素材兼容证据。
 - 验收 v1、v2 和带子图的 v4 文件，覆盖含素材工程、独立浏览器重开、非法文件保留原画布。按原流程确认写出格式和迁移边界。 [可移植夹具](../m2-51b-portable-sdk-handoff.md) · [格式接入](../m2-52-formal-project-editor-entry.md)

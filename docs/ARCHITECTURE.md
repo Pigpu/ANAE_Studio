@@ -14,6 +14,36 @@ ANAE 是面向可编辑、可复用声音程序的开源音频引擎。游戏音
 
 当前文本 Agent 由浏览器编辑器编排。模型返回计划和受限的建图建议，浏览器使用 SDK 建草稿并通过 Web Audio 发声。 [当前 Agent 流程图](development/agent-current-flow.md)
 
+## M2-R 公共声音编程层
+
+M2-R 已获批从方案 A 实施，先在现有执行图上验证公共编程层。下图记录这一阶段的职责。M2-R 后期准备更高级的编写示例，M3 初期用受控模型实验比较不同表达的成本和成功率。 [ADR 0007](adr/0007-soundgraph-authoring-boundary.md) · [M2-R](development/tasks/plan/m2-r-soundgraph.md)
+
+M2-R 的子图定义保存内部图、音频与控制及事件端口、公开参数映射、版本和依赖。模块目录用同一入口查找子图、DSP 节点和插件。Core 验证变更，编译器按精确版本解析嵌套和素材并保留展开来源，后端按实例创建运行状态。Studio 普通画布通过公共 SDK 编辑这套结构，M3 使用同一套接口。 [子图契约与验收提案](development/m2-r-subgraph-implementation.md)
+
+```mermaid
+flowchart TD
+    U["人工编辑器、脚本、插件消费者与未来 Agent"] --> SDK["公共 SDK · 查询、组合、基础操作"]
+    CATALOG["模块目录 · 端口、参数、时间和调制能力"] --> SDK
+    SDK --> CORE["Core · 修订、锁和原子提交"]
+    CORE --> IR["SoundGraph · 实际节点、连线和时间事件"]
+    DEFS["子图定义 · 端口、参数、版本及依赖"] --> CATALOG
+    DEFS --> PLAN
+    IR --> PLAN["Validator 与 Execution Plan · 校验、展开、排序"]
+    CATALOG --> PLAN
+    PLAN --> RENDER["Renderer · 实例、调度和音频"]
+    RENDER --> AUDIO["WAV、试听与声学分析"]
+```
+
+| 边界 | 职责 |
+| --- | --- |
+| 模块和插件目录 | 描述精确版本、输入输出、时序、控制与后端能力。可执行声明由实际注册及渲染用例复验。 |
+| 公共声音编写层 | 通过图、修订与拓扑查询结构。产生可查看、可编辑的操作。共享给人、脚本、插件与 Agent。 |
+| SoundGraph 和编译 | 平台无关的执行结构，校验模块、端口、事件、资源依赖及子图，生成只读计划。 |
+| 工程封装及运行实例 | 封装持有布局、名称和资源，实例持有时钟、参数、随机状态及后端资源。两者的版本和生命周期分别维护。 |
+| Agent 与评价 | Agent 持有意图、规划与任务预算，分析器消费实际音频。M3 在 M2-R 验收后试验通用调用，M4 复用该能力。 |
+
+M5 以真实提交、产物和 Agent 事件驱动界面。M6 使用平台无关模块、作为可保存声音程序的资产、实例及公开参数。事件动画、模型名称和 Web Audio 实例对象由相应宿主持有。 [Core SDK](contracts/core-sdk.md) · [SoundGraph](contracts/soundgraph.md) · [Agent 事件](contracts/agent-sdk-specification.md)
+
 ## 系统边界
 
 沿用 Monorepo 和模块化单体。浏览器现有入口组装 Core、SDK 和 Web Audio 渲染器。Agent 与评价服务以后可以部署在同一后端，通过公开接口交换任务、工程补丁和音频产物。研发期 CLAP 已有独立浏览器入口和本地命令。 [架构决策](adr/0001-contract-first-modular-monolith.md)

@@ -79,6 +79,19 @@ export function serializeFormalProject(project: FormalProject): string {
   return JSON.stringify(project, null, 2);
 }
 
+/**
+ * Detect a v4 project before running its full validation.
+ */
+export function isFormalProjectText(text: string): boolean {
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    return value !== null && typeof value === "object"
+      && value.format === formalFormat && value.fileVersion === formalFileVersion;
+  } catch {
+    return false;
+  }
+}
+
 export function migrateLegacyToFormal(project: LegacyProjectLike): FormalProject {
   return {
     format: formalFormat,

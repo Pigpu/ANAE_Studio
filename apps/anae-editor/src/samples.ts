@@ -165,45 +165,121 @@ export async function importSample(file: File): Promise<ImportResult> {
   return { ok: true, asset };
 }
 
+export interface LoadedProjectAssets {
+  /** Assets created by this call. */
+  readonly assets: readonly SampleAsset[];
+  /** Declared `assetId` → the session asset that actually holds those bytes. */
+  readonly resolved: ReadonlyMap<string, SampleAsset>;
+  /** Declared ids replaced by the content id (candidate v4 placeholder compatibility). */
+  readonly remapped: readonly { readonly from: string; readonly name: string; readonly to: string }[];
+}
+
 export type LoadAssetsResult =
-  | { ok: true; assets: readonly SampleAsset[] }
+  | ({ ok: true } & LoadedProjectAssets)
   | { ok: false; error: string };
 
+function sameBytes(left: ArrayBuffer, right: ArrayBuffer): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  const a = new Uint8Array(left);
+  const b = new Uint8Array(right);
+  for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return false;
+  return true;
+}
+
 /**
- * Prepare every embedded project asset before touching the registry. A hash
- * mismatch, decode failure or empty payload leaves the current session assets
- * and the open project untouched.
+ * Prepare every embedded project asset before touching the registry. Cache
+ * reuse is decided by the asset bytes, never by the declared id alone: a hit
+ * only reuses the cached entry when its bytes are identical. v1/v2 require the
+ * declared id to equal the content hash; the candidate v4 entry accepts a
+ * placeholder id by registering the asset under its content hash and reporting
+ * the remapping, so the caller can update that file's in-memory bindings.
+ *
+ * A hash mismatch, decode failure, empty payload or conflicting bytes leave the
+ * current session assets and the open project untouched.
  */
-export async function loadProjectAssets(inputs: readonly ProjectAssetInput[]): Promise<LoadAssetsResult> {
-  const prepared: Array<{ input: ProjectAssetInput; data: DecodedData }> = [];
+export async function loadProjectAssets(
+  inputs: readonly ProjectAssetInput[],
+  options: { readonly verifyAssetId?: boolean } = {},
+): Promise<LoadAssetsResult> {
+  const verifyAssetId = options.verifyAssetId !== false;
+  // One decode per distinct content; every declared id keeps its own resolution.
+  const pending = new Map<string, { input: ProjectAssetInput; data: DecodedData }>();
+  const wanted: Array<{
+    declaredId: string;
+    name: string;
+    contentId: string;
+    cached?: SampleAsset;
+  }> = [];
   for (const input of inputs) {
-    if (findSampleByAssetId(input.assetId) !== undefined) continue;
-    const actual = await assetIdOf(input.bytes);
-    if (actual !== input.assetId) return { ok: false, error: `素材 ${input.name} 的内容校验失败。` };
-    const decoded = await decodeSampleBytes(input.bytes, input.name);
-    if (!decoded.ok) return decoded;
-    prepared.push({ input, data: decoded.data });
+    const contentId = await assetIdOf(input.bytes);
+    if (verifyAssetId && contentId !== input.assetId) {
+      return { ok: false, error: `素材 ${input.name} 的内容校验失败。` };
+    }
+    const cached = findSampleByAssetId(input.assetId);
+    if (cached !== undefined) {
+      if (sameBytes(cached.bytes, input.bytes)) {
+        wanted.push({ declaredId: input.assetId, name: input.name, contentId, cached });
+        continue;
+      }
+      if (verifyAssetId) {
+        return { ok: false, error: `素材 ${input.name} 与当前会话中的同名素材内容不同。` };
+      }
+      // Candidate v4 placeholder id: fall through and register the bytes under
+      // their own content id instead of reusing the wrong cached asset.
+    }
+    const byContent = findSampleByAssetId(contentId);
+    if (byContent !== undefined) {
+      wanted.push({ declaredId: input.assetId, name: input.name, contentId, cached: byContent });
+      continue;
+    }
+    if (!pending.has(contentId)) {
+      const decoded = await decodeSampleBytes(input.bytes, input.name);
+      if (!decoded.ok) return decoded;
+      pending.set(contentId, { input, data: decoded.data });
+    }
+    wanted.push({ declaredId: input.assetId, name: input.name, contentId });
   }
   const created: SampleAsset[] = [];
-  for (const { input, data } of prepared) {
+  const byContent = new Map<string, SampleAsset>();
+  const resolved = new Map<string, SampleAsset>();
+  const remapped: Array<{ from: string; name: string; to: string }> = [];
+  const ensureAsset = (contentId: string): SampleAsset => {
+    const existing = byContent.get(contentId);
+    if (existing !== undefined) return existing;
+    const source = pending.get(contentId)!;
     const asset: SampleAsset = {
       handle: nextHandle++,
-      assetId: input.assetId,
-      name: input.name,
-      mimeType: input.mimeType,
-      bytes: input.bytes,
-      sampleRate: data.sampleRate,
-      durationSeconds: data.durationSeconds,
-      channels: data.channels,
+      assetId: verifyAssetId ? source.input.assetId : contentId,
+      name: source.input.name,
+      mimeType: source.input.mimeType,
+      bytes: source.input.bytes,
+      sampleRate: source.data.sampleRate,
+      durationSeconds: source.data.durationSeconds,
+      channels: source.data.channels,
     };
     assets.set(asset.handle, asset);
     created.push(asset);
+    byContent.set(contentId, asset);
+    return asset;
+  };
+  for (const entry of wanted) {
+    const asset = entry.cached ?? ensureAsset(entry.contentId);
+    // M2-R-05f: every declared id resolves, even when several ids share bytes.
+    resolved.set(entry.declaredId, asset);
+    if (asset.assetId !== entry.declaredId) {
+      remapped.push({ from: entry.declaredId, name: entry.name, to: asset.assetId });
+    }
   }
-  return { ok: true, assets: created };
+  return { ok: true, assets: created, resolved, remapped };
 }
 
 /** Drop every asset, used when a test or a fresh session needs a clean slate. */
 export function clearSamples(): void {
   assets.clear();
   nextHandle = 1;
+}
+
+/** How many assets this session holds; used by the asset-identity regression. */
+export function sampleCount(): number {
+  return assets.size;
 }

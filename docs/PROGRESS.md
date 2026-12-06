@@ -1,5 +1,198 @@
 # 进度
 
+## 2026-12-06 · M2-R 主分支进度快照
+
+- 收入 v4 普通打开、另存与素材绑定修正，以及通用子图的实施计划。SDK 行为目录、时间线和 Text Agent 的其他候选实验继续按各自任务评审。通用子图仍处于实施阶段，M2-R-06 尚未完成。
+- 这笔快照在独立副本复跑 v4 浏览器检查 32 项、Node 测试 480 项、Python 契约 11 项、契约类型检查和编辑器构建。 [v4 复验入口](../work/m2-r-v4-default/README.md)
+
+## 2026-12-06 · 扩大 M2-R 子图验收范围
+
+- 项目负责人把多路音频、双向控制与事件、嵌套和内部采样纳入 M2-R。保留全量 DSP 核查，公共 SDK 与普通画布按完整子图能力验收。任务扩为 07–14，新增 M1-06 修复普通节点间的事件执行，06 统一验收。
+- 已核对当前子图和 Web Audio 源码，写入缺失能力、兼容提案和 A–L 验收矩阵。首批 07、08、09 待开工，本轮只更新范围和文档。 [实施与验收](development/m2-r-subgraph-implementation.md)
+
+## 2026-12-06 · 确认 M2-R 剩余范围
+
+- 已新增四张开发卡。M2-R-07 补子图音频输入输出，08 补外部共享控制，09 核查全部 DSP 模块的发现与行为说明，10 补普通画布操作并修复导入子图后原素材丢失。当前 Studio 注册 26 个模块，候选行为目录只有白噪声与短噪声两条，完整核查仍待做。 [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务)
+- 四张卡完成后，06 统一验收公共 SDK、格式与素材兼容、普通界面和确定性 WAV。M2-R 尚未完成验收。M3 在交接后先做返修前后的建图难度与三种建图方式对照。 [M3 任务](development/tasks/plan/m3-text-agent.md)
+
+## 2026-12-06 · v4 工程接入普通「打开」
+
+- 项目负责人确认普通入口。Studio 5173 的 32 项浏览器检查通过，覆盖 v4 双实例与素材工程的打开、另存、重开和旧格式分流。519 项 Node、11 项 Python、类型检查及编辑器构建通过。M2-R 正式验收等待 Developer A 的公共 SDK 与素材身份评审记录。 [普通入口验收](../work/m2-r-v4-default/README.md)
+
+## 2026-12-06 · M2-R-05f 独立验收
+
+- 冷、热和另存重开的素材绑定及实际 WAV 核对通过，05f／05d／05e 分别通过 15／13／12 项界面检查，9 份 WAV 与交付逐字节一致。519 项 Node、11 项契约、类型检查及构建通过。默认入口仍提示走试用入口，M2-R 正式验收等待评审与正常入口复跑，未提交或推送。 [独立验收](../work/tech-leader-m2r-f/review.md)
+
+## 2026-12-06 · M2-R-05f v4 同内容多标识绑定
+
+- `loadProjectAssets` 按内容标识去重解码与登记，再为每个声明 ID 写入解析结果；同一文件内两个占位标识指向同一段 WAV 时，两个采样节点都绑定到同一内容素材。校验顺序仍是先核对内容再复用缓存。
+- 原失败文件在冷、热会话都能打开、渲染与另存：素材数 1、另存 1 份素材、两个绑定都指向内容标识，重开 WAV 与冷会话逐字节相同，原文件哈希不变；15 项自动检查通过。05d 原驱动的两条断言改为核对素材字节与内容标识，直接运行退出 0；05e 串音、错误标识拒绝与 05b 的 v1／v2、有损 v3 复跑通过。 [修复与读数](../work/m2-r-05f/README.md)
+
+## 2026-12-06 · M2-R-05e 独立验收
+
+- 519 项 Node、11 项契约、类型检查和编辑器构建通过。原 A→B 串音复验及 12 项界面回归通过。原 05d 脚本的占位 ID 断言失败，独立副本按候选内容标识规则复跑 13 项通过。追加的同内容多标识文件在干净会话打不开，有缓存才可渲染，转 05f。M2-R 未完成，未提交或推送。 [独立验收及复现](../work/tech-leader-m2r-e/review.md)
+
+## 2026-12-06 · M2-R-05e v4 素材身份与缓存复用
+
+- 素材缓存改为按实际字节复用：v1／v2 要求声明 ID 与内容一致且缓存字节相同才复用，否则拒绝并指出素材名；试用 v4 的占位 ID 按内容标识登记，打开流程在内存中把绑定改到内容标识并提示，原文件不变。
+- 原复现脚本由退出 1 变为退出 0：A→B 同标签页时 B 播放并另存自己的 880 Hz 素材，WAV 与干净会话逐字节相同。12 项自动回归覆盖同 ID 同内容复用、预热缓存的错误标识拒绝、拒绝后工程与未保存改动保留；05d 干净会话往返与 05b 的 v1／v2、有损 v3 复跑通过。 [修复与读数](../work/m2-r-05e/README.md)
+
+## 2026-12-06 · M2-R-04d、05d 独立验收
+
+- 04d 的只读查询、内建目录和 LFO 对照通过。05d 的干净会话往返通过。追加用例发现，同一标签页打开素材标识相同的两个工程时，第二个工程播放并另存了第一个工程的素材，转 05e。519 项 Node、11 项契约、类型检查及编辑器构建通过，7 份回归 WAV 与交付逐字节一致。M2-R 未完成，功能分支未提交或推送。 [独立验收及复现](../work/tech-leader-m2r-d/review.md)
+
+## 2026-12-05 · M2-R-05d v4 素材与绑定往返
+
+- 隔离 v4 入口复用编辑器的素材解码与绑定逻辑：打开时加载内嵌素材、替换采样句柄并用带绑定的试用引擎打开；另存时按绑定收集素材重新编码，`assets`、`sampleBindings`、`nodeNames`、`layout`、`subgraphDefinitions` 一并写回。13 项界面检查通过：新会话打开即可渲染，干净会话重开后 WAV 与首次打开逐字节相同，原文件哈希不变；坏绑定与坏素材都给出可定位提示并保留当前工程。无素材双实例、v1／v2 读取与有损 v3 拒绝复跑通过。 [修复与读数](../work/m2-r-05d/README.md)
+
+## 2026-12-05 · M2-R-04d 行为查询只读与目录接入
+
+- `queryModuleBehavior` 的五个返回状态全部先深拷贝再深度冻结，`behavior`、证据、`scope`、`measuredScopes`、`limitations` 与 `evidenceIds` 不再指向输入目录；原复现脚本由退出 1 变为退出 0。公共 SDK 新增 `describeModuleBehavior` 与内建目录 `builtinModuleBehaviors`，白噪声与短脉冲在 Web Audio 离线 48 kHz 单声道返回 `verified`，其他后端、实时、44.1 kHz、立体声不借用证据。7 次改写全部被拒，目录与下一次查询不变；共享／独立 LFO、事务与两份 WAV 复跑通过。 [修复与读数](../work/m2-r-04d/README.md)
+
+## 2026-12-05 · M2-R-03c、04c、05c 独立验收
+
+- 515 项 Node、11 项契约、类型检查、编辑器构建和七个交付驱动通过，9 份 WAV 与交付逐字节一致。03c 候选复验通过。追加用例发现，SDK 行为查询返回可改写原目录的引用，隔离 v4 另存会清空素材与绑定。分别转 04d、05d，M2-R 正式验收与提交等待返修和评审。 [独立验收](../work/tech-leader-m2r-c/review.md)
+
+## 2026-12-05 · M2-R-05c v4 正式工程入口（候选）
+
+- v4 的打开、另存与重开已接到编辑器，但只在 `?trial=subgraph` 隔离入口生效，正常入口提示切换等待 ADR 0005 确认。真实界面回归：打开双实例 v4（修订 1），改 `pulse-a.intensity` 0.5→0.7（修订 2），另存 v4 并重开，11 项检查通过；另一实例 0.35 不变，右声道 0 个样本变化，左声道 1.40 倍，重开后 WAV 与编辑后逐样本相同，原始文件未改写，v1 仍可读。 [入口与评审材料](../work/m2-r-05c-v4/README.md)
+
+## 2026-12-05 · M2-R-04c 公共模块目录与结构查询接入
+
+- 公共 SDK 新增 `createGraphQuery`、`queryModuleBehavior` 与 `executionCapabilities()`，类型加在 `packages/contracts/src/query.ts`；查询结果深拷贝并深度冻结。外部调用方只依赖公共包，从空图用 `graph.apply` 重建共享与独立 LFO 参考图，两份 WAV 与 04 参考逐字节相同；声明式示例展开为同一批 15 条操作；事务回归通过，6 项公共测试随 `npm test`。 [接入与读数](../work/m2-r-04c-sdk/README.md)
+
+## 2026-12-05 · M2-R-03c 补值接入与定时改参语义
+
+- 执行准备入口确定为 `prepareExecutionPlan`，分析、试听、导出与渲染共用；普通保存继续写作者图。四份 WAV、编辑器改值与撤销、子图与 Legacy 边界复跑通过。
+- 定时改参：图校验、工程打开与 `timeline.add` 都给出一致诊断「Timeline parameter.set is not executable in this version; use an envelope or trigger events.」，拒绝时修订与图不变；触发与包络两条正例通过；契约文档、`executionCapabilities()` 与校验共用同一句。 [语义与复跑](../work/m2-r-03c-timing/README.md)
+
+## 2026-12-05 · M2-R 返修分工与编号
+
+- Developer B 从 M5 参与 Studio 开发。M2-R 的独立复验由 Tech Leader 负责，Developer A 提交公共接口评审。下一批顺序为 M2-R-03c → M2-R-04c → M2-R-05c。新返修从 a 开始，之后逐轮递增；已有记录沿用旧编号。 [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务)
+
+## 2026-12-05 · M2-R-06 独立验收结果
+
+- M2-R-04b 与 M2-R-05b 候选复验通过。Chrome 的 DSP 基线、模块目录、补值、查询及子图共 35 份 WAV 与交付逐字节一致。509 项 Node、11 项 Python 契约、类型检查与编辑器构建通过。公共 SDK 接入、执行准备与时间控制语义、v4 格式评审和 Developer B 独立复核未齐，M2-R 未完成，工作区保留待验交付。 [独立验收记录](../work/m2-r-06-acceptance/independent-review.md)
+
+## 2026-12-05 · M2-R-06 独立验收准备
+
+- 汇总 01–05 的复跑命令、证据路径和逐项结果：模块行为目录、时间与控制、公共 SDK、子图与重开、旧工程、事务保护六项都有实际读数。未通过清单 8 项，全部属于待评审或待实现，每项写明复现办法、负责人和所需评审。 [验收清单](../work/m2-r-06-acceptance/README.md)
+- 本批统一回归：509 项 Node、11 项 Python 契约、契约类型检查与编辑器构建通过；M2-R-03b、04、05 的 Node 与浏览器驱动全部退出 0。A、B 正式评审与 Developer B 的 M2-R-01 独立复跑按原流程完成后再作正式验收。
+
+## 2026-12-05 · M2-R-05b v4 交付与迁移回归
+
+- v4 流程并入 `work/m2-r-05-subgraph/` 复跑入口：写出编辑后的 v3 与迁移后的 v4，迁移后作者图、布局、定义目录逐字段一致，实例参数 `pulse-a` 0.5／660、`pulse-b` 0.35／330；v4 重开后展开图相同，渲染 WAV 与编辑后的 v3 逐字节相同。
+- 旧格式与有损样例改用本目录 `fixtures/` 自带文件，干净检出可复跑；有损 v3 拒绝保留节点位置 `graph.nodes[5] (sample-lossy)`。 [闭环与读数](../work/m2-r-05-subgraph/README.md)
+
+## 2026-12-05 · M2-R-04b 查询结果只读
+
+- 查询结果改为深拷贝并深度冻结，节点参数、端口、连线、输出、声层、路径和公开参数都不再指向原图或模块目录。7 次越权写入全部被拒，原图、目录和修订不变；独立复现脚本由退出 1 变为退出 0。
+- 共享／独立 LFO 查询、两份 WAV 与六项事务回归保持不变。 [只读回归](../work/m2-r-04-query-sdk/README.md)
+
+## 2026-12-05 · M2-R-03b、04、05 独立验收
+
+- 509 项 Node、11 项契约、契约类型检查及编辑器构建通过。Chrome 独立复跑的 10 份 WAV 与交付逐字节一致。补值候选的 Git 正反应用和界面撤销通过。结构查询多了一项返修，读取结果可能直接改动原图和输出，修订号未变。子图 v3 闭环通过，独立补测 v4 重开和有损 v3 拒绝也通过，交付驱动转 M2-R-05b 补齐。下一批按 M2-R-04b → M2-R-05b → M2-R-06 执行。 [独立验收](../work/tech-leader-m2-r-batch/review.md) · [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务)
+
+## 2026-12-05 · M2-R-05 子图与工程重开
+
+- 复用现有子图实现与隔离候选格式，跑通「封装 → 公开参数 → 另一工程复用 → 两个实例 → 只改一个实例 → 保存重开」。`pitchHz` 映射频率，`intensity` 同时映射增益与包络首点；工程 B 的 `pulse-a.intensity` 由 0.25 改为 0.5 后，展开图中 `pulse-a` 增益与包络首点为 0.5，`pulse-b` 保持 0.35、频率 330。
+- 保存重开后展开图逐字段相同，WAV 逐字节相同。实际渲染：编辑后左路 RMS 2.00 倍、右路 0 个样本变化；工程 A、B、B 编辑后、B 重开后的 4 份 WAV 全部生成。旧工程 v1 与 v2 正常读取，候选格式被默认入口拒绝；10 项拒绝样例（零输入、双输出、重复 ID、嵌套、无目标参数、缺定义、版本不符、未知版本与格式）均返回现有诊断。 [闭环与读数](../work/m2-r-05-subgraph/README.md) · [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-05-子图与工程重开)
+
+## 2026-12-05 · M2-R-04 结构查询与编程 SDK
+
+- 交付独立查询层：声层成员、节点与连线按稳定 ID 查询、控制源与目标（含目标参数）、到输出的音频路径与可达性。控制目标表只登记 `anae.gain.modulationIn → gain`，并用实际 WAV 核对。
+- 两张参考图由 `graph.apply` 批次生成：一只 2 Hz LFO 控制两路与两只同速 LFO 各控制一路。实测包络最大／最小比：共享图 4.314／4.313、相关 1.000；两只同速 LFO 为 4.314／1.610（深度比 2.68，理论 3）。事务回归通过：锁定、锁定节点改参、旧修订、重复命令幂等、批次原子失败、改参与撤销。
+- 公共 SDK 已覆盖读图、模块与端口、全部图操作、提交记录、试听与渲染；缺少校验查询、撤销入口、按属性查询、子图与公开参数查询及通用控制目标登记。 [候选、读数与复跑](../work/m2-r-04-query-sdk/README.md) · [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-04-结构查询与编程-sdk)
+
+## 2026-12-05 · M2-R-03b 补值记录收口
+
+- 收回 `currentExecutionPreparation()` 与 `currentExecutionFills()`，引擎不再保存跨调用补值记录。新增 `prepareExecutionPlan`，把执行计划与本次调用的补值一起返回，测试和验证脚本直接检查这份结果。
+- 负例补齐：A 图分析成功且本次补值 0.018；B 图用 `durationSeconds: -1` 渲染在校验处被拒（`Render duration is outside the supported range.`），其自身补值为 0、分析仍为 0.06。另一负例确认两阶段语义：含未绑定素材的图准备成功并补值，执行仍以 `UNSUPPORTED_CAPABILITY` 失败。
+- 补丁重新生成，正向应用、反向撤销与提交版 dry-run 均通过；509 项 Node 测试、四组 WAV、子图与 Legacy 边界、无输出工程、Vue 改值与 Ctrl+Z 通过。顶层补值、子图排除与 Legacy 行为保持不变。 [复跑与读数](../work/m2-r-fill-entry/integration/README.md) · [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-03b-补丁可应用与规则边界)
+
+## 2026-12-05 · M2-R 批次编排
+
+- 当时安排 M2-R-03b → M2-R-04 → M2-R-05 连续实施，三张卡分别保留证据。短脉冲探针、补值试作和接入候选归入 M2-R-03 的历史证据。 [时间与控制](development/tasks/plan/m2-r-soundgraph.md#m2-r-03-时间与控制)
+
+## 2026-12-05 · M2-R-03b 独立复验
+
+- Git 隔离基线双向应用、四组 WAV、Vue 编辑与撤销和子图排除回归通过。507 项 Node、11 项契约、契约类型检查及构建通过。追加负例复现了渲染请求在准备前报错后仍保留另一张图的补值记录，接入候选保留在本地。 [复验与收口任务](../work/m2-r-fill-entry/integration/review-03b.md)
+
+## 2026-12-05 · M2-R-03b 补丁可应用与规则边界
+
+- 补丁生成器改为 Git 风格 diff，处理末尾无换行并补齐新文件换行。以 `patch/engine.before.ts` 为真实基线做隔离验证：正向应用退出码 0、三份哈希与工作区一致，反向撤销退出码 0、`engine.ts` 回到基线哈希且新文件被删除；同一补丁对已提交 `engine.ts` 也可 dry-run。本机无 `git`，用 GNU patch 2.7.5 验证并给出 Git 复核命令。 [补丁清单](../work/m2-r-fill-entry/patch/manifest.json)
+- 补值范围收紧到作者图顶层：先补值、再展开子图、最后建计划，子图内部漏填不再补值并返回 `INVALID_GRAPH`。全局补值读取入口收回，改为绑定 `graphId`、`revision` 与 `purpose` 的 `currentExecutionPreparation()`，准备开始与打开工程时清空，失败请求返回 `undefined`。Legacy 路径永不补值，单独有用例。
+- 507 项 Node 测试（新增 13 项）与编辑器构建通过；四组 WAV 与上轮逐字节相同，试听全部正常停止；空白与无输出工程可编辑；越界、`null`、未知模块与版本仍被拒绝。Vue 界面真实「打开」工程后把增益改为 0.2（修订 1），Ctrl+Z 撤销后修订 2、增益回到 0.5、`burst.duration` 仍缺省，三次补值都是 0.018。 [复跑与读数](../work/m2-r-fill-entry/integration/README.md) · [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-03b-补丁可应用与规则边界)
+
+## 2026-12-05 · M2-R-03 接入候选复验
+
+- 503 项 Node、11 项契约、类型检查和编辑器构建通过。Chrome 四组离线 WAV 与交付逐字节相同，试听生命周期、SDK 逆向提交与无输出工程编辑通过。Vue 界面撤销留到回归。 [验收](../work/m2-r-fill-entry/integration/candidate-review.md)
+- 候选退回 M2-R-03b。Git 拒绝解析交付的补丁，补值还会进入展开后的子图，补值清单存在跨图状态。正式接入仍待前置评审。 [返修卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-03b-补丁可应用与规则边界)
+
+## 2026-12-05 · M2-R-03 正式接入候选补丁与回归
+
+- 沿真实编辑器、Core、SDK 与执行计划准备候选补丁：新增 `execution-prepare.ts` 承载唯一的补值规则，`engine.ts` 新增 `planForExecution`，让时长分析、试听、导出与渲染共用同一准备逻辑；打开工程不补值，空白工程与未接输出的工程照常打开和编辑。补丁 26 行新增、8 行删除，另加 83 行新模块与 204 行回归用例。 [补丁与结果](../work/m2-r-fill-entry/integration/README.md)
+- 真实链路回归：503 项 Node 测试（新增 9 项）与编辑器构建通过；四组离线 WAV 与上一轮交付逐字节相同；四例试听均正常启动、停止与关闭；空白与无输出工程可打开并编辑，分析返回现有「no output」诊断；越界、`null`、未知模块与版本在打开时被 Core 拒绝，补值不会覆盖显式值。
+- 真实撤销记录：编辑增益后修订 1，`diffGraphs` 生成的撤销操作经同一条 SDK 路径撤销，修订 2，增益回到 0.5，`burst` 参数仍为空，锁与作者图不变，撤销后分析仍为 0.018，试听在编辑后的修订上正常停止。
+- 保存策略一页说明：普通保存写作者图，旧宿主能打开但分析与渲染仍报现有错误；写实便携副本由用户明确触发并走一次正常提交，修订号加一、可撤销、带可见提示。正式接入等 A、B 评审与 M2-R-01 独立复核。 [保存策略](../work/m2-r-fill-entry/integration/save-policy.md) · [接入候选](development/tasks/plan/m2-r-soundgraph.md#正式接入候选与回归)
+
+## 2026-12-05 · M2-R-03 共用补值入口试作通过
+
+- 24 项 Node 自检与 6 项 Chrome 对照通过。4 份独立离线 WAV 逐字节相同，4 个试听会话均正常启动、停止和关闭，派生图保留锁。图缺少输出时，现有 Core 可以打开，试作若在打开时构建执行计划会拒绝。正式接入要保留编辑入口，并复验实际撤销链。 [独立验收](../work/m2-r-fill-entry/review.md) · [接入候选](development/tasks/plan/m2-r-soundgraph.md#正式接入候选与回归)
+
+## 2026-12-05 · M2-R-03 共用补值入口试作
+
+- 在隔离试作里做了一个共用执行准备函数 `prepareExecution`，时长分析、实时试听与离线导出都先经它取得派生执行计划。补值只对已登记的 `anae.noise-burst@0.1.0` 缺省 `duration` 生效，值来自精确模块版本的目录默认值，并记录来源 `module-catalog-default`。原图、修订号、锁与命令记录都不变。
+- 实际跑通打开旧工程、分析、开始与停止试听、离线导出。漏填工程补值后分析为 0.018，导出 WAV 与显式 0.018 逐字节相同；显式 0.06 的 WAV 与上轮探针逐字节相同；锁定用例照常补值且锁保留。试听从 `running` 正常停止并把上下文关到 `closed`。越界、`null`、`NaN`／`Infinity`、未知模块与版本继续被拒，补值不掩盖这些输入。
+- 保存语义对照：保留原文件时文件不变，但不支持补值的宿主仍会在分析与渲染时报错；用户显式保存时写实 0.018，重开不再补值，修订号处理仍需评审。24 项 Node 自检与 6 项 Chrome 等价检查通过。公共契约、工程保存规则与 Renderer 未改，正式接入等 A、B 评审。 [试作记录](development/tasks/plan/m2-r-soundgraph.md#共用补值入口试作) · [试作目录](../work/m2-r-fill-entry/)
+
+## 2026-12-05 · M2-R-03 短脉冲时长探针通过
+
+- 复跑八档输入及 20 项 Node 自检。5 份离线 WAV 与交付逐字节相同。漏填 `duration` 时打开成功、分析及渲染报错的现象再次复现。探针补 0.018 秒与显式填写等价，另验显式 0.06 秒经两候选路径的 WAV 一致。 [验收](../work/m2-r-burst-duration/review.md)
+- 后续用隔离试作验证一个共用执行入口、实时试听及保存语义，正式接入依赖原接口评审。 [试作记录](development/tasks/plan/m2-r-soundgraph.md#共用补值入口试作)
+
+## 2026-12-05 · M2-R-03 前置探针：短脉冲时长
+
+- 固定同一张短脉冲图、节点 `burst`、种子 31415 与 48 kHz 单声道 1 秒窗口，跑了漏填、显式 0.018 秒、合法非默认 0.06 秒、越界两端与三种非有限值。漏填档图校验通过、工程能保存重开、SDK 能提交（修订 0→1，补值提交 1→2），时长分析与渲染都在编译阶段报 `INVALID_GRAPH`。越界与非有限值在打开时被拒；对合法图提交同类值时 `parameter.set` 与 `node.add` 均被拒，修订号不变。 [读数与复跑](../work/m2-r-burst-duration/README.md)
+- 在隔离探针里对照两种修法。A 在执行前拒绝并指名 `burst.duration`，会挡住这类旧工程。B 在进入执行的一个明确入口按模块目录默认值补入：旧工程能打开，补值后的 WAV 与显式 0.018 逐字节相同，时长分析与导出都是 0.018 且与最后非零样本 0.01783 秒一致，合法图逐字段不变、WAV 与直接渲染逐字节相同。推荐 B，代价是补值规则须写进公共契约或在保存时写实，入口要同时覆盖打开、试听、渲染与分析。
+- 交付两份最小失败图与 5 份 WAV。Node 探针 20 项自检、Chrome 探针 6 项等价检查全部通过。公共校验、默认值规则、工程格式与 Renderer 未改，等前置确认。 [对照记录](development/tasks/plan/m2-r-soundgraph.md#短脉冲时长对照) · [对照目录](../work/m2-r-burst-duration/)
+
+## 2026-12-05 · M2-R-02b 隔离切片通过
+
+- 8 组独立离线 WAV 与交付和上一轮实测逐字节相同。未测后端、模式、采样率和声道均未被标为已验证。隔离 17 项 TS、8 项 Python、原型类型检查及项目回归通过。公共接入待 A、B 评审及 M2-R-01 的 B 独立复跑。 [复验记录](../work/m2-r-catalog/review-02b.md)
+- 短脉冲时长差距先做兼容对照。 [对照记录](development/tasks/plan/m2-r-soundgraph.md#短脉冲时长对照)
+
+## 2026-12-05 · M2-R-02b 验证范围与行为记录返修
+
+- 实测证据改为绑定实际后端与运行条件：每条测量记录 `backendId`、`mode`、`sampleRateHz`、`channels` 和稳定证据 ID。查询接受可选条件，只认同一后端、同一模式且覆盖条件的测量；未验证原因分无记录、后端未登记、没有匹配测量和范围未覆盖四种。独立验收的复现脚本由 `verified` 改为 `unverified`。 [提案与字段表](../work/m2-r-catalog/proposal/module-behavior-catalog.md)
+- 三个负例入库。新声明的后端不能借用 Web Audio 测量，Web Audio 的离线证据不能认证实时模式，44.1 kHz 与立体声报 `scope-not-covered` 并列出已测的 48 kHz 单声道离线范围。 [范围用例](../work/m2-r-catalog/tests/behavior-catalog.test.ts)
+- 记录订正：种子输入为 `graph.seed`、`node.id`、`noise.color`，两种声源都用 `white`；短脉冲是均匀随机波形乘二次衰减包络，`duration` 标为必须有值、渲染器无回退、建议写入 0.018 秒。模块输出界限、渲染器 8 ms 淡入淡出和实测峰值分开记录。TS、JSON Schema 与样例已同步。
+- 复跑隔离 Chrome 8 个用例全部通过，8 份 WAV 与独立验收保存的副本逐字节相同。17 项 TS 兼容与范围用例、8 项 Python Schema 与运行条件检查、原型类型检查通过。项目回归 494 项 Node、11 项契约、契约类型检查和编辑器构建通过。短脉冲缺参数保留为执行期缺口，交 M1／M2-R-03。公共接口未改，接入等 A、B 评审与 M2-R-01 独立复核。 [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-02b-验证范围与行为记录返修)
+
+## 2026-12-05 · M2-R-02 首轮独立验收
+
+- Chrome 离线复跑 8 组音频，所有 WAV 与交付逐字节相同。白噪声与 M2-R-01 对照一致，两个失败分支均复现。隔离测试 12 项 TS、6 项 Python 和类型检查通过，项目回归 494 项 Node、11 项 Python、契约类型检查和编辑器构建通过。 [独立验收](../work/m2-r-catalog/review.md)
+- 目录退回返修。未测后端可借另一后端的证据得到 `verified`，种子字段也须从模块 ID 改为实际使用的噪声颜色。A、B 公共契约评审待回复。 [M2-R-02b](development/tasks/plan/m2-r-soundgraph.md#m2-r-02b-验证范围与行为记录返修)
+
+## 2026-12-05 · M2-R-02 首轮切片：两个噪声源的行为目录
+
+- 按精确 `moduleId@moduleVersion` 核对 `anae.white-noise@0.1.0` 与 `anae.noise-burst@0.1.0` 的源码和实际 WAV。白噪声把均匀随机值乘 0.25，绝对值上限 0.25，铺满请求的渲染或导出窗口，没有内部停止。短噪声的二次衰减在 `duration` 参数（0.005–0.08 秒，默认 0.018）处归零，实测最后一个非零样本落在参数时长以内。两者的种子都取自图种子、节点 ID 与颜色；渲染器另加 8 ms 首尾淡入淡出，实测峰值因此低于名义上限。
+- 提出可选字段 `NodeDefinition.behavior` 和 `describeModuleBehavior(id, version, backendId)` 的五态查询：已验证、受后端限制、未验证、未知版本、未知模块。旧目录没有该字段时报未验证，旧插件清单照旧注册。公共包、图 Schema、工程格式和渲染算法未改，接入等 A、B 评审。 [提案与字段表](../work/m2-r-catalog/proposal/module-behavior-catalog.md)
+- Chrome 158.0.8127.108 跑 8 个用例全部通过：3 秒白噪声在四个窗的 RMS 为 0.14503 至 0.14298，同图重渲 144,000 帧全同，图种子加 1 后 143,988 帧改变，接 0.2 增益的 1 秒 WAV 与 M2-R-01 记录的同图 WAV 逐样本相同，18／60／80 ms 短噪声都在参数时长内结束且其后全零。12 项 TypeScript 兼容用例与 6 项 Python Schema、证据检查通过。 [结果与验证读数](../work/m2-r-catalog/results/results.json) · [WAV 目录](../work/m2-r-catalog/results/)
+- 两项失败样例入库。缺少 `duration` 的短噪声图能通过图校验，渲染返回 `INVALID_GRAPH`；不存在的模块与不存在的版本在图校验中都返回 `UNKNOWN_MODULE`，调用方无法分辨。 [失败图与记录](../work/m2-r-catalog/failures/failure-cases.json)
+- 复跑 494 项 Node 测试、11 项 Python 契约、契约类型检查和编辑器构建通过。DSP 基线七组复跑全部通过，34 份文件与已记录结果逐字节相同。分支 `agent-real-model-validation`，HEAD `a04c505`；本机没有 `git` 可执行文件，按 `.git/index` 逐文件哈希比对：27 个已跟踪文件有改动，323 个文件仅行尾与索引不同。待 A、B 回复字段位置与查询入口后接入公共接口。 [任务卡](development/tasks/plan/m2-r-soundgraph.md#m2-r-02-模块行为目录)
+
+## 2026-12-05 · M2-R 获批，首批 DSP 基线
+
+- ADR 0007 原则批准从方案 A 开始，保留 B 的表达与持久化升级路径。M2-R 后期准备声明式方案样例，在 M3 初期对照三种声音程序表达。子图长期接口纳入音频输入输出、控制、公开参数和层次组合。工程验收以确定性参考为基线，专业听感单列。 [ADR](adr/0007-soundgraph-authoring-boundary.md) · [任务](development/tasks/plan/m2-r-soundgraph.md)
+- Chrome 复跑七组工程，参考图和 SDK 重建图保存重读后，WAV 全部逐样本一致。白噪声的固定源电平由实现与实测核对。试用子图公开参数联动通过，左路强度加倍时右路样本全同。494 项 Node 测试、11 项 Python 契约、契约类型检查及编辑器构建通过。无模型请求，待 B 独立复核。 [可复跑测试及录音](../tests/dsp-baseline/README.md)
+
+## 2026-12-05 · 启动 M2-R SoundGraph 架构返修
+
+- 在 `a04c505` 功能分支工作区完成架构审查，暂停 M3 的案例优化。推荐先保留 0.2.0 底层图，在模块目录和公共 SDK 补行为描述、结构查询和可编辑组合，按失败用例评审 IR 或工程格式。 [审查](development/m2-r-soundgraph-audit.md) · [ADR 0007](adr/0007-soundgraph-authoring-boundary.md)
+- 工作区复跑 494 项 Node、11 项 Python 契约、契约类型检查和编辑器构建，真实 API 调用 0 次。32 项 SDK 操作完整重建参考图。两个五秒 WAV 各 240,000 帧，有 17 帧相差 1 个 PCM16 量化单位。现有 Agent 建图工具缺包络，0.2.0 Schema 支持的定时改参在图校验被拒绝。 [基线与复跑](development/tasks/plan/m2-r-soundgraph.md#m2-r-01-固定可复验基线)
+- 本轮为审查和待评审提案。M2-R 独立验收通过后，再恢复通用 Text Agent 开发。 [M2-R 实施与验收](development/tasks/plan/m2-r-soundgraph.md) · [M3 调整任务](development/tasks/plan/m3-text-agent.md#整改任务)
+
 ## 2026-12-05 · 展开开发任务总表
 
 - 总表按 M1 到 M6 依次展开 35 项主任务与 163 项原有任务明细。每项都有交付与验收、负责人、前置或排期及状态。后续把 35 项主任务压成一张五列表，163 项原任务明细按主任务另列，可从每一行直接打开。 [开发任务总表](development/tasks/README.md)
@@ -385,7 +578,7 @@
 
 ## 2026-12-03 · M2-48 正式工程格式与迁移评审材料
 
-- 新增 [ADR 0005](adr/0005-editor-project-subgraphs.md) 和 [SoundGraph 规范提案](contracts/soundgraph.md#正式工程格式提案待评审)：`anae-project`／`fileVersion: 4`，保存调用图、`layout`、`nodeNames`、`sampleBindings`、`assets` 和精确版本定义，展开图按需生成。
+- 新增 [ADR 0005](adr/0005-editor-project-subgraphs.md) 和 [SoundGraph 规范提案](contracts/soundgraph.md#v4-正式工程格式)：`anae-project`／`fileVersion: 4`，保存调用图、`layout`、`nodeNames`、`sampleBindings`、`assets` 和精确版本定义，展开图按需生成。
 - 给出 v1／v2／v3 试用／v4 正式／未知版本的打开、保存、另存、拒绝和恢复矩阵；说明 Studio、SDK、第三方工具及素材／名称／布局的无损规则。
 - 只读迁移：v3 → v4 保留调用 ID、定义、参数和布局；v1／v2 → v4 保留名称、素材和绑定；未知版本、缺定义拒绝。迁移测试 4 项、全套 324 项、契约 11 项和类型检查通过；v3／v4 各渲染 0.12 秒 WAV 逐字节相同（`865f0e28…`）。
 - [任务卡](development/tasks/m2-48-editor-project-format-review.md#2026-12-03--评审材料与验证记录) · [迁移 WAV](../work/m2-48/result.json)

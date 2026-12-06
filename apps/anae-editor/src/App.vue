@@ -15,6 +15,7 @@ import {
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
 import { applyDraftRepair, DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall, type DraftLayerResult } from "./agent-draft.ts";
+import { isFormalProjectText, parseFormalProject, serializeFormalProject } from "./formal-project.ts";
 import { requestPlan, type SoundPlan } from "./plan-client.ts";
 import { checkLayers, describeCheck, measureSamples, repairForClipping, type DraftRenderCheck } from "./draft-check.ts";
 import { coverageText, planCoverage, type LayerCoverage } from "./plan-coverage.ts";
@@ -68,6 +69,7 @@ const graph = ref<SoundGraph>();
 const graphId = ref('anae-editor');
 const trialMode = ref(false);
 const trialDefinitions = ref<readonly SubgraphDefinition[]>([]);
+const formalMode = ref(false);
 const trialEntryRequested = ref(
   typeof location !== "undefined" && new URLSearchParams(location.search).get("trial") === "subgraph",
 );
@@ -2263,6 +2265,38 @@ function downloadBlob(blob: Blob, name: string) {
 }
 function saveProject() {
   if (!graph.value) return;
+  if (formalMode.value) {
+    // M2-R-05d: carry the loaded assets and the bindings into the saved file,
+    // the same way the normal save builds them.
+    type SavedAsset = { assetId: string; name: string; mimeType: string; bytes: string };
+    const assets: SavedAsset[] = [];
+    const seen = new Set<string>();
+    const nodeIds = new Set(graph.value.nodes.map(node => node.id));
+    for (const [nodeId, binding] of Object.entries(sampleBindings.value)) {
+      if (!nodeIds.has(nodeId) || seen.has(binding.assetId)) continue;
+      const asset = findSampleByAssetId(binding.assetId);
+      if (asset === undefined) continue;
+      seen.add(binding.assetId);
+      assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
+    }
+    const serialized = serializeFormalProject({
+      format: "anae-project",
+      fileVersion: 4,
+      graph: graph.value,
+      layout: positions.value,
+      nodeNames: nodeNames.value,
+      sampleBindings: { ...sampleBindings.value },
+      assets,
+      subgraphDefinitions: trialDefinitions.value,
+    });
+    const name = `${graph.value.graphId}-revision-${graph.value.revision}-v4.soundgraph.json`;
+    downloadBlob(new Blob([serialized], { type: "application/json" }), name);
+    exportOpen.value = false;
+    message.value = assets.length > 0
+      ? `已另存为 v4 工程 ${name}，内含 ${assets.length} 个素材。`
+      : `已另存为 v4 工程 ${name}，重开时会恢复作者图、布局和定义。`;
+    return;
+  }
   if (trialMode.value) {
     const blocker = trialSaveBlocker({
       graph: graph.value,
@@ -2327,7 +2361,7 @@ function saveProject() {
 function chooseFile() { fileInput.value?.click(); }
 function chooseTrialFile() {
   trialEntryRequested.value = true;
-  message.value = '打开带子图调用节点的候选工程；正式默认入口不变。';
+  message.value = '打开 v3 子图试用工程。';
   fileInput.value?.click();
 }
 function clearVariantState() {
@@ -2657,10 +2691,107 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   exportOpen.value = false;
   projectSession.value += 1;
   trialMode.value = true;
+  formalMode.value = false;
   trialDefinitions.value = parsed.value.definitions;
   clearVariantState();
   clearAgentDraft();
   message.value = `已在子图试用入口打开 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
+  return true;
+}
+
+/**
+ * Keep the v4 author graph, layout and embedded definitions editable and
+ * export the project in the same format.
+ */
+async function openFormalFile(fileName: string, text: string): Promise<boolean> {
+  const parsed = parseFormalProject(text, baseNodeDefinitions());
+  if (!parsed.ok) {
+    message.value = `无法打开 v4 工程：${parsed.error.code} · ${parsed.error.message}`;
+    return false;
+  }
+  const project = parsed.value.project;
+  // M2-R-05d: load the embedded assets and rebuild the sample bindings exactly
+  // as the normal entry does, so a v4 file with material opens and renders.
+  type FormalAsset = { assetId: string; name: string; mimeType: string; bytes: string };
+  type FormalBinding = { assetId: string; name: string; sampleRate: number; durationSeconds: number; channels: number };
+  const embedded = (project.assets as readonly FormalAsset[]).map((asset) => ({
+    assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: decodeBase64(asset.bytes),
+  }));
+  let resolvedAssets = new Map<string, SampleAsset>();
+  const remapped: string[] = [];
+  if (embedded.length > 0) {
+    const loaded = await loadProjectAssets(embedded, { verifyAssetId: false });
+    if (!loaded.ok) {
+      message.value = `无法打开 v4 工程：素材无法读取（${loaded.error}）。当前工程保持不变。`;
+      return false;
+    }
+    resolvedAssets = new Map(loaded.resolved);
+    remapped.push(...loaded.remapped.map((entry) => `${entry.name} → ${entry.to.slice(0, 12)}…`));
+  }
+  const formalBindings = project.sampleBindings as Readonly<Record<string, FormalBinding>>;
+  const bindings = new Map<string, SampleAsset>();
+  // M2-R-05e: bindings always follow the asset resolved from this file's bytes,
+  // so a placeholder id shared with another project cannot pick up its sample.
+  const resolvedBindings: Record<string, FormalBinding> = {};
+  let missingBinding: string | undefined;
+  const nodes = project.graph.nodes.map(node => {
+    if (node.moduleId !== 'anae.sample-player') return node;
+    const binding = formalBindings[node.id];
+    if (binding === undefined) return node;
+    const asset = resolvedAssets.get(binding.assetId) ?? findSampleByAssetId(binding.assetId);
+    if (asset === undefined) {
+      missingBinding = `${node.id} 绑定的素材 ${binding.name || binding.assetId}`;
+      return node;
+    }
+    resolvedBindings[node.id] = { ...binding, assetId: asset.assetId };
+    bindings.set(node.id, asset);
+    return { ...node, parameters: { ...node.parameters, sampleId: asset.handle } };
+  });
+  if (missingBinding !== undefined) {
+    message.value = `无法打开 v4 工程：${missingBinding} 不在文件中。当前工程保持不变。`;
+    return false;
+  }
+  const openedGraph = { ...project.graph, nodes };
+  const opened = openTrialEngine(openedGraph, project.subgraphDefinitions, bindings);
+  if (!opened.ok) {
+    message.value = `无法打开 v4 工程：${opened.error.code} · ${opened.error.message}`;
+    return false;
+  }
+  const modulesResult = await engine.listModules();
+  if (modulesResult.ok) modules.value = modulesResult.value;
+  explicitExportDuration.value = undefined;
+  stop();
+  closePreviewContext();
+  graphId.value = openedGraph.graphId;
+  await refresh();
+  positions.value = layoutForGraph(openedGraph, project.layout);
+  nodeNames.value = { ...project.nodeNames };
+  activeLayerId.value = openedGraph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  newLayerName.value = '';
+  sampleBindings.value = resolvedBindings;
+  undoStack.value = [];
+  redoStack.value = [];
+  pendingModule.value = undefined;
+  selectedIds.value = [];
+  clipboard.value = undefined;
+  marquee.value = undefined;
+  contextMenu.value = undefined;
+  renaming.value = undefined;
+  clearConfirmOpen.value = false;
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  cancel();
+  exportOpen.value = false;
+  projectSession.value += 1;
+  trialMode.value = true;
+  formalMode.value = true;
+  trialDefinitions.value = project.subgraphDefinitions;
+  clearVariantState();
+  clearAgentDraft();
+  message.value = remapped.length > 0
+    ? `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。素材按内容重新登记：${remapped.join("、")}。`
+    : `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
   return true;
 }
 
@@ -2676,9 +2807,13 @@ async function openFile(event: Event) {
     message.value = '无法读取工程文件。';
     return;
   }
+  if (isFormalProjectText(text)) {
+    await openFormalFile(file.name, text);
+    return;
+  }
   if (isCandidateProjectText(text)) {
     if (!trialEntryRequested.value) {
-      message.value = '这是子图候选工程，请从「子图试用」入口打开。正式格式待评审。';
+      message.value = '这是 v3 子图试用工程，请从「子图试用」入口打开。';
       return;
     }
     await openTrialFile(file.name, text);
@@ -2721,6 +2856,7 @@ async function openFile(event: Event) {
   const modulesResult = await engine.listModules();
   if (modulesResult.ok) modules.value = modulesResult.value;
   trialMode.value = false;
+  formalMode.value = false;
   trialDefinitions.value = [];
   trialEntryRequested.value = false;
   clearVariantState();
@@ -2769,7 +2905,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="formalMode" class="badge trial-badge">v4 工程</span><span v-else-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,.json,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
   <main class="editor-workbench">
   <aside class="node-library">
     <h2 id="node-library-title">添加模块</h2>

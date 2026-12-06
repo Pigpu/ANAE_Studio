@@ -4,7 +4,7 @@
 
 ## 公开数据与接口
 
-可查阅 [SoundGraph Specification](soundgraph.md) 与 [Plugin SDK Specification](plugin-sdk.md)。两份文档的升级章节待评审，当前公开 Schema 和类型以本页所列版本为准。
+可查阅 [SoundGraph Specification](soundgraph.md)、[Core SDK Specification](core-sdk.md)、[Plugin SDK Specification](plugin-sdk.md)、[Agent Runtime](agent-specification.md) 和 [Agent SDK 与事件](agent-sdk-specification.md)。M2-R 的候选能力按 [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md) 评审。当前公开 Schema 和类型以本页版本为准。
 
 | 契约 | 约定 |
 | --- | --- |
