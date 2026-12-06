@@ -25,3 +25,10 @@ M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, de
 子图公共操作覆盖创建与封装、创建和修改端口与映射、公开参数与自动化、定义和实例编辑与复制、版本与依赖、导入与导出、跨节点及子图连线、校验、试听和渲染。查询按公开能力、端口与参数、内部结构、指定控制与依赖、实际展开关系分层，调用方可按需读取。定义与实例各自有明确的修改、影响、版本升级和回退语义。
 
 编辑从现有 Core 事务入口提交，按同一修订和权限同时检查与提交受影响的定义、实例和外部连线。接口测试核对锁、草稿应用、幂等、撤销、非法批次回滚和修订冲突。正式函数、命令、版本和迁移在契约评审定稿。 [子图 SDK 任务](../development/tasks/plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录)
+
+## 第二批候选：事件能力与嵌套展开来源（M1-06／M2-R-12）
+
+- `executionCapabilities()` 增加加性字段 `nodeEvents`：`status: "supported"`（节点事件连线，包含子图边界）、`eventData.status: "unsupported"` 与诊断；时间线 `parameter.set` 仍为 unsupported。
+- `packages/soundgraph` 新增候选 API `expandSubgraphsWithSources(graph, catalog, definitions, options)`，返回 `{ graph, sources }`，`sources` 每项为 `{ expandedNodeId, definitionId, definitionVersion, instancePath, localNodeId }`；`expandSubgraphs` 保持返回 `SoundGraph` 不变。该 API 供诊断与查询反查展开来源，M2-R-14 再评估是否进入公共 SDK。
+- 扩展选项 `ExpandSubgraphOptions.limits`：`maxDepth`、`maxNodesPerDefinition`、`maxExpandedNodes`，默认值 `8／400／2000`；超限诊断说明限制与依赖链。
+- 均为候选，待 Developer A 评审字段命名、错误码与是否进入公共导出。

@@ -1,29 +1,40 @@
 {
-  "generatedAt": "2026-12-06T05:37:38.097Z",
+  "generatedAt": "2026-12-06T09:19:22.393Z",
   "task": "M2-R-09",
   "branch": "agent-real-model-validation",
-  "baseline": "57f0dac",
-  "method": "apps/anae-editor/src/engine.ts: baseDefinitions (23) -> createPluginRegistry('webaudio', baseDefinitions) -> register(waveformPlugin) (3) -> registry.definitions()",
+  "baseline": "2a0de26",
+  "method": "apps/anae-editor/src/engine.ts: baseDefinitions (24 module ids / 25 definitions) -> createPluginRegistry('webaudio', baseDefinitions) -> register(waveformPlugin) (3 module ids / 3 definitions) -> registry.definitions()",
   "registry": {
     "factory": "createPluginRegistry",
     "path": "packages/plugin-sdk/src/index.ts",
-    "lines": [32, 78],
+    "lines": [
+      32,
+      78
+    ],
     "backendId": "webaudio",
     "hostRequiresRealtimeAndOffline": true,
-    "builtinCount": 23,
+    "builtinCount": 24,
     "bundledPluginCount": 3,
-    "totalModules": 26
+    "totalModules": 27,
+    "builtinDefinitionCount": 25,
+    "bundledPluginDefinitionCount": 3,
+    "totalDefinitions": 28
   },
   "bundledPlugin": {
     "manifestId": "anae.waveform-plugin",
     "manifestVersion": "0.1.0",
     "pluginApiVersion": "0.1.0",
     "category": "generator",
-    "backendIds": ["webaudio"],
+    "backendIds": [
+      "webaudio"
+    ],
     "realtime": true,
     "offline": true,
     "path": "apps/anae-editor/src/oscillator-plugin.ts",
-    "lines": [26, 55],
+    "lines": [
+      26,
+      55
+    ],
     "rendererBackendId": "webaudio"
   },
   "renderBackends": [
@@ -31,45 +42,1008 @@
       "id": "webaudio",
       "factory": "createWebAudioRenderer",
       "path": "packages/renderer-webaudio/src/index.ts",
-      "lines": [1460, 1470],
+      "lines": [
+        1460,
+        1470
+      ],
       "usedByEditor": false
     },
     {
       "id": "webaudio-plan",
       "factory": "createPlanWebAudioRenderer",
       "path": "packages/renderer-webaudio/src/index.ts",
-      "lines": [1473, 1500],
+      "lines": [
+        1473,
+        1500
+      ],
       "usedByEditor": true,
       "note": "The editor default plan path wraps the same Web Audio compiler; M2-R-04d records group its measurements under backendId webaudio."
     }
   ],
+  "groups": [
+    {
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions",
+      "count": 24,
+      "definitionCount": 25,
+      "ids": [
+        "anae.sine",
+        "anae.fm",
+        "anae.white-noise",
+        "anae.pink-noise",
+        "anae.noise-burst",
+        "anae.lowpass",
+        "anae.highpass",
+        "anae.bandpass",
+        "anae.notch",
+        "anae.parametric-eq",
+        "anae.distortion",
+        "anae.saturation",
+        "anae.delay",
+        "anae.reverb",
+        "anae.modal-resonator",
+        "anae.compressor",
+        "anae.limiter",
+        "anae.gain",
+        "anae.sample-player",
+        "anae.pan",
+        "anae.gate",
+        "anae.lfo",
+        "anae.mixer",
+        "anae.event-source"
+      ],
+      "modules": [
+        "anae.sine@0.1.0",
+        "anae.fm@0.1.0",
+        "anae.white-noise@0.1.0",
+        "anae.pink-noise@0.1.0",
+        "anae.noise-burst@0.1.0",
+        "anae.lowpass@0.1.0",
+        "anae.highpass@0.1.0",
+        "anae.bandpass@0.1.0",
+        "anae.notch@0.1.0",
+        "anae.parametric-eq@0.1.0",
+        "anae.distortion@0.1.0",
+        "anae.saturation@0.1.0",
+        "anae.delay@0.1.0",
+        "anae.reverb@0.1.0",
+        "anae.modal-resonator@0.1.0",
+        "anae.compressor@0.1.0",
+        "anae.limiter@0.1.0",
+        "anae.gain@0.1.0",
+        "anae.sample-player@0.1.0",
+        "anae.sample-player@0.2.0",
+        "anae.pan@0.1.0",
+        "anae.gate@0.1.0",
+        "anae.lfo@0.1.0",
+        "anae.mixer@0.1.0",
+        "anae.event-source@0.1.0"
+      ]
+    },
+    {
+      "source": "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin",
+      "count": 3,
+      "definitionCount": 3,
+      "ids": [
+        "anae.triangle",
+        "anae.square",
+        "anae.sawtooth"
+      ],
+      "modules": [
+        "anae.triangle@0.1.0",
+        "anae.square@0.1.0",
+        "anae.sawtooth@0.1.0"
+      ]
+    }
+  ],
+  "reconciliation": {
+    "pluginManifestModuleCount": 3,
+    "pluginRegistryModuleCount": 3,
+    "pluginRegistryDefinitionCount": 3,
+    "builtinModuleIdCount": 24,
+    "builtinDefinitionCount": 25,
+    "pluginModuleIdCount": 3,
+    "pluginDefinitionCount": 3,
+    "totalModuleIds": 27,
+    "totalDefinitions": 28,
+    "groupCountsAddUp": true,
+    "groupDefinitionsAddUp": true,
+    "pluginGroupMatchesManifest": true,
+    "everyModuleHasExactlyOneSource": true,
+    "eventSourceIsBuiltin": true,
+    "moduleIdsDistinctWithinDefinitions": true,
+    "sourceGroupsCoverDefinitions": true
+  },
   "modules": [
-    { "id": "anae.sine", "version": "0.1.0", "description": "Sine oscillator", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 8000, 440, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.fm", "version": "0.1.0", "description": "Two-operator FM: sine carrier and modulator", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 8000, 440, true], ["ratio", "ratio", 0.25, 12, 2, false], ["depth", "ratio", 0, 10, 2, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.white-noise", "version": "0.1.0", "description": "Seeded white noise", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.pink-noise", "version": "0.1.0", "description": "Seeded pink noise", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.noise-burst", "version": "0.1.0", "description": "One short seeded noise impulse for impacts and resonator excitation", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["duration", "s", 0.005, 0.08, 0.018, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.lowpass", "version": "0.1.0", "description": "Low-pass filter", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 20000, 1000, true], ["resonance", "dB", -40, 40, 0, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.highpass", "version": "0.1.0", "description": "High-pass filter", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 20000, 1000, true], ["resonance", "dB", -40, 40, 0, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.bandpass", "version": "0.1.0", "description": "Band-pass filter", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 20000, 1000, true], ["q", "ratio", 0.1, 20, 1, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.notch", "version": "0.1.0", "description": "Notch filter", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 20000, 1000, true], ["q", "ratio", 0.1, 20, 1, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.parametric-eq", "version": "0.1.0", "description": "Parametric EQ (peaking)", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 20000, 1000, true], ["q", "ratio", 0.1, 20, 1, true], ["gain", "dB", -24, 24, 0, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.distortion", "version": "0.1.0", "description": "Hard-clip distortion", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["drive", "ratio", 1, 10, 2, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.saturation", "version": "0.1.0", "description": "Soft saturation (tanh)", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["drive", "ratio", 1, 10, 2, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.delay", "version": "0.1.0", "description": "Delay with feedback and wet/dry mix", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["timeMs", "unitless", 10, 1000, 200, false], ["feedback", "ratio", 0, 0.9, 0.3, false], ["wet", "ratio", 0, 1, 0.3, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.reverb", "version": "0.1.0", "description": "Convolution reverb with generated impulse response", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["tailSeconds", "s", 0.2, 3, 1, false], ["wet", "ratio", 0, 1, 0.3, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.modal-resonator", "version": "0.1.0", "description": "Modal resonator: short excitation into a metallic ring", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 40, 2000, 440, false], ["decay", "s", 0.05, 1.2, 0.6, false], ["gain", "linear", 0, 1, 0.8, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.compressor", "version": "0.1.0", "description": "Downward compressor", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["threshold", "dB", -60, 0, -24, false], ["ratio", "ratio", 1, 20, 4, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.limiter", "version": "0.1.0", "description": "Brickwall sample limiter", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["ceiling", "dB", -24, 0, -1, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.gain", "version": "0.1.0", "description": "Gain", "inputs": [["audioIn", "audio"], ["modulationIn", "control"]], "outputs": [["audioOut", "audio"]], "parameters": [["gain", "linear", 0, 1, 0.6, true]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.sample-player", "version": "0.1.0", "description": "Play an imported WAV or MP3 sample", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["sampleId", "unitless", 1, 2147483647, 1, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.pan", "version": "0.1.0", "description": "Equal-power stereo pan", "inputs": [["audioIn", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["pan", "ratio", -1, 1, 0, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.gate", "version": "0.1.0", "description": "Audio gate driven by timeline trigger events", "inputs": [["audioIn", "audio"], ["open", "event"], ["close", "event"]], "outputs": [["audioOut", "audio"]], "parameters": [], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.lfo", "version": "0.1.0", "description": "Low-frequency oscillator for control connections", "inputs": [], "outputs": [["controlOut", "control"]], "parameters": [["rate", "Hz", 0.1, 20, 4, false], ["depth", "ratio", 0, 1, 0.5, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.mixer", "version": "0.1.0", "description": "Mix up to eight audio inputs", "inputs": [["in1", "audio"], ["in2", "audio"], ["in3", "audio"], ["in4", "audio"], ["in5", "audio"], ["in6", "audio"], ["in7", "audio"], ["in8", "audio"]], "outputs": [["audioOut", "audio"]], "parameters": [["inputs", "unitless", 1, 8, 2, false]], "source": "engine.ts#baseDefinitions" },
-    { "id": "anae.triangle", "version": "0.1.0", "description": "Triangle oscillator with a soft, odd-harmonic tone.", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 8000, 440, true]], "source": "oscillator-plugin.ts#waveformPlugin" },
-    { "id": "anae.square", "version": "0.1.0", "description": "Square oscillator with a bright, hollow odd-harmonic tone.", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 8000, 440, true]], "source": "oscillator-plugin.ts#waveformPlugin" },
-    { "id": "anae.sawtooth", "version": "0.1.0", "description": "Sawtooth oscillator with a bright, full harmonic series.", "inputs": [], "outputs": [["audioOut", "audio"]], "parameters": [["frequency", "Hz", 20, 8000, 440, true]], "source": "oscillator-plugin.ts#waveformPlugin" }
+    {
+      "id": "anae.sine",
+      "version": "0.1.0",
+      "description": "Sine oscillator",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          8000,
+          440,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.fm",
+      "version": "0.1.0",
+      "description": "Two-operator FM: sine carrier and modulator",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          8000,
+          440,
+          true
+        ],
+        [
+          "ratio",
+          "ratio",
+          0.25,
+          12,
+          2,
+          false
+        ],
+        [
+          "depth",
+          "ratio",
+          0,
+          10,
+          2,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.white-noise",
+      "version": "0.1.0",
+      "description": "Seeded white noise",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.pink-noise",
+      "version": "0.1.0",
+      "description": "Seeded pink noise",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.noise-burst",
+      "version": "0.1.0",
+      "description": "One short seeded noise impulse for impacts and resonator excitation",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "duration",
+          "s",
+          0.005,
+          0.08,
+          0.018,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.lowpass",
+      "version": "0.1.0",
+      "description": "Low-pass filter",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          20000,
+          1000,
+          true
+        ],
+        [
+          "resonance",
+          "dB",
+          -40,
+          40,
+          0,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.highpass",
+      "version": "0.1.0",
+      "description": "High-pass filter",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          20000,
+          1000,
+          true
+        ],
+        [
+          "resonance",
+          "dB",
+          -40,
+          40,
+          0,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.bandpass",
+      "version": "0.1.0",
+      "description": "Band-pass filter",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          20000,
+          1000,
+          true
+        ],
+        [
+          "q",
+          "ratio",
+          0.1,
+          20,
+          1,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.notch",
+      "version": "0.1.0",
+      "description": "Notch filter",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          20000,
+          1000,
+          true
+        ],
+        [
+          "q",
+          "ratio",
+          0.1,
+          20,
+          1,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.parametric-eq",
+      "version": "0.1.0",
+      "description": "Parametric EQ (peaking)",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          20000,
+          1000,
+          true
+        ],
+        [
+          "q",
+          "ratio",
+          0.1,
+          20,
+          1,
+          true
+        ],
+        [
+          "gain",
+          "dB",
+          -24,
+          24,
+          0,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.distortion",
+      "version": "0.1.0",
+      "description": "Hard-clip distortion",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "drive",
+          "ratio",
+          1,
+          10,
+          2,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.saturation",
+      "version": "0.1.0",
+      "description": "Soft saturation (tanh)",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "drive",
+          "ratio",
+          1,
+          10,
+          2,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.delay",
+      "version": "0.1.0",
+      "description": "Delay with feedback and wet/dry mix",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "timeMs",
+          "unitless",
+          10,
+          1000,
+          200,
+          false
+        ],
+        [
+          "feedback",
+          "ratio",
+          0,
+          0.9,
+          0.3,
+          false
+        ],
+        [
+          "wet",
+          "ratio",
+          0,
+          1,
+          0.3,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.reverb",
+      "version": "0.1.0",
+      "description": "Convolution reverb with generated impulse response",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "tailSeconds",
+          "s",
+          0.2,
+          3,
+          1,
+          false
+        ],
+        [
+          "wet",
+          "ratio",
+          0,
+          1,
+          0.3,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.modal-resonator",
+      "version": "0.1.0",
+      "description": "Modal resonator: short excitation into a metallic ring",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          40,
+          2000,
+          440,
+          false
+        ],
+        [
+          "decay",
+          "s",
+          0.05,
+          1.2,
+          0.6,
+          false
+        ],
+        [
+          "gain",
+          "linear",
+          0,
+          1,
+          0.8,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.compressor",
+      "version": "0.1.0",
+      "description": "Downward compressor",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "threshold",
+          "dB",
+          -60,
+          0,
+          -24,
+          false
+        ],
+        [
+          "ratio",
+          "ratio",
+          1,
+          20,
+          4,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.limiter",
+      "version": "0.1.0",
+      "description": "Brickwall sample limiter",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "ceiling",
+          "dB",
+          -24,
+          0,
+          -1,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.gain",
+      "version": "0.1.0",
+      "description": "Gain",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ],
+        [
+          "modulationIn",
+          "control"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "gain",
+          "linear",
+          0,
+          1,
+          0.6,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.sample-player",
+      "version": "0.1.0",
+      "description": "Play an imported WAV or MP3 sample",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "sampleId",
+          "unitless",
+          1,
+          2147483647,
+          1,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.sample-player",
+      "version": "0.2.0",
+      "description": "Play an imported WAV or MP3 sample with start/stop event transport and optional looping",
+      "inputs": [
+        [
+          "start",
+          "event"
+        ],
+        [
+          "stop",
+          "event"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "sampleId",
+          "unitless",
+          1,
+          2147483647,
+          1,
+          false
+        ],
+        [
+          "loop",
+          "unitless",
+          0,
+          1,
+          0,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.pan",
+      "version": "0.1.0",
+      "description": "Equal-power stereo pan",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "pan",
+          "ratio",
+          -1,
+          1,
+          0,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.gate",
+      "version": "0.1.0",
+      "description": "Audio gate driven by timeline trigger events",
+      "inputs": [
+        [
+          "audioIn",
+          "audio"
+        ],
+        [
+          "open",
+          "event"
+        ],
+        [
+          "close",
+          "event"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.lfo",
+      "version": "0.1.0",
+      "description": "Low-frequency oscillator for control connections",
+      "inputs": [],
+      "outputs": [
+        [
+          "controlOut",
+          "control"
+        ]
+      ],
+      "parameters": [
+        [
+          "rate",
+          "Hz",
+          0.1,
+          20,
+          4,
+          false
+        ],
+        [
+          "depth",
+          "ratio",
+          0,
+          1,
+          0.5,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.mixer",
+      "version": "0.1.0",
+      "description": "Mix up to eight audio inputs",
+      "inputs": [
+        [
+          "in1",
+          "audio"
+        ],
+        [
+          "in2",
+          "audio"
+        ],
+        [
+          "in3",
+          "audio"
+        ],
+        [
+          "in4",
+          "audio"
+        ],
+        [
+          "in5",
+          "audio"
+        ],
+        [
+          "in6",
+          "audio"
+        ],
+        [
+          "in7",
+          "audio"
+        ],
+        [
+          "in8",
+          "audio"
+        ]
+      ],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "inputs",
+          "unitless",
+          1,
+          8,
+          2,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.event-source",
+      "version": "0.1.0",
+      "description": "Deterministic scheduled trigger source for event connections",
+      "inputs": [],
+      "outputs": [
+        [
+          "eventOut",
+          "event"
+        ]
+      ],
+      "parameters": [
+        [
+          "atSeconds",
+          "s",
+          0,
+          30,
+          0.1,
+          false
+        ],
+        [
+          "intervalSeconds",
+          "s",
+          0,
+          10,
+          0,
+          false
+        ],
+        [
+          "count",
+          "unitless",
+          1,
+          16,
+          1,
+          false
+        ]
+      ],
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions"
+    },
+    {
+      "id": "anae.triangle",
+      "version": "0.1.0",
+      "description": "Triangle oscillator with a soft, odd-harmonic tone.",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          8000,
+          440,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin"
+    },
+    {
+      "id": "anae.square",
+      "version": "0.1.0",
+      "description": "Square oscillator with a bright, hollow odd-harmonic tone.",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          8000,
+          440,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin"
+    },
+    {
+      "id": "anae.sawtooth",
+      "version": "0.1.0",
+      "description": "Sawtooth oscillator with a bright, full harmonic series.",
+      "inputs": [],
+      "outputs": [
+        [
+          "audioOut",
+          "audio"
+        ]
+      ],
+      "parameters": [
+        [
+          "frequency",
+          "Hz",
+          20,
+          8000,
+          440,
+          true
+        ]
+      ],
+      "source": "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin"
+    }
   ],
   "otherEntryPoints": [
     {
@@ -77,7 +1051,10 @@
       "path": "benchmarks/clap/tone-graph.ts",
       "kind": "definitions-only",
       "detail": "Hand-written modules array used by the isolated CLAP benchmark; no createPluginRegistry call.",
-      "modules": ["anae.sine", "anae.gain"],
+      "modules": [
+        "anae.sine",
+        "anae.gain"
+      ],
       "createPluginRegistryMatches": 0
     },
     {
@@ -85,7 +1062,11 @@
       "path": "tests/engine-lab/module-discovery.test.ts",
       "kind": "test-only-registry",
       "detail": "Test registry on backend webaudio with test tone modules plus a triangle plugin fixture.",
-      "modules": ["anae.sine", "anae.gain", "anae.triangle"],
+      "modules": [
+        "anae.sine",
+        "anae.gain",
+        "anae.triangle"
+      ],
       "createPluginRegistryMatches": 3
     },
     {
@@ -93,7 +1074,12 @@
       "path": "tests/anae-editor/waveforms.test.ts",
       "kind": "test-only-registry",
       "detail": "Test registry on backend webaudio with one builtin gain plus the bundled waveform plugin.",
-      "modules": ["anae.gain", "anae.triangle", "anae.square", "anae.sawtooth"],
+      "modules": [
+        "anae.gain",
+        "anae.triangle",
+        "anae.square",
+        "anae.sawtooth"
+      ],
       "createPluginRegistryMatches": 2
     },
     {
@@ -122,13 +1108,33 @@
     }
   ],
   "totals": {
-    "staticRegisteredModules": 26,
-    "distinctModuleIds": 26,
-    "versions": ["0.1.0"],
-    "backendIds": ["webaudio"],
-    "inputPortKinds": ["audio", "control", "event"],
-    "outputPortKinds": ["audio", "control"],
-    "parameterUnits": ["Hz", "dB", "linear", "ratio", "s", "unitless"],
+    "staticRegisteredModules": 28,
+    "distinctModuleIds": 27,
+    "versions": [
+      "0.1.0",
+      "0.2.0"
+    ],
+    "backendIds": [
+      "webaudio"
+    ],
+    "inputPortKinds": [
+      "audio",
+      "control",
+      "event"
+    ],
+    "outputPortKinds": [
+      "audio",
+      "control",
+      "event"
+    ],
+    "parameterUnits": [
+      "Hz",
+      "dB",
+      "linear",
+      "ratio",
+      "s",
+      "unitless"
+    ],
     "automatableParameters": [
       "anae.sine.frequency",
       "anae.fm.frequency",
@@ -166,10 +1172,15 @@
       "anae.compressor.ratio",
       "anae.limiter.ceiling",
       "anae.sample-player.sampleId",
+      "anae.sample-player.sampleId",
+      "anae.sample-player.loop",
       "anae.pan.pan",
       "anae.lfo.rate",
       "anae.lfo.depth",
-      "anae.mixer.inputs"
+      "anae.mixer.inputs",
+      "anae.event-source.atSeconds",
+      "anae.event-source.intervalSeconds",
+      "anae.event-source.count"
     ]
   }
 }

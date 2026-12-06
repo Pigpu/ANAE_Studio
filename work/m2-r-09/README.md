@@ -109,3 +109,9 @@ node node_modules/typescript/bin/tsc --noEmit --project tsconfig.json
 3. **目录形态**：`ModuleBehavior.executionPaths`、目录条目 `executionPaths` / `measuredScopes`、摘要 `summary.paths` 逐路径统计；26 个模块的注册表对账保持不变。逐模块矩阵与正反例见 [module-catalog-matrix.md](../../docs/development/module-catalog-matrix.md#执行路径限制与实测范围m2-r-09a)，公共状态提案见 [proposal-catalog-status.md](proposal-catalog-status.md)。
 4. **复验读数**：`module-catalog.test.ts` 12 项通过；`plan` 路径 7 verified／1 limited／18 unverified，`legacy` 26 unverified；全量 Node 564 项、Python 契约 11 项、`vue-tsc` 与编辑器构建通过。重新运行 `scripts/enumerate-registry.mjs` 与 `scripts/check-measured-cases.mjs` 均退出 0。
 5. **交付包 README** 已由 09a 重建为 UTF-8，并注明包含按预期拒绝样本的渲染批次会返回退出码 1。
+
+## M1-06 目录证据订正（2026-12-06）
+
+- 复验指出枚举脚本硬编码旧分组阈值（23 内建／3 插件），并把 `anae.event-source` 误列在插件来源下。现改为从实际注册来源生成分组：插件组来自 `waveformPlugin.manifest.modules`，其余定义归内建 `baseDefinitions`；当前 **24 内建 + 3 随附插件 = 27 模块**。
+- `enumerate-registry.mjs` 输出新增 `groups`（按来源分组、每条含模块 ID@版本）与 `reconciliation`（分组计数相加、插件组与清单一致、每模块恰好一个来源、event-source 属于内建、模块 ID 唯一）；任一布尔对账失败时脚本退出码 1。
+- 复跑：`node work/m2-r-09/scripts/enumerate-registry.mjs`（调用方用 UTF-8 工具保存到 `work/m2-r-09/registry-enumeration.json`）；矩阵与目录测试引用同一份 JSON。

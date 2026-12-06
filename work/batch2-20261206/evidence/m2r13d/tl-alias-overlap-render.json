@@ -1,0 +1,19 @@
+{
+  "durationSeconds": 0.25,
+  "sampleRateHz": 48000,
+  "channels": 1,
+  "isolate": true,
+  "outputDir": "work/batch2-20261206/evidence/m2r13d/tl-alias-overlap-render",
+  "renders": [
+    {
+      "name": "canonical",
+      "mode": "formal",
+      "projectFile": "inputs/canonical-v4.json"
+    },
+    {
+      "name": "alias-overlap",
+      "mode": "formal",
+      "projectFile": "tl-alias-overlap-project.json"
+    }
+  ]
+}

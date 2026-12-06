@@ -46,3 +46,8 @@ M2-R 前置返修，待实施，估计 2–4 个工程日。Programmer 实施，
 - 在 `packages/anae-core/`、`packages/contracts/`、`packages/soundgraph/`、`packages/renderer-webaudio/` 和必要的模块注册入口补通用确定性事件链。实现至少一个可注册的定时触发生产者和现有 Gate 消费者可执行连线，统一离线与实时调度。具体模块和持久化字段先用失败样例判断。
 - 记录支持的事件类别、时间戳、同刻顺序、重复触发、事件数据、未连接、停播和重播。保留现有时间线触发语义以及 0.2.0 的兼容读取。越界时间、错误事件类型和未支持的行为要有诊断。
 - 用实际事件轨迹和 Gate 输出 WAV 核对触发时刻、顺序、重复、分发、停止与复播。旧时间线回归继续通过。交付后由 [M2-R-11](m2-r-soundgraph.md#m2-r-11-子图事件输入输出) 接通子图边界。
+
+- **目录证据订正，2026-12-06** 复验指出枚举脚本硬编码旧分组（23 内建/3 插件）并把 `anae.event-source` 误列为插件。现从实际注册来源生成分组：插件组来自 `waveformPlugin.manifest.modules`，其余归 `baseDefinitions`；当前 **24 个内建模块 ID + 3 个随附插件 = 27 个模块 ID（28 个注册定义，sample-player 有 0.1.0/0.2.0 两版）**。枚举输出新增 `groups`/`reconciliation` 与失败退出码，目录测试新增来源对账断言；原始数据与检查见 `work/m2-r-09/registry-enumeration.json`、`work/batch2-20261206/evidence/m1-06/catalog-reconciliation.json`。
+- **实现结果，2026-12-06** 新增内建 `anae.event-source@0.1.0`（`atSeconds`／`intervalSeconds`／`count`，确定性无载荷 trigger），Gate 同时消费时间线 trigger 与事件连线；离线渲染、试听、时长分析共用同一事件列表，同刻顺序为时间线先/连线后（后者生效）。事件轨迹：`work/batch2-20261206/evidence/m1-06/event-evidence.json`（12 项检查全过）；Chrome WAV：`wav-analysis.json`（event-driven 与 timeline-baseline、重复 3 次、扇出两 Gate 全部 byte-identical；重复渲染 sha 相同；PCM 窗口 0.1–0.7 s、重复窗口 0.1–0.2/0.3–0.4/0.5–0.6 s；未连接静音）。覆盖越界时间、错误来源类型、未连接、事件 payload 拒绝。`tests/anae-editor/event-connections.test.ts` 12 项通过；模块目录 26→27，plan 路径 9 verified／0 limited／18 unverified。提案见 [M1-06 事件连线](../../../../work/batch2-20261206/proposals/m1-06-event-connections.md)。
+
+- **第二批验收，2026-12-06** M1-06 的普通事件和模块目录独立复验通过。Developer A 批准第二批公共契约。 [复验与批准](../../m2-r-second-batch-closeout-review.md)

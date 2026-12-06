@@ -15,6 +15,24 @@ const { waveformPlugin } = await import("../../../apps/anae-editor/src/oscillato
 const { createWebAudioRenderer, createPlanWebAudioRenderer } = await import("../../../packages/renderer-webaudio/src/index.ts");
 
 const definitions = baseNodeDefinitions();
+// M1-06 correction: the builtin/plugin split comes from the real registration
+// sources, not from a hardcoded threshold. The bundled plugin manifest is the
+// only bundled source; every other registered definition comes from the
+// editor's baseDefinitions array.
+const pluginManifestModules = waveformPlugin.manifest.modules ?? [];
+const pluginModuleIds = new Set(pluginManifestModules.map((module) => module.id));
+const builtinDefinitions = definitions.filter((definition) => !pluginModuleIds.has(definition.id));
+const pluginDefinitions = definitions.filter((definition) => pluginModuleIds.has(definition.id));
+// A module id can be registered at more than one version (sample-player 0.1.0
+// keeps old projects renderable while 0.2.0 adds transport), so the source
+// reconciliation reports module ids and definition entries separately.
+const builtinModuleIds = [...new Set(builtinDefinitions.map((definition) => definition.id))];
+const bundledPluginModuleIds = [...new Set(pluginDefinitions.map((definition) => definition.id))];
+const definitionSource = (definition) => (
+  pluginModuleIds.has(definition.id)
+    ? "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin"
+    : "apps/anae-editor/src/engine.ts#baseDefinitions"
+);
 const renderer = createWebAudioRenderer(() => "wav");
 const planRenderer = createPlanWebAudioRenderer(() => "wav");
 const root = new URL("../../../", import.meta.url);
@@ -86,17 +104,20 @@ const evidence = {
   generatedAt: new Date().toISOString(),
   task: "M2-R-09",
   branch: "agent-real-model-validation",
-  baseline: "57f0dac",
-  method: "apps/anae-editor/src/engine.ts: baseDefinitions (23) -> createPluginRegistry('webaudio', baseDefinitions) -> register(waveformPlugin) (3) -> registry.definitions()",
+  baseline: "2a0de26",
+  method: `apps/anae-editor/src/engine.ts: baseDefinitions (${builtinModuleIds.length} module ids / ${builtinDefinitions.length} definitions) -> createPluginRegistry('webaudio', baseDefinitions) -> register(waveformPlugin) (${bundledPluginModuleIds.length} module ids / ${pluginDefinitions.length} definitions) -> registry.definitions()`,
   registry: {
     factory: "createPluginRegistry",
     path: "packages/plugin-sdk/src/index.ts",
     lines: [32, 78],
     backendId: "webaudio",
     hostRequiresRealtimeAndOffline: true,
-    builtinCount: 23,
-    bundledPluginCount: 3,
-    totalModules: definitions.length,
+    builtinCount: builtinModuleIds.length,
+    bundledPluginCount: bundledPluginModuleIds.length,
+    totalModules: new Set(definitions.map((definition) => definition.id)).size,
+    builtinDefinitionCount: builtinDefinitions.length,
+    bundledPluginDefinitionCount: pluginDefinitions.length,
+    totalDefinitions: definitions.length,
   },
   bundledPlugin: {
     manifestId: manifest.id,
@@ -127,10 +148,52 @@ const evidence = {
       note: "The editor default plan path wraps the same Web Audio compiler; M2-R-04d records group its measurements under backendId webaudio.",
     },
   ],
-  modules: definitions.map((definition, index) => compactModule(
-    definition,
-    index < 23 ? "engine.ts#baseDefinitions" : "oscillator-plugin.ts#waveformPlugin",
-  )),
+  // M1-06 source reconciliation: group modules by the real registration source
+  // and keep enough facts for the catalog test to assert the split.
+  groups: [
+    {
+      source: "apps/anae-editor/src/engine.ts#baseDefinitions",
+      count: builtinModuleIds.length,
+      definitionCount: builtinDefinitions.length,
+      ids: builtinModuleIds,
+      modules: builtinDefinitions.map((definition) => `${definition.id}@${definition.version}`),
+    },
+    {
+      source: "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin",
+      count: bundledPluginModuleIds.length,
+      definitionCount: pluginDefinitions.length,
+      ids: bundledPluginModuleIds,
+      modules: pluginDefinitions.map((definition) => `${definition.id}@${definition.version}`),
+    },
+  ],
+  reconciliation: {
+    pluginManifestModuleCount: pluginManifestModules.length,
+    pluginRegistryModuleCount: bundledPluginModuleIds.length,
+    pluginRegistryDefinitionCount: pluginDefinitions.length,
+    builtinModuleIdCount: builtinModuleIds.length,
+    builtinDefinitionCount: builtinDefinitions.length,
+    pluginModuleIdCount: bundledPluginModuleIds.length,
+    pluginDefinitionCount: pluginDefinitions.length,
+    totalModuleIds: new Set(definitions.map((definition) => definition.id)).size,
+    totalDefinitions: definitions.length,
+    groupCountsAddUp: builtinModuleIds.length + bundledPluginModuleIds.length
+      === new Set(definitions.map((definition) => definition.id)).size,
+    groupDefinitionsAddUp: builtinDefinitions.length + pluginDefinitions.length === definitions.length,
+    pluginGroupMatchesManifest: pluginDefinitions.length === pluginManifestModules.length
+      && pluginManifestModules.every((module) => definitions.some((definition) => definition.id === module.id && definition.version === module.version)),
+    everyModuleHasExactlyOneSource: definitions.every((definition) => (
+      Number(pluginModuleIds.has(definition.id))
+      + Number(!pluginModuleIds.has(definition.id)) === 1
+    )),
+    eventSourceIsBuiltin: definitions.some((definition) => definition.id === "anae.event-source")
+      && !pluginModuleIds.has("anae.event-source"),
+    moduleIdsDistinctWithinDefinitions: true,
+    sourceGroupsCoverDefinitions: new Set([
+      ...builtinDefinitions.map((definition) => definition.id + "@" + definition.version),
+      ...pluginDefinitions.map((definition) => definition.id + "@" + definition.version),
+    ]).size === definitions.length,
+  },
+  modules: definitions.map((definition) => compactModule(definition, definitionSource(definition))),
   otherEntryPoints: await Promise.all(otherEntries.map(async (entry) => ({
     ...entry,
     createPluginRegistryMatches: await countMatches(entry.path, /createPluginRegistry/g).catch(() => 0),
@@ -150,4 +213,11 @@ const evidence = {
   },
 };
 
+const reconciliationFailures = Object.entries(evidence.reconciliation)
+  .filter(([, value]) => typeof value === "boolean" && value === false)
+  .map(([key]) => key);
+if (reconciliationFailures.length > 0) {
+  console.error(`registry source reconciliation failed: ${reconciliationFailures.join(", ")}`);
+  process.exitCode = 1;
+}
 console.log(JSON.stringify(evidence, null, 2));

@@ -106,3 +106,24 @@ Web Audio 是首个实际后端。后续 Runtime 以能力报告和后端对照�
 图 Schema 仍使用 0.2.0，不为编辑器布局、名称、素材绑定或子图目录扩张。v4 工程包装使用 `fileVersion: 4`（`format: "anae-project"`），v3 保留为试用候选格式。图、封装、模块、插件 API 和命令流分别评审，实施阶段确定哪些一同变更。既有封闭 Schema 与示例不改写。0.1.0 与 0.2.0 的读入转换须保持模块版本、输出、端口、时序、参数、锁、素材身份和工程修订。以旧版进入的命令兼容会话保留现有规则。 [ADR 0005](../adr/0005-editor-project-subgraphs.md)
 
 迁移器输出新数据与诊断，损坏文件保留当前工程。无法验证的旧 `sampleId` 或缺失字节继续呈现缺素材。导出旧版只在语义能完整表示时允许。实施前准备基于相同浏览器、采样率和种子的旧工程 WAV 对照。版本、接口声明、Schema、示例、契约测试和消费者迁移说明在同一评审中更新。 [分阶段迁移和验收](../development/soundgraph-upgrade.md)
+
+## 第二批候选：事件连线、子图事件边界与嵌套（M1-06／M2-R-11／M2-R-12）
+
+- **M1-06 事件语义**：`anae.event-source@0.1.0` 是确定性定时生产者（`atSeconds`、`intervalSeconds`、`count`，输出无载荷 `event`）。Gate 同时消费 `graph.timeline` trigger 与事件连线；同刻顺序为时间线先、连线后（后者生效）；重复/分发/停播/复播按同一图快照重新编译。事件 payload 不支持：时间线事件出现 `payload`/`data` 字段时返回 `UNSUPPORTED_CAPABILITY`。SoundGraph 0.2.0 与工程 v4 不改；能力查询新增加性 `ExecutionCapabilities.nodeEvents`（`eventData.status: "unsupported"`）。
+- **M2-R-11 子图事件边界**：事件输入/输出端口通过既有端口映射展开；宿主事件连线与指向 call 事件输入的 timeline trigger 在展开时重写为内部事件目标，多目标按端口 targets 顺序生成稳定 `sge-` 事件 id。展开后是普通节点/连线/timeline，渲染器不需要子图专用分支。
+- **M2-R-12 嵌套与精确版本**：定义可按 `id@version` 精确引用其他定义，展开支持任意深度（默认 maxDepth 8、每定义 400 节点、总展开 2000 节点）。展平算法保持 `subgraphNodeId` 单层展开 ID 不变；新增 `expandSubgraphsWithSources` 返回 `SubgraphNodeSource[]`（展开节点 → 定义版本、实例路径、局部节点 ID），用于诊断与查询。参数/控制/事件/自动化沿实例树复合；递归与循环返回 `INVALID_GRAPH`，超限返回 `UNSUPPORTED_CAPABILITY`。
+- 以上均为候选：待 Developer A 评审 `anae.event-source` 定义、事件能力字段、`SubgraphNodeSource` API 与嵌套限制值；评审通过前不改现有已批准字段语义。
+
+## 第二批候选：子图内部采样（M2-R-13a）
+
+- 子图定义新增 **0.3.0**：在 0.2.0 字段基础上增加可选 `samples: readonly { localNodeId: Id; assetId: Id; name?: string }[]`，用于声明定义内部 `anae.sample-player` 节点引用的内容素材。0.1.0／0.2.0 的读取、保存与语义不变；0.2.0 定义中出现 sample-player 仍拒绝，0.3.0 定义必须为每个内部 sample-player 声明一条 samples 条目。
+- `assetId` 是内容身份（沿用 05f 的内容校验），素材字节与 assets 仍存于工程 v4 的 `assets`；定义只携带引用与传递依赖，工程封装**保持 v4**（旧读取器对 0.3.0 定义明确拒绝，不会静默丢字段；实测 0.2.0+samples 会被上一批读取器静默丢弃，因此不采用“0.2.0 + 可选字段”方案）。
+- 展开时按每个展开节点的定义来源注入会话 handle（`ExpandSubgraphOptions.sampleHandles`，key 为 `definitionId@version\0localNodeId`），引擎以 handle 解析素材；同一不可变 PCM 的两个实例各自持有独立 buffer source、参数与播放状态。素材缺失／未知 assetId／定义版本与 sample 声明不匹配在打开或执行准备阶段给出定位诊断。
+- 候选 API 变化：`ExpandSubgraphOptions.sampleHandles`；`openTrialEngine(graph, catalog, bindings, sampleAssets)` 第 4 参（向后兼容）；`SubgraphNodeSource` 保持 12 的字段，采样来源通过定义 0.3.0 的 samples 条目关联。均为候选，待 Developer A 评审后再进入公共契约。
+- 未覆盖：`anae.sample-player@0.2.0` transport（start/stop/loop/retrigger）未实现，13b 需评审后再补；嵌套定义的素材依赖闭包未完成（M2-R-12 遗留）。
+
+## 第二批收尾候选：嵌套深度、采样 transport 与会话素材（12a／13b／13c）
+
+- **M2-R-12a 深度语义**：嵌套深度按实际实例深度 + 定义子树高度判定，与定义目录顺序、缓存复用和兄弟实例共用依赖无关；默认 `maxDepth 8`（含根的 9 层链在边界内，10 层链在两种目录顺序下都拒绝）。展平缓存只保存与实例深度无关的子树结果，使用时重新核对整条子树。
+- **M2-R-13b 采样 transport**：新增 `anae.sample-player@0.2.0`（`start`/`stop` event 输入、`loop` 0/1 参数）。无 start 连线时保持 0.1.0 的自动开始行为；start 触发播放、stop 停止、loop 循环到 stop 或渲染窗口结束、再次 start 复播；同刻顺序沿用 M1-06（时间线先、连线后）。0.1.0 定义与旧 v4 工程保持原行为；同一 PCM 的多个实例状态相互独立。
+- **M2-R-13c 会话素材规则**：打开 v4 工程时，宿主采样绑定与 0.3.0 定义内部 `samples[]` 只从本文件 embedded assets 解析，不读取会话中其他工程留下的素材缓存；缺素材在冷/热会话给出同一诊断（打开提示 + 渲染定位 `INVALID_GRAPH`）。另存 v4 时按全部定义（含多层嵌套）的 `samples[]` 闭包嵌入 assets。候选纯函数 `resolveFormalProjectSampleUsage(project, resolvedAssets)` 位于编辑器工程模块，供打开路径、证据渲染装置和测试共用。M2-R-13d 补充：v4 内嵌素材的**声明 ID 是文件内别名**，解析范围是本文件已核对素材；查找顺序为“本文件声明 ID → 本文件内容 ID”，同一内容被多个声明 ID 引用时只登记一个内容 ID，另存时槽与 binding 归一为内容 ID；不读取会话素材缓存，真正缺素材的冷/热诊断保持一致。

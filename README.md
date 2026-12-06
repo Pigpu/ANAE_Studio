@@ -16,6 +16,8 @@ ANAE Literature Review and Technical Report：https://persona.yuris.top/entry/30
 
 ## Repository status
 
+M2-R development continues on [`soundgraph`](https://github.com/cks-aoba/ANAE_Studio/tree/soundgraph). The [branch and milestone guide](docs/development/github-branches.md) maps GitHub branches to the development plan.
+
 The browser editor is the current ANAE Studio prototype and the default application. It edits SoundGraph projects, previews the actual stereo output with peak, waveform and spectrum monitoring, and exports WAV or MP3. Projects can carry their WAV and MP3 assets. The [SoundGraph upgrade proposal](docs/development/soundgraph-upgrade.md) is under review. The [status page](docs/STATUS.md) records verification and open issues.
 
 ## Try the ANAE editor

@@ -1,0 +1,256 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r12-inner-gate",
+    "version": "0.1.0",
+    "description": "Gate with audio and event ports",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "openIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "open"
+          }
+        ]
+      },
+      {
+        "id": "closeIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "close"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "gate",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "gate",
+        "moduleId": "anae.gate",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      }
+    ],
+    "connections": []
+  },
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r12-inner-gain",
+    "version": "0.1.0",
+    "description": "Gain with a public level parameter and a control input",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "gain",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "mod",
+        "kind": "control",
+        "targets": [
+          {
+            "nodeId": "gain",
+            "portId": "modulationIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "gain",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [
+      {
+        "id": "level",
+        "description": "Level",
+        "unit": "linear",
+        "minimum": 0,
+        "maximum": 2,
+        "default": 0.5,
+        "automatable": true,
+        "targets": [
+          {
+            "nodeId": "gain",
+            "parameterId": "gain",
+            "scale": 0.5,
+            "offset": 0
+          }
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "id": "gain",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.5
+        }
+      }
+    ],
+    "connections": []
+  },
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r12-outer-gate",
+    "version": "0.1.0",
+    "description": "First level wrapping the inner gate",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "inner",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "openIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "inner",
+            "portId": "openIn"
+          }
+        ]
+      },
+      {
+        "id": "closeIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "inner",
+            "portId": "closeIn"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "inner",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "inner",
+        "moduleId": "anae.subgraph.m2r12-inner-gate",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      }
+    ],
+    "connections": []
+  },
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r12-outer-gain",
+    "version": "0.1.0",
+    "description": "First level wrapping the inner gain; composes scale and offset",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "inner",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "mod",
+        "kind": "control",
+        "targets": [
+          {
+            "nodeId": "inner",
+            "portId": "mod"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "inner",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [
+      {
+        "id": "outerLevel",
+        "description": "Outer level",
+        "unit": "linear",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.2,
+        "automatable": true,
+        "targets": [
+          {
+            "nodeId": "inner",
+            "parameterId": "level",
+            "scale": 1,
+            "offset": 0.2
+          }
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "id": "inner",
+        "moduleId": "anae.subgraph.m2r12-inner-gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      }
+    ],
+    "connections": []
+  }
+]

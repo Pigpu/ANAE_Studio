@@ -1,0 +1,53 @@
+{
+  "card": "M2-R-13d embedded old-id remapping",
+  "generatedAt": "2026-12-06T17:41:57+0800",
+  "declaredId": "local-1234567890abcdef",
+  "contentId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+  "readings": {
+    "formalPairs": [
+      {
+        "pair": "alias-simple",
+        "byteIdentical": true
+      },
+      {
+        "pair": "alias-nested",
+        "byteIdentical": true
+      },
+      {
+        "pair": "alias-host",
+        "byteIdentical": true
+      },
+      {
+        "pair": "alias-multi",
+        "byteIdentical": true
+      }
+    ],
+    "canonicalSha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4",
+    "aliasWavSha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4",
+    "uiLoadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "uiSlotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "savedAssets": 1,
+    "missingColdErrorCode": "INVALID_GRAPH"
+  },
+  "checks": {
+    "formalAliasPairsByteIdentical": true,
+    "formalSourceFilesUnchanged": true,
+    "uiAliasRendersLikeContentId": true,
+    "uiSavedReopensLikeCanonical": true,
+    "uiNestedAliasMatches": true,
+    "uiHostAliasMatches": true,
+    "uiMultiAliasMatches": true,
+    "uiMultiAliasDeduped": true,
+    "uiOriginalFilesUnchanged": true,
+    "techLeaderProbeAliasRenders": true,
+    "techLeaderProbeSameHashAsCanonical": true,
+    "techLeaderProbeSlotsNormalized": true,
+    "missingColdIsLocated": true,
+    "missingWarmMatchesCold": true
+  },
+  "allPassed": true
+}

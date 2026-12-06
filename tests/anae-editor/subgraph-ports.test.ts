@@ -599,7 +599,7 @@ test('declared audio channel policy rejects a stereo source into a mono input an
   if (!expanded.ok) assert.match(expanded.error.message, /channel-incompatible/);
 });
 
-test('control ports are carried through expansion and event ports wait for M2-R-11', () => {
+test('control ports are carried through expansion and timeline events cross the event boundary', () => {
   const definition: SubgraphDefinitionV2 = {
     schemaVersion: '0.2.0',
     id: 'anae.subgraph.control-check',
@@ -659,12 +659,14 @@ test('control ports are carried through expansion and event ports wait for M2-R-
     timeline: [{ id: 'open-call', type: 'trigger', timeSeconds: 0.1, target: { nodeId: 'call', portId: 'open' } }],
     output: { nodeId: 'call', portId: 'audioOut' },
   };
-  const rejected = expandSubgraphs(hostWithTimeline, [eventDefinition], controlsDefinitions);
-  assert.equal(rejected.ok, false);
-  if (!rejected.ok) {
-    assert.equal(rejected.error.code, 'UNSUPPORTED_CAPABILITY');
-    assert.match(rejected.error.message, /M2-R-11/);
-  }
+  // M2-R-11: the timeline event crosses the boundary and targets the internal gate.
+  const crossed = expandSubgraphs(hostWithTimeline, [eventDefinition], controlsDefinitions);
+  assert.equal(crossed.ok, true);
+  if (!crossed.ok) return;
+  const expandedGate = subgraphNodeId('call', 'gate');
+  assert.deepEqual(crossed.value.timeline, [{
+    id: 'open-call', type: 'trigger', timeSeconds: 0.1, target: { nodeId: expandedGate, portId: 'open' },
+  }]);
 });
 
 test('legacy 0.1.0 definitions still expand and normalize to the port model', () => {

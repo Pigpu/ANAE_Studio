@@ -1,0 +1,682 @@
+{
+  "schemaVersion": "anae-m2r13-probe/v1",
+  "generatedAt": "2026-12-06T11:09:24.096Z",
+  "environment": {
+    "node": "v24.18.0",
+    "platform": "win32 x64",
+    "repoRoot": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-batch2-release-tl-20261206",
+    "moduleCount": 28,
+    "registryHasSamplePlayerVersions": [
+      "0.1.0",
+      "0.2.0"
+    ]
+  },
+  "inputs": {
+    "sampleAssetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+    "files": {
+      "v1": "53b48d776f6a7329d1462ef5d410d5322bf610bc95566125c1d74b1f31b4a6db",
+      "v2": "c77f7e255ea82d29b1698cae8f12067ccf096180e8073e79e19b254562a2d2a6",
+      "v3Trial": "43eed9c7bfa1a39abdb003afa237da847e6a146ec82ed592d125272c0bb4e06a",
+      "v3Lossy": "b393eb43641806c34c7b2dd7353ea34830527173e02b65928aa514075826c719",
+      "oldV4": "69fb5826b271877a044dd091882e6700b68756e4370bc5415524f7b78f00a0d7",
+      "newV4": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f",
+      "mixedV4": "ed98f39a8944b52bb6330b32e56fc31c28b57f263dde529b05b0b259dabe4a7b"
+    }
+  },
+  "definitionValidation": [
+    {
+      "name": "0.3.0 with a bound sample slot",
+      "ok": true
+    },
+    {
+      "name": "0.3.0 with an unbound sample slot (authoring)",
+      "ok": true
+    },
+    {
+      "name": "sample-player node without a samples entry",
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 local sample-player node hit has no samples entry; declare the slot even when it is intentionally unbound."
+    },
+    {
+      "name": "samples entry for a non-sample node",
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 sample entry points at local node gain (anae.gain), which is not an anae.sample-player."
+    },
+    {
+      "name": "duplicate samples entry",
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 declares samples for node hit twice."
+    },
+    {
+      "name": "samples entry for a missing local node",
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 sample entry references missing local node ghost."
+    },
+    {
+      "name": "assetId is not a content identity",
+      "ok": false,
+      "code": "INVALID_SCHEMA",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 samples[0].assetId is not a content identity (expected a 64-character lowercase SHA-256 or the local- fingerprint)."
+    },
+    {
+      "name": "0.2.0 definition with a sample-player node",
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 local node hit is an anae.sample-player; schemaVersion 0.2.0 cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples."
+    }
+  ],
+  "expansion": {
+    "nodes": [
+      {
+        "expandedNodeId": "sg-a-hit-72a66f99a4c1602e",
+        "instancePath": [
+          "a"
+        ],
+        "localNodeId": "hit",
+        "definition": "anae.subgraph.m2r13-impact@0.3.0",
+        "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+        "handle": 1,
+        "sampleIdParameter": 1
+      },
+      {
+        "expandedNodeId": "sg-b-hit-d31de4e002158597",
+        "instancePath": [
+          "b"
+        ],
+        "localNodeId": "hit",
+        "definition": "anae.subgraph.m2r13-impact@0.3.0",
+        "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+        "handle": 1,
+        "sampleIdParameter": 1
+      }
+    ],
+    "gainParametersByInstance": {
+      "a": 0.25,
+      "b": 1
+    },
+    "missingMaterialDiagnostic": {
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph call a internal sample node hit (definition anae.subgraph.m2r13-impact@0.3.0, instance path a) needs content 25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74, which is not available in this session; embed the asset in the project or import the same bytes first."
+    }
+  },
+  "rendering": {
+    "mixed": {
+      "result": {
+        "ok": true
+      },
+      "sources": [
+        {
+          "started": true,
+          "stopped": true,
+          "channels": 1,
+          "frames": 12000,
+          "sampleRate": 48000,
+          "contentSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        },
+        {
+          "started": true,
+          "stopped": true,
+          "channels": 1,
+          "frames": 12000,
+          "sampleRate": 48000,
+          "contentSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        }
+      ],
+      "gainSchedules": [
+        [
+          {
+            "kind": "set",
+            "value": 0,
+            "time": 0
+          },
+          {
+            "kind": "ramp",
+            "value": 1,
+            "time": 0.008
+          },
+          {
+            "kind": "set",
+            "value": 1,
+            "time": 0.242
+          },
+          {
+            "kind": "ramp",
+            "value": 0,
+            "time": 0.25
+          }
+        ],
+        [
+          {
+            "kind": "set",
+            "value": 0.25,
+            "time": 0
+          }
+        ],
+        [
+          {
+            "kind": "set",
+            "value": 1,
+            "time": 0
+          }
+        ]
+      ]
+    },
+    "isolated": {
+      "a": {
+        "result": {
+          "ok": true
+        },
+        "sources": [
+          {
+            "started": true,
+            "stopped": true,
+            "channels": 1,
+            "frames": 12000,
+            "sampleRate": 48000,
+            "contentSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          }
+        ],
+        "gainSchedules": [
+          [
+            {
+              "kind": "set",
+              "value": 0,
+              "time": 0
+            },
+            {
+              "kind": "ramp",
+              "value": 1,
+              "time": 0.008
+            },
+            {
+              "kind": "set",
+              "value": 1,
+              "time": 0.242
+            },
+            {
+              "kind": "ramp",
+              "value": 0,
+              "time": 0.25
+            }
+          ],
+          [
+            {
+              "kind": "set",
+              "value": 0.25,
+              "time": 0
+            }
+          ]
+        ]
+      },
+      "b": {
+        "result": {
+          "ok": true
+        },
+        "sources": [
+          {
+            "started": true,
+            "stopped": true,
+            "channels": 1,
+            "frames": 12000,
+            "sampleRate": 48000,
+            "contentSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          }
+        ],
+        "gainSchedules": [
+          [
+            {
+              "kind": "set",
+              "value": 0,
+              "time": 0
+            },
+            {
+              "kind": "ramp",
+              "value": 1,
+              "time": 0.008
+            },
+            {
+              "kind": "set",
+              "value": 1,
+              "time": 0.242
+            },
+            {
+              "kind": "ramp",
+              "value": 0,
+              "time": 0.25
+            }
+          ],
+          [
+            {
+              "kind": "set",
+              "value": 1,
+              "time": 0
+            }
+          ]
+        ]
+      }
+    },
+    "duration": {
+      "ok": true
+    },
+    "durationValue": {
+      "kind": "finite",
+      "seconds": 0.25
+    }
+  },
+  "expectedFailures": {
+    "missingMaterial": {
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph call a internal sample node hit (definition anae.subgraph.m2r13-impact@0.3.0, instance path a) needs content 25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74, which is not available in this session; embed the asset in the project or import the same bytes first."
+    },
+    "legacyVersion": {
+      "ok": false,
+      "code": "INVALID_GRAPH",
+      "message": "Subgraph definition anae.subgraph.m2r13-impact@0.3.0 local node hit is an anae.sample-player; call a uses a definition version that cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples."
+    },
+    "trialReader": {
+      "ok": true
+    }
+  },
+  "migration": {
+    "results": [
+      {
+        "name": "v1 legacy reads and migrates to v4",
+        "ok": true
+      },
+      {
+        "name": "v2 legacy reads and migrates to v4",
+        "ok": true
+      },
+      {
+        "name": "a legal v3 candidate migrates to v4",
+        "ok": true
+      },
+      {
+        "name": "a lossy v3 candidate is rejected with the retained sample node path",
+        "ok": true
+      },
+      {
+        "name": "an old v4 project with top-level samples opens unchanged",
+        "ok": true
+      },
+      {
+        "name": "a new v4 project with 0.3.0 definition samples opens",
+        "ok": true
+      },
+      {
+        "name": "mixed 0.2.0 and 0.3.0 definitions open together",
+        "ok": true
+      }
+    ],
+    "hashesBefore": {
+      "v1": "53b48d776f6a7329d1462ef5d410d5322bf610bc95566125c1d74b1f31b4a6db",
+      "v2": "c77f7e255ea82d29b1698cae8f12067ccf096180e8073e79e19b254562a2d2a6",
+      "v3Trial": "43eed9c7bfa1a39abdb003afa237da847e6a146ec82ed592d125272c0bb4e06a",
+      "v3Lossy": "b393eb43641806c34c7b2dd7353ea34830527173e02b65928aa514075826c719",
+      "oldV4": "69fb5826b271877a044dd091882e6700b68756e4370bc5415524f7b78f00a0d7",
+      "newV4": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f",
+      "mixedV4": "ed98f39a8944b52bb6330b32e56fc31c28b57f263dde529b05b0b259dabe4a7b"
+    },
+    "hashesAfter": {
+      "v1": "53b48d776f6a7329d1462ef5d410d5322bf610bc95566125c1d74b1f31b4a6db",
+      "v2": "c77f7e255ea82d29b1698cae8f12067ccf096180e8073e79e19b254562a2d2a6",
+      "v3Trial": "43eed9c7bfa1a39abdb003afa237da847e6a146ec82ed592d125272c0bb4e06a",
+      "v3Lossy": "b393eb43641806c34c7b2dd7353ea34830527173e02b65928aa514075826c719",
+      "oldV4": "69fb5826b271877a044dd091882e6700b68756e4370bc5415524f7b78f00a0d7",
+      "newV4": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f",
+      "mixedV4": "ed98f39a8944b52bb6330b32e56fc31c28b57f263dde529b05b0b259dabe4a7b"
+    },
+    "originalHashesUnchanged": true
+  },
+  "cleanSession": {
+    "hot": {
+      "assetCount": 1,
+      "sources": [
+        {
+          "frames": 12000,
+          "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        },
+        {
+          "frames": 12000,
+          "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        }
+      ],
+      "result": {
+        "ok": true
+      }
+    },
+    "cold": {
+      "assetCount": 1,
+      "sources": [
+        {
+          "frames": 12000,
+          "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        },
+        {
+          "frames": 12000,
+          "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+        }
+      ],
+      "result": {
+        "ok": true
+      }
+    },
+    "projectHash": "8925184bb1e2b182578bb64b7b73a100128e1d553b2bff31df6c5e9b04c38980"
+  },
+  "checks": [
+    {
+      "name": "definition validation: 0.3.0 with a bound sample slot",
+      "ok": true,
+      "expected": "accepted",
+      "actual": {
+        "ok": true
+      }
+    },
+    {
+      "name": "definition validation: 0.3.0 with an unbound sample slot (authoring)",
+      "ok": true,
+      "expected": "accepted",
+      "actual": {
+        "ok": true
+      }
+    },
+    {
+      "name": "definition validation: sample-player node without a samples entry",
+      "ok": true,
+      "expected": "INVALID_GRAPH matching /has no samples entry/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 local sample-player node hit has no samples entry; declare the slot even when it is intentionally unbound."
+      }
+    },
+    {
+      "name": "definition validation: samples entry for a non-sample node",
+      "ok": true,
+      "expected": "INVALID_GRAPH matching /not an anae\\.sample-player/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 sample entry points at local node gain (anae.gain), which is not an anae.sample-player."
+      }
+    },
+    {
+      "name": "definition validation: duplicate samples entry",
+      "ok": true,
+      "expected": "INVALID_GRAPH matching /twice/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 declares samples for node hit twice."
+      }
+    },
+    {
+      "name": "definition validation: samples entry for a missing local node",
+      "ok": true,
+      "expected": "INVALID_GRAPH matching /missing local node/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 sample entry references missing local node ghost."
+      }
+    },
+    {
+      "name": "definition validation: assetId is not a content identity",
+      "ok": true,
+      "expected": "INVALID_SCHEMA matching /content identity/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_SCHEMA",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 samples[0].assetId is not a content identity (expected a 64-character lowercase SHA-256 or the local- fingerprint)."
+      }
+    },
+    {
+      "name": "definition validation: 0.2.0 definition with a sample-player node",
+      "ok": true,
+      "expected": "INVALID_GRAPH matching /Upgrade the definition to schemaVersion 0\\.3\\.0/",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph anae.subgraph.m2r13-impact@0.3.0 local node hit is an anae.sample-player; schemaVersion 0.2.0 cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples."
+      }
+    },
+    {
+      "name": "project reader locates a bad definition assetId",
+      "ok": true,
+      "expected": "INVALID_SCHEMA with samples[0].assetId",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_SCHEMA",
+        "message": "subgraphDefinitions[0].samples[0].assetId is not a content identity"
+      }
+    },
+    {
+      "name": "two calls expand to two independent sample nodes sharing one handle",
+      "ok": true,
+      "expected": "2 distinct expanded ids, one handle injected into both sampleId parameters",
+      "actual": [
+        {
+          "expandedNodeId": "sg-a-hit-72a66f99a4c1602e",
+          "instancePath": [
+            "a"
+          ],
+          "localNodeId": "hit",
+          "definition": "anae.subgraph.m2r13-impact@0.3.0",
+          "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+          "handle": 1,
+          "sampleIdParameter": 1
+        },
+        {
+          "expandedNodeId": "sg-b-hit-d31de4e002158597",
+          "instancePath": [
+            "b"
+          ],
+          "localNodeId": "hit",
+          "definition": "anae.subgraph.m2r13-impact@0.3.0",
+          "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+          "handle": 1,
+          "sampleIdParameter": 1
+        }
+      ]
+    },
+    {
+      "name": "definition public parameters map independently per instance",
+      "ok": true,
+      "expected": {
+        "a": 0.25,
+        "b": 1
+      },
+      "actual": {
+        "a": 0.25,
+        "b": 1
+      }
+    },
+    {
+      "name": "each expanded sample node reports its exact instance path",
+      "ok": true,
+      "expected": [
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ],
+      "actual": [
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ]
+    },
+    {
+      "name": "missing session material is rejected with definition, path and local node",
+      "ok": true,
+      "expected": "INVALID_GRAPH naming call a / impact@0.3.0 / hit / instance path a / assetId",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph call a internal sample node hit (definition anae.subgraph.m2r13-impact@0.3.0, instance path a) needs content 25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74, which is not available in this session; embed the asset in the project or import the same bytes first."
+      }
+    },
+    {
+      "name": "authoring read opens the same graph without injecting a handle",
+      "ok": true,
+      "expected": "accepted, no sampleId injected",
+      "actual": {
+        "ok": true
+      }
+    },
+    {
+      "name": "mixed render creates one buffer source per instance and reports the sample duration",
+      "ok": true,
+      "expected": {
+        "sources": 2,
+        "duration": {
+          "kind": "finite",
+          "seconds": 0.25
+        }
+      },
+      "actual": {
+        "render": {
+          "ok": true
+        },
+        "sources": 2,
+        "duration": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "isolated instances render one source each with their own gain",
+      "ok": true,
+      "expected": {
+        "aSources": 1,
+        "bSources": 1
+      },
+      "actual": {
+        "a": {
+          "ok": true
+        },
+        "b": {
+          "ok": true
+        },
+        "aSources": 1,
+        "bSources": 1
+      }
+    },
+    {
+      "name": "a project whose definition material is missing opens but refuses to render",
+      "ok": true,
+      "expected": "INVALID_GRAPH locating the definition sample slot",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph call a internal sample node hit (definition anae.subgraph.m2r13-impact@0.3.0, instance path a) needs content 25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74, which is not available in this session; embed the asset in the project or import the same bytes first."
+      }
+    },
+    {
+      "name": "a 0.2.0 definition with a sample-player node is rejected with an upgrade hint",
+      "ok": true,
+      "expected": "INVALID_GRAPH with migration hint",
+      "actual": {
+        "ok": false,
+        "code": "INVALID_GRAPH",
+        "message": "Subgraph definition anae.subgraph.m2r13-impact@0.3.0 local node hit is an anae.sample-player; call a uses a definition version that cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples."
+      }
+    },
+    {
+      "name": "the v3 trial reader expands a sample definition in authoring mode",
+      "ok": true,
+      "expected": "accepted (no assets loaded, no execution)",
+      "actual": {
+        "ok": true
+      }
+    },
+    {
+      "name": "migration: v1 legacy reads and migrates to v4",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: v2 legacy reads and migrates to v4",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: a legal v3 candidate migrates to v4",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: a lossy v3 candidate is rejected with the retained sample node path",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: an old v4 project with top-level samples opens unchanged",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: a new v4 project with 0.3.0 definition samples opens",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: mixed 0.2.0 and 0.3.0 definitions open together",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "migration: every input file hash is unchanged after reading",
+      "ok": true,
+      "expected": true,
+      "actual": true
+    },
+    {
+      "name": "clean session reload renders identical sample content from the same file bytes",
+      "ok": true,
+      "expected": "identical source PCM hashes, same project hash",
+      "actual": {
+        "hot": [
+          {
+            "frames": 12000,
+            "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          },
+          {
+            "frames": 12000,
+            "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          }
+        ],
+        "cold": [
+          {
+            "frames": 12000,
+            "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          },
+          {
+            "frames": 12000,
+            "channelSha256": "fce1702ecf9123b545c70dfded502a370845fc3454e9839df5aaa284d66cf6b3"
+          }
+        ],
+        "projectHashStable": true
+      }
+    }
+  ],
+  "allPassed": true
+}

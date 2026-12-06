@@ -1,9 +1,10 @@
 import type { Id, NodeDefinition, Result, SoundGraph } from '../../../packages/contracts/src/index.ts';
-import type { SubgraphDefinition } from '../../../packages/soundgraph/src/index.ts';
+import { subgraphSampleBindings, type SubgraphDefinition } from '../../../packages/soundgraph/src/index.ts';
 import {
   parseCandidateProject, type CandidateLayoutPoint, type CandidateProject,
 } from "./subgraph-project.ts";
 import { parseProjectMetadata } from "./project-file.ts";
+import type { SampleAsset, SampleBinding } from "./samples.ts";
 
 export const formalFormat = 'anae-project';
 export const formalFileVersion = 4;
@@ -48,7 +49,7 @@ export function migrateTrialToFormal(trial: CandidateProject): Result<FormalProj
     const sampleNode = definition.nodes.find(node => node.moduleId === 'anae.sample-player');
     if (sampleNode !== undefined) {
       return failure(
-        `Subgraph definition ${definition.id}@${definition.version} local node ${sampleNode.id} is an anae.sample-player; call ${call.id} cannot be migrated because the first subgraph scope does not support sample nodes inside a definition.`,
+        `Subgraph definition ${definition.id}@${definition.version} local node ${sampleNode.id} is an anae.sample-player; call ${call.id} cannot be migrated because the v3 trial candidate has no asset bytes or sample binding for internal samples. Keep the material and save as a v4 formal project with schemaVersion 0.3.0 definitions.`,
       );
     }
   }
@@ -102,6 +103,124 @@ export function migrateLegacyToFormal(project: LegacyProjectLike): FormalProject
     sampleBindings: clone(project.sampleBindings ?? {}),
     assets: clone(project.assets ?? []),
     subgraphDefinitions: [],
+  };
+}
+
+/**
+ * M2-R-13: the content identities a v4 project must embed because its subgraph
+ * definitions reference them. Deduplicated in definition order; every id is
+ * used by at least one sample slot, so saving must not drop it.
+ */
+export function definitionSampleAssetIds(definitions: readonly SubgraphDefinition[]): readonly Id[] {
+  const ids: Id[] = [];
+  const seen = new Set<Id>();
+  for (const definition of definitions) {
+    for (const sample of subgraphSampleBindings(definition)) {
+      if (sample.assetId === undefined || seen.has(sample.assetId)) continue;
+      seen.add(sample.assetId);
+      ids.push(sample.assetId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * M2-R-13: rewrite definition sample slots from a declared asset id to the
+ * content id the session actually resolved (05f placeholder-id compatibility).
+ * Only in-memory values change; the source file is never modified.
+ */
+export function remapDefinitionSampleAssets(
+  definitions: readonly SubgraphDefinition[],
+  resolved: ReadonlyMap<string, { readonly assetId: string }>,
+): readonly SubgraphDefinition[] {
+  return definitions.map(definition => {
+    if (definition.schemaVersion !== "0.3.0" || definition.samples === undefined) return definition;
+    return {
+      ...definition,
+      samples: definition.samples.map(sample => {
+        if (sample.assetId === undefined) return sample;
+        const asset = resolved.get(sample.assetId);
+        return asset === undefined || asset.assetId === sample.assetId
+          ? sample
+          : { ...sample, assetId: asset.assetId };
+      }),
+    };
+  });
+}
+
+/**
+ * M2-R-13c: resolve the sample usage of one formal project from the bytes that
+ * project itself embedded. The helper is deliberately pure and has no access to
+ * the session sample cache, so a missing asset gives the same result in a cold
+ * page and in a page that previously opened a complete project. Material that a
+ * v4 file references but does not embed stays missing; the renderer then
+ * reports the usual located INVALID_GRAPH.
+ */
+export interface FormalProjectSampleUsage {
+  readonly nodes: SoundGraph["nodes"];
+  readonly bindings: ReadonlyMap<Id, SampleAsset>;
+  readonly resolvedBindings: Readonly<Record<Id, SampleBinding>>;
+  readonly remappedDefinitions: readonly SubgraphDefinition[];
+  readonly trialSampleAssets: ReadonlyMap<Id, SampleAsset>;
+  readonly missingBinding?: string;
+  readonly missingInternalSamples: readonly Id[];
+}
+
+export function resolveFormalProjectSampleUsage(
+  project: FormalProject,
+  resolvedAssets: ReadonlyMap<Id, SampleAsset>,
+): FormalProjectSampleUsage {
+  // File references can use declared aliases or content ids. Both indexes
+  // contain only assets decoded from the current file.
+  const resolvedByContent = new Map<Id, SampleAsset>();
+  for (const asset of resolvedAssets.values()) resolvedByContent.set(asset.assetId, asset);
+  const resolveAsset = (declaredId: Id): SampleAsset | undefined => (
+    resolvedAssets.get(declaredId) ?? resolvedByContent.get(declaredId)
+  );
+  const formalBindings = project.sampleBindings as Readonly<Record<Id, Partial<SampleBinding>>>;
+  const bindings = new Map<Id, SampleAsset>();
+  const resolvedBindings: Record<Id, SampleBinding> = {};
+  let missingBinding: string | undefined;
+  const nodes = project.graph.nodes.map((node) => {
+    if (node.moduleId !== "anae.sample-player") return node;
+    const binding = formalBindings[node.id];
+    if (binding === undefined) return node;
+    const declaredId = typeof binding.assetId === "string" ? binding.assetId : "";
+    const asset = declaredId.length === 0 ? undefined : resolveAsset(declaredId);
+    if (asset === undefined) {
+      missingBinding = `${node.id} 绑定的素材 ${binding.name || declaredId || "?"}`;
+      return node;
+    }
+    resolvedBindings[node.id] = {
+      assetId: asset.assetId,
+      name: typeof binding.name === "string" && binding.name.length > 0 ? binding.name : asset.name,
+      sampleRate: asset.sampleRate,
+      durationSeconds: asset.durationSeconds,
+      channels: asset.channels.length,
+    };
+    bindings.set(node.id, asset);
+    return { ...node, parameters: { ...node.parameters, sampleId: asset.handle } };
+  });
+  // Resolve each original slot reference once. A verified content id can
+  // also be a file alias for different bytes, so keep the resolved asset
+  // when rewriting the slots and populating the content-keyed runtime map.
+  const assetsBySlotReference = new Map<Id, SampleAsset>();
+  const trialSampleAssets = new Map<Id, SampleAsset>();
+  const missingInternalSamples: Id[] = [];
+  for (const reference of definitionSampleAssetIds(project.subgraphDefinitions)) {
+    const asset = resolveAsset(reference);
+    if (asset === undefined) {
+      missingInternalSamples.push(reference);
+      continue;
+    }
+    assetsBySlotReference.set(reference, asset);
+    trialSampleAssets.set(asset.assetId, asset);
+  }
+  const remappedDefinitions = remapDefinitionSampleAssets(project.subgraphDefinitions, assetsBySlotReference);
+  return {
+    nodes, bindings, resolvedBindings, remappedDefinitions, trialSampleAssets,
+    ...(missingBinding === undefined ? {} : { missingBinding }),
+    missingInternalSamples,
   };
 }
 

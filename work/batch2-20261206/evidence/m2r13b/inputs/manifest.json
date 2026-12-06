@@ -1,0 +1,42 @@
+{
+  "generatedBy": "work/batch2-20261206/tools/build-m2r13b-cases.mts",
+  "sample": {
+    "file": "inputs/m2r13b-hit.wav",
+    "assetId": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+    "bytes": 9644,
+    "sampleRateHz": 48000,
+    "durationSeconds": 0.1
+  },
+  "legacySample": {
+    "file": "inputs/m2r13-hit-13a.wav",
+    "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+    "bytes": 24044,
+    "source": "work/batch2-20261206/evidence/m2r13/inputs/m2r13-hit.wav"
+  },
+  "cases": {
+    "flat-independent-v4.json": "1d300ce04ce306f94aa088e44bda803422060739f4c9695d9ad14b2164fab3bf",
+    "flat-independent-a-v4.json": "d441b7a9dd447d4786787a21cd24fb8998df96de525d9986afc25f041048df00",
+    "flat-independent-b-v4.json": "80f7b4cb264cb90e63fcfcc1f0982b26523d4361a5df484769b11869591634d6",
+    "flat-loop-v4.json": "4b89567901f9d55fe961df3f9ac3450d0125c9b4163a20c62ac24185559776df",
+    "flat-replay-v4.json": "0e97585e589dcda7fa1ab0140adef82fa9bdd07a4aeb367a5988f938e885bd00",
+    "wrapped-independent-v4.json": "9e7856ca438a7463accf779c64fa746ca8420c3ed3c096920c669a34bf67e7e1",
+    "autoplay-020-v4.json": "25e05e1ca1af2492e0e5418007d11836829faabc207a494b437c0ec153d83aa5",
+    "same-instant-v4.json": "67cf39006dca076216376333092d2f833024486637cc4365088b5b7babebbe24"
+  },
+  "inputs": {
+    "m2r13b-hit.wav": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+    "m2r13-hit-13a.wav": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+    "flat-independent-v4.json": "44b76d48892f00baa0d5b63fd09ce23b60392743e528bd48857fd9c4a06fbc3a",
+    "flat-independent-a-v4.json": "059e060a19f222f2a92b8fd7c622039ddd213b0e21e5ebab1424337158cbccf3",
+    "flat-independent-b-v4.json": "bb946ac6175437ae4f18b7daf4c85543e5726d592074751b13ce19d1c93b3429",
+    "flat-loop-v4.json": "d000d5d5f90e43063c8e78e0ad7e253c172d81af0595904db757527cf5640490",
+    "flat-replay-v4.json": "4764d9bbda5f8fe8d8f8779fd7a4678f361309d7267cf07bd7b18ed344855662",
+    "wrapped-independent-v4.json": "1d1ed2e5f27a1a7f403c4fc92184e27d3b5232e34c552b3b57b4ac1344ace3eb",
+    "autoplay-020-v4.json": "0e73e6847713db187b797ab2a2e68e8f06700e8ff77ff61d148a5856d525c0e3",
+    "same-instant-v4.json": "8d62ea2d8d042ccebc6934e8d961c2d291af8a485990bdb9b919f6da2e146fbf"
+  },
+  "renderInputs": {
+    "render-input.json": "5648352fe1309e9c6cac212a742153536167614d16c6b2f0a934744b6061553b",
+    "render-input-run2.json": "4e9869a92a15b389c4a9c8c1c3f7faf9d2ccb54235eeb26315ef0f91f0dc1dca"
+  }
+}

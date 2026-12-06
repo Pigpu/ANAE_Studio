@@ -1,0 +1,24 @@
+{
+  "allPassed": true,
+  "batches": {
+    "07": {
+      "requests": 28,
+      "wav": 26,
+      "rejections": [
+        "mixer-all-empty",
+        "required-missing"
+      ],
+      "comparisons": 11,
+      "maxDifferentSamples": 0
+    },
+    "08": {
+      "requests": 20,
+      "wav": 19,
+      "rejections": [
+        "required-control"
+      ],
+      "comparisons": 10,
+      "maxDifferentSamples": 0
+    }
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "schemaVersion": "anae-m2r13-legacy-reader-matrix/v1",
+  "generatedAt": "2026-12-06T11:09:23.952Z",
+  "environment": {
+    "node": "v24.18.0",
+    "platform": "win32 x64",
+    "repoRoot": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-batch2-release-tl-20261206"
+  },
+  "caveat": "Pinned parsers run against the current packages/soundgraph (import specifiers patched to absolute file URLs). The 0.3.0 rejection happens at the definition schemaVersion check, before graph expansion, so current SoundGraph behavior cannot change the outcome.",
+  "inputs": {
+    "inputs/wrapped-v4.json": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f",
+    "inputs/legacy-top-level-v4.json": "69fb5826b271877a044dd091882e6700b68756e4370bc5415524f7b78f00a0d7"
+  },
+  "readers": [
+    {
+      "reader": "published-50cc31d7",
+      "files": {
+        "subgraph-project.ts": "50cc31d7cb0ef9a72e78fdeb8cf910d6838d74570df48eb9abd02b9c35ed53e9",
+        "formal-project.ts": "e029c8a804ce1f70a3c5323833795ea18bccd2de8b0597d1000ae0410384b454",
+        "project-file.ts": "88fe97af5afe3a10b020a52b7a63b15fee6ebc3fd6203a11ee86d20a2b95099b"
+      },
+      "probes": {
+        "M1_definition030": {
+          "input": "wrapped-v4.json subgraphDefinitions[0] (schemaVersion 0.3.0, samples[1])",
+          "outcome": "rejected",
+          "code": "INVALID_SCHEMA",
+          "message": "schemaVersion must be 0.1.0"
+        },
+        "M2_wrappedV4": {
+          "input": "wrapped-v4.json (v4 wrapper + 0.3.0 definition + embedded asset)",
+          "outcome": "rejected",
+          "code": "INVALID_SCHEMA",
+          "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+        },
+        "M3_legacyV4": {
+          "input": "legacy-top-level-v4.json (v4 wrapper, top-level sample binding, no definitions)",
+          "outcome": "accepted"
+        },
+        "M4_020WithSamples": {
+          "input": "0.2.0 definition carrying an extra samples field (silent-loss experiment)",
+          "outcome": "rejected",
+          "code": "INVALID_SCHEMA",
+          "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0",
+          "acceptedDefinitionFields": null,
+          "reserializedContainsSamples": null
+        }
+      }
+    },
+    {
+      "reader": "previous-2a0de26",
+      "files": {
+        "subgraph-project.ts": "e0ea0394bc6cf4a9c894c159efe60443700b4e355de310cce8db534c06ba59a1",
+        "formal-project.ts": "78ffbca722b71b8e3ebdb5f126ee5369a2bae00c362cee08e8bc2db5bd8a00ef",
+        "project-file.ts": "f4189ecc7236c224b9cd3c21f5ab07b8631ef53a5c365717e04ac0a660d0dd23"
+      },
+      "probes": {
+        "M1_definition030": {
+          "input": "wrapped-v4.json subgraphDefinitions[0] (schemaVersion 0.3.0, samples[1])",
+          "outcome": "rejected",
+          "code": "INVALID_SCHEMA",
+          "message": "schemaVersion must be 0.1.0 or 0.2.0"
+        },
+        "M2_wrappedV4": {
+          "input": "wrapped-v4.json (v4 wrapper + 0.3.0 definition + embedded asset)",
+          "outcome": "rejected",
+          "code": "INVALID_SCHEMA",
+          "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+        },
+        "M3_legacyV4": {
+          "input": "legacy-top-level-v4.json (v4 wrapper, top-level sample binding, no definitions)",
+          "outcome": "accepted"
+        },
+        "M4_020WithSamples": {
+          "input": "0.2.0 definition carrying an extra samples field (silent-loss experiment)",
+          "outcome": "accepted",
+          "acceptedDefinitionFields": [
+            "connections",
+            "description",
+            "id",
+            "inputs",
+            "nodes",
+            "outputs",
+            "parameters",
+            "schemaVersion",
+            "version"
+          ],
+          "reserializedContainsSamples": false
+        }
+      }
+    }
+  ],
+  "sourceFilesUnchanged": true,
+  "decisionInputs": {
+    "publishedRejects030": true,
+    "previousRejects030": true,
+    "previousAcceptsLegacyV4": true,
+    "previousSilentFieldLossOn020": true,
+    "publishedRejects020WithSamples": true
+  }
+}

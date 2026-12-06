@@ -1,0 +1,305 @@
+{
+  "analysis": "m2-r-13d-embedded-alias",
+  "generatedAt": "2026-12-06T11:11:40.043Z",
+  "runCommand": "node work/m2-r-07-09/tools/render.mjs work/batch2-20261206/evidence/m2r13d/render-input.json && node work/batch2-20261206/tools/analyze-m2r13d.mts",
+  "runConditions": {
+    "backend": "webaudio",
+    "executionPath": "plan (formal adapter)",
+    "mode": "offline",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "browser": "Chrome 158 headless-new"
+  },
+  "declaredId": "local-1234567890abcdef",
+  "contentId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+  "pairs": [
+    {
+      "aliasName": "alias-simple",
+      "canonicalName": "canonical",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 1
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 24044,
+        "actual": 24044
+      },
+      "frames": {
+        "expected": 12000,
+        "actual": 12000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 12000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 12000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.34332275390625,
+          "peakDbfs": -9.285948250246733,
+          "rms": 0.23556070312341776,
+          "rmsDbfs": -12.55794316056031,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.34332275390625,
+          "peakDbfs": -9.285948250246733,
+          "rms": 0.23556070312341776,
+          "rmsDbfs": -12.55794316056031,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (24044 bytes, 12000 frames)"
+    },
+    {
+      "aliasName": "alias-nested",
+      "canonicalName": "canonical-nested",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 1
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 24044,
+        "actual": 24044
+      },
+      "frames": {
+        "expected": 12000,
+        "actual": 12000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 12000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 12000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.274658203125,
+          "peakDbfs": -11.224148510407861,
+          "rms": 0.18844996895332655,
+          "rmsDbfs": -14.496078595266573,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.274658203125,
+          "peakDbfs": -11.224148510407861,
+          "rms": 0.18844996895332655,
+          "rmsDbfs": -14.496078595266573,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (24044 bytes, 12000 frames)"
+    },
+    {
+      "aliasName": "alias-host",
+      "canonicalName": "canonical-host",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 1
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 24044,
+        "actual": 24044
+      },
+      "frames": {
+        "expected": 12000,
+        "actual": 12000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 12000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 12000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.1373291015625,
+          "peakDbfs": -17.244748423687483,
+          "rms": 0.09422146655240801,
+          "rmsDbfs": -20.517002805466333,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.1373291015625,
+          "peakDbfs": -17.244748423687483,
+          "rms": 0.09422146655240801,
+          "rmsDbfs": -20.517002805466333,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (24044 bytes, 12000 frames)"
+    },
+    {
+      "aliasName": "alias-multi",
+      "canonicalName": "canonical-multi",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 1
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 24044,
+        "actual": 24044
+      },
+      "frames": {
+        "expected": 12000,
+        "actual": 12000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 12000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 12000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.54931640625,
+          "peakDbfs": -5.203548597128237,
+          "rms": 0.37689992555171836,
+          "rmsDbfs": -8.475478966713982,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 12000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 0.25,
+          "peak": 0.54931640625,
+          "peakDbfs": -5.203548597128237,
+          "rms": 0.37689992555171836,
+          "rmsDbfs": -8.475478966713982,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (24044 bytes, 12000 frames)"
+    }
+  ],
+  "checks": {
+    "allAliasPairsByteIdentical": true,
+    "allAliasRendersProduced": true,
+    "sourceFilesUnchanged": true,
+    "pairCount": true,
+    "renderedCount": true
+  },
+  "allPassed": true
+}

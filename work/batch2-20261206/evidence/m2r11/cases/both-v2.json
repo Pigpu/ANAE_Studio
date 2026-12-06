@@ -1,0 +1,108 @@
+[
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r11-gate",
+    "version": "0.1.0",
+    "description": "Gate with external event and audio ports",
+    "inputs": [
+      {
+        "id": "audioIn",
+        "kind": "audio",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "audioIn"
+          }
+        ]
+      },
+      {
+        "id": "openIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "open"
+          }
+        ]
+      },
+      {
+        "id": "closeIn",
+        "kind": "event",
+        "targets": [
+          {
+            "nodeId": "gate",
+            "portId": "close"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "audioOut",
+        "kind": "audio",
+        "source": {
+          "nodeId": "gate",
+          "portId": "audioOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "gate",
+        "moduleId": "anae.gate",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      }
+    ],
+    "connections": []
+  },
+  {
+    "schemaVersion": "0.2.0",
+    "id": "anae.subgraph.m2r11-emitter",
+    "version": "0.1.0",
+    "description": "Internal deterministic event producer exposed through event output ports",
+    "inputs": [],
+    "outputs": [
+      {
+        "id": "openEvent",
+        "kind": "event",
+        "source": {
+          "nodeId": "open-source",
+          "portId": "eventOut"
+        }
+      },
+      {
+        "id": "closeEvent",
+        "kind": "event",
+        "source": {
+          "nodeId": "close-source",
+          "portId": "eventOut"
+        }
+      }
+    ],
+    "parameters": [],
+    "nodes": [
+      {
+        "id": "open-source",
+        "moduleId": "anae.event-source",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "atSeconds": 0.1
+        }
+      },
+      {
+        "id": "close-source",
+        "moduleId": "anae.event-source",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "atSeconds": 0.7
+        }
+      }
+    ],
+    "connections": []
+  }
+]

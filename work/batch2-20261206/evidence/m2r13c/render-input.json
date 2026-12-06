@@ -1,0 +1,29 @@
+{
+  "durationSeconds": 0.25,
+  "sampleRateHz": 48000,
+  "channels": 1,
+  "outputDir": "work/batch2-20261206/evidence/m2r13c/render/mono",
+  "isolate": true,
+  "renders": [
+    {
+      "name": "nested-multilayer",
+      "mode": "formal",
+      "projectFile": "inputs/nested-multilayer-v4.json"
+    },
+    {
+      "name": "flat-nested",
+      "mode": "formal",
+      "projectFile": "inputs/flat-multilayer-v4.json"
+    },
+    {
+      "name": "nested-reopened",
+      "mode": "formal",
+      "projectFile": "inputs/nested-multilayer-v4-saved.json"
+    },
+    {
+      "name": "nested-transferred",
+      "mode": "formal",
+      "projectFile": "inputs/nested-multilayer-v4-transferred.json"
+    }
+  ]
+}

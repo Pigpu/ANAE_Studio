@@ -1,0 +1,148 @@
+{
+  "probe": "m2-r-13d-embedded-alias-session",
+  "generatedAt": "2026-12-06T11:11:54.251Z",
+  "runCommand": "node work/batch2-20261206/tools/probe-m2r13d-session.mjs",
+  "declaredId": "local-1234567890abcdef",
+  "contentId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+  "aliasCold": {
+    "status": "已打开 v4 工程 alias-simple-v4.json，修订 0。素材按内容重新登记：m2r13-hit.wav → 25a241d0191e…。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4"
+    }
+  },
+  "canonical": {
+    "status": "已打开 v4 工程 canonical-v4.json，修订 0。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4"
+    }
+  },
+  "aliasWarm": {
+    "status": "已打开 v4 工程 alias-simple-v4.json，修订 0。素材按内容重新登记：m2r13-hit.wav → 25a241d0191e…。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4"
+    }
+  },
+  "reopened": {
+    "status": "已打开 v4 工程 m2r13d-alias-simple-revision-0-v4.soundgraph.json，修订 0。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "32af584f6bf20385a32dc66c1c0cb0540cf366711b663eb2c8258e54db2543f4"
+    }
+  },
+  "savedAssets": 1,
+  "nestedAlias": {
+    "status": "已打开 v4 工程 alias-nested-v4.json，修订 0。素材按内容重新登记：m2r13-hit.wav → 25a241d0191e…。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "638908bba5cb7ea710f2b109624378bd11d89e9b08c2f289d6b0c9691d04099f"
+    }
+  },
+  "nestedCanonical": {
+    "status": "已打开 v4 工程 canonical-nested-v4.json，修订 0。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "638908bba5cb7ea710f2b109624378bd11d89e9b08c2f289d6b0c9691d04099f"
+    }
+  },
+  "hostAlias": {
+    "status": "已打开 v4 工程 alias-host-v4.json，修订 0。素材按内容重新登记：m2r13-hit.wav → 25a241d0191e…。",
+    "loadedIds": [],
+    "slotIds": [],
+    "render": {
+      "ok": true,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    }
+  },
+  "hostCanonical": {
+    "status": "已打开 v4 工程 canonical-host-v4.json，修订 0。",
+    "loadedIds": [],
+    "slotIds": [],
+    "render": {
+      "ok": true,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    }
+  },
+  "multiAlias": {
+    "status": "已打开 v4 工程 alias-multi-v4.json，修订 0。素材按内容重新登记：m2r13-hit.wav → 25a241d0191e…、m2r13-hit.wav → 25a241d0191e…。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "2d0bfaa779d96ac164f44d9b5d1bb1da6a109a2c038969add2cd60d612fdbb11"
+    }
+  },
+  "multiCanonical": {
+    "status": "已打开 v4 工程 canonical-multi-v4.json，修订 0。",
+    "loadedIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "slotIds": [
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+      "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    ],
+    "render": {
+      "ok": true,
+      "sha256": "2d0bfaa779d96ac164f44d9b5d1bb1da6a109a2c038969add2cd60d612fdbb11"
+    }
+  },
+  "checks": {
+    "aliasRendersLikeContentId": true,
+    "aliasStatusHasNoMissingNote": true,
+    "aliasLoadsVerifiedContentId": true,
+    "aliasSlotsNormalizedToContentId": true,
+    "warmAliasSameAsCold": true,
+    "savedIsV4WithMaterial": true,
+    "savedAliasSlotsNormalized": true,
+    "savedReopensLikeCanonical": true,
+    "nestedAliasMatchesCanonical": true,
+    "hostAliasMatchesCanonical": true,
+    "multiAliasMatchesCanonical": true,
+    "multiAliasDedupedToOneContent": true,
+    "originalFilesUnchanged": true
+  },
+  "allPassed": true
+}

@@ -56,6 +56,16 @@ interface LfoSignal {
   depth: number;
 }
 
+/**
+ * M1-06: a deterministic trigger producer. Events carry only a time and a
+ * per-source sequence number; payload data is not executable in this slice.
+ * The same signal object feeds offline rendering and realtime preview.
+ */
+interface EventSignal {
+  kind: "event";
+  events: readonly { timeSeconds: number; sequence: number }[];
+}
+
 interface PanSignal {
   kind: "pan";
   /** −1 is hard left, 0 centred, +1 hard right. */
@@ -67,13 +77,42 @@ interface SampleSignal {
   kind: "sample";
   handle: number;
   sample: DecodedSample;
+  /**
+   * M2-R-13b: `anae.sample-player@0.2.0` transport. The merged start/stop
+   * events are already sorted by project time, then timeline-before-connection
+   * rank, then project order (the M1-06 rule). `undefined` keeps the untouched
+   * 0.1.0 one-shot-at-render-start behaviour.
+   */
+  transport?: SampleTransport;
 }
+
+/** M2-R-13b: the sorted, payload-free start/stop table of one sample instance. */
+interface SampleTransport {
+  loop: boolean;
+  events: readonly { timeSeconds: number; start: boolean }[];
+  /** True when no start event was compiled: play from the render window start. */
+  implicitStart: boolean;
+}
+
+/** One scheduled buffer source: the source's own start and stop times. */
+interface SampleVoice {
+  startAt: number;
+  stopAt: number;
+}
+
+/**
+ * A buffer source may need its own start/stop schedule (transport sources); the
+ * default schedule is the render window. `scheduleSignal` consults this map.
+ */
+type VoiceSchedules = Map<AudioScheduledSourceNode, SampleVoice>;
 
 interface GateSignal {
   kind: "gate";
   /**
-   * Opens and closes in project order. Two events at the same instant keep the
-   * order they appear in the project, so the later one decides the state.
+   * Opens and closes in a deterministic order: project time first, then the
+   * origin rank (timeline events before connection events, matching the order
+   * in which they are stored) and finally the per-origin sequence. Two events
+   * at the same instant keep that order, so the later one decides the state.
    */
   events: readonly { timeSeconds: number; open: boolean }[];
   input: Signal;
@@ -154,7 +193,7 @@ interface FilterSignal {
   input: Signal;
 }
 
-type Signal = VoiceSignal | FmSignal | GainSignal | MixSignal | NoiseSignal | FilterSignal | DriveSignal | DelaySignal | ReverbSignal | ModalSignal | CompressorSignal | LimiterSignal | LfoSignal | GateSignal | PanSignal | SampleSignal;
+type Signal = VoiceSignal | FmSignal | GainSignal | MixSignal | NoiseSignal | FilterSignal | DriveSignal | DelaySignal | ReverbSignal | ModalSignal | CompressorSignal | LimiterSignal | LfoSignal | GateSignal | PanSignal | SampleSignal | EventSignal;
 
 interface CompiledSignal {
   duration: number;
@@ -340,6 +379,32 @@ function compileNode(
   try {
     const node = routing.node(id);
     if (!node) return failure("UNSUPPORTED_CAPABILITY", "The output path references a missing node.");
+    if (node.moduleId === "anae.event-source" && node.moduleVersion === "0.1.0") {
+      const atSeconds = node.parameters.atSeconds ?? 0.1;
+      const intervalSeconds = node.parameters.intervalSeconds ?? 0;
+      const count = node.parameters.count ?? 1;
+      if (!Number.isFinite(atSeconds) || atSeconds < 0 || atSeconds > 30) {
+        return failure("INVALID_GRAPH", `Event source ${id} atSeconds must be between 0 and 30 seconds.`);
+      }
+      if (!Number.isFinite(intervalSeconds) || intervalSeconds < 0 || intervalSeconds > 10) {
+        return failure("INVALID_GRAPH", `Event source ${id} intervalSeconds must be between 0 and 10 seconds.`);
+      }
+      if (!Number.isInteger(count) || count < 1 || count > 16) {
+        return failure("INVALID_GRAPH", `Event source ${id} count must be an integer from 1 to 16.`);
+      }
+      if (count > 1 && intervalSeconds <= 0) {
+        return failure("INVALID_GRAPH", `Event source ${id} needs a positive intervalSeconds when count is greater than 1.`);
+      }
+      const signal: EventSignal = {
+        kind: "event",
+        events: Array.from({ length: count }, (_, index) => ({
+          timeSeconds: Math.round((atSeconds + index * intervalSeconds) * 1e9) / 1e9,
+          sequence: index,
+        })),
+      };
+      cache.set(id, signal);
+      return { ok: true, value: signal };
+    }
     if ((node.moduleId === "anae.white-noise" || node.moduleId === "anae.pink-noise" || node.moduleId === "anae.noise-burst")
       && node.moduleVersion === "0.1.0") {
       const color = node.moduleId === "anae.pink-noise" ? "pink" : "white";
@@ -531,7 +596,7 @@ function compileNode(
       cache.set(id, signal);
       return { ok: true, value: signal };
     }
-    if (node.moduleId === "anae.sample-player" && node.moduleVersion === "0.1.0") {
+    if (node.moduleId === "anae.sample-player" && (node.moduleVersion === "0.1.0" || node.moduleVersion === "0.2.0")) {
       const handle = node.parameters.sampleId;
       if (handle === undefined || !Number.isInteger(handle) || handle <= 0) {
         return failure("INVALID_GRAPH", "The sample player needs a positive sample handle.");
@@ -540,7 +605,69 @@ function compileNode(
       if (sample === undefined) {
         return failure("UNSUPPORTED_CAPABILITY", `Sample ${handle} is missing from this session.`);
       }
-      const signal: SampleSignal = { kind: "sample", handle, sample };
+      if (node.moduleVersion === "0.1.0") {
+        const signal: SampleSignal = { kind: "sample", handle, sample };
+        cache.set(id, signal);
+        return { ok: true, value: signal };
+      }
+      // M2-R-13b: the loop flag is a numeric parameter so the existing graph,
+      // command and project parameter channel can carry it without a new type.
+      const rawLoop = node.parameters.loop ?? 0;
+      if (!Number.isFinite(rawLoop) || (rawLoop !== 0 && rawLoop !== 1)) {
+        return failure("INVALID_GRAPH", `Sample player ${id} loop must be 0 or 1.`);
+      }
+      // The transport merges timeline triggers and event connections exactly like
+      // the gate: project time first, then timeline events before connection
+      // events at the same instant, then project order and per-source sequence.
+      const scheduled: { timeSeconds: number; start: boolean; rank: number; order: number }[] = [];
+      const triggers = graph.timeline.filter(
+        (event): event is Extract<RenderRequest["graph"]["timeline"][number], { type: "trigger" }> => (
+          event.type === "trigger" && event.target.nodeId === id
+        ),
+      );
+      for (const [index, event] of triggers.entries()) {
+        if (event.target.portId === "start") scheduled.push({ timeSeconds: event.timeSeconds, start: true, rank: 0, order: index });
+        else if (event.target.portId === "stop") scheduled.push({ timeSeconds: event.timeSeconds, start: false, rank: 0, order: index });
+        else return failure("UNSUPPORTED_CAPABILITY", `Timeline event ${event.id} targets unknown sample-player input ${event.target.portId}.`);
+      }
+      let connectionIndex = 0;
+      for (const connection of routing.incoming(id)) {
+        if (connection.to.portId !== "start" && connection.to.portId !== "stop") continue;
+        const source = compileNode(graph, routing, connection.from.nodeId, resolve, resolveSample, path, cache);
+        if (!source.ok) return source;
+        if (source.value.kind !== "event") {
+          return failure(
+            "UNSUPPORTED_CAPABILITY",
+            `Event input ${id}.${connection.to.portId} is driven by ${connection.from.nodeId}, which is not an event producer.`,
+          );
+        }
+        for (const event of source.value.events) {
+          scheduled.push({
+            timeSeconds: event.timeSeconds,
+            start: connection.to.portId === "start",
+            rank: 1,
+            order: connectionIndex * 1_000_000 + event.sequence,
+          });
+        }
+        connectionIndex += 1;
+      }
+      const events = scheduled
+        .sort((left, right) => (
+          left.timeSeconds - right.timeSeconds || left.rank - right.rank || left.order - right.order
+        ))
+        .map(({ timeSeconds, start }) => ({ timeSeconds, start }));
+      const signal: SampleSignal = {
+        kind: "sample",
+        handle,
+        sample,
+        transport: {
+          loop: rawLoop === 1,
+          events,
+          // No start event source at all: keep the 0.1.0 behaviour (play once
+          // from the render window start) instead of leaving the instance silent.
+          implicitStart: !events.some(event => event.start),
+        },
+      };
       cache.set(id, signal);
       return { ok: true, value: signal };
     }
@@ -566,24 +693,49 @@ function compileNode(
       }
       const input = compileNode(graph, routing, incoming[0]!.from.nodeId, resolve, resolveSample, path, cache);
       if (!input.ok) return input;
-      // Events keep their project order, so two events at the same time run in
-      // the order they appear and the later one wins.
+      // M1-06: a gate is opened/closed by timeline triggers and by event
+      // connections. Both are compiled from the same graph snapshot, so the
+      // offline renderer, preview session, export duration and render duration
+      // all see the same event list. At equal times timeline events come first,
+      // then connection events in project order; the later event decides.
+      const scheduled: { timeSeconds: number; open: boolean; rank: number; order: number }[] = [];
       const triggers = graph.timeline.filter(
         (event): event is Extract<RenderRequest["graph"]["timeline"][number], { type: "trigger" }> => (
           event.type === "trigger" && event.target.nodeId === id
         ),
       );
-      const gateEvents: { timeSeconds: number; open: boolean }[] = [];
-      for (const event of triggers) {
-        if (event.target.portId === "open") gateEvents.push({ timeSeconds: event.timeSeconds, open: true });
-        else if (event.target.portId === "close") gateEvents.push({ timeSeconds: event.timeSeconds, open: false });
+      for (const [index, event] of triggers.entries()) {
+        if (event.target.portId === "open") scheduled.push({ timeSeconds: event.timeSeconds, open: true, rank: 0, order: index });
+        else if (event.target.portId === "close") scheduled.push({ timeSeconds: event.timeSeconds, open: false, rank: 0, order: index });
         else return failure("UNSUPPORTED_CAPABILITY", `Timeline event ${event.id} targets unknown gate input ${event.target.portId}.`);
+      }
+      let connectionIndex = 0;
+      for (const connection of routing.incoming(id)) {
+        if (connection.to.portId !== "open" && connection.to.portId !== "close") continue;
+        const source = compileNode(graph, routing, connection.from.nodeId, resolve, resolveSample, path, cache);
+        if (!source.ok) return source;
+        if (source.value.kind !== "event") {
+          return failure(
+            "UNSUPPORTED_CAPABILITY",
+            `Event input ${id}.${connection.to.portId} is driven by ${connection.from.nodeId}, which is not an event producer.`,
+          );
+        }
+        for (const event of source.value.events) {
+          scheduled.push({
+            timeSeconds: event.timeSeconds,
+            open: connection.to.portId === "open",
+            rank: 1,
+            order: connectionIndex * 1_000_000 + event.sequence,
+          });
+        }
+        connectionIndex += 1;
       }
       const signal: GateSignal = {
         kind: "gate",
-        events: gateEvents
-          .map((event, index) => ({ ...event, index }))
-          .sort((left, right) => left.timeSeconds - right.timeSeconds || left.index - right.index)
+        events: scheduled
+          .sort((left, right) => (
+            left.timeSeconds - right.timeSeconds || left.rank - right.rank || left.order - right.order
+          ))
           .map(({ timeSeconds, open }) => ({ timeSeconds, open })),
         input: input.value,
       };
@@ -782,6 +934,10 @@ function signalEndInfo(signal: Signal): EndInfo {
     return { seconds: null, latency: 0 };
   }
   if (signal.kind === "noise") return { seconds: signal.burstSeconds ?? null, latency: 0 };
+  if (signal.kind === "event") {
+    const last = signal.events[signal.events.length - 1];
+    return { seconds: last === undefined ? 0 : last.timeSeconds, latency: 0 };
+  }
   // A filter (low-pass, high-pass, band-pass, notch, parametric EQ) is a linear
   // stage: silence in gives silence out, so the end of a filtered chain is the
   // end of its input. Listing it with the oscillators made a short burst with a
@@ -826,7 +982,10 @@ function signalEndInfo(signal: Signal): EndInfo {
     return { seconds: Math.min(input.seconds, gainEnd), latency: input.latency };
   }
   if (signal.kind === "pan") return signalEndInfo(signal.input);
-  if (signal.kind === "sample") return { seconds: signal.sample.durationSeconds, latency: 0 };
+  if (signal.kind === "sample") {
+    if (signal.transport === undefined) return { seconds: signal.sample.durationSeconds, latency: 0 };
+    return { seconds: sampleTransportEnd(signal.transport, signal.sample.durationSeconds), latency: 0 };
+  }
   if (signal.kind === "gate") {
     const input = signalEndInfo(signal.input);
     // Only an interval that actually opens and later closes makes sound. Walk
@@ -866,6 +1025,72 @@ function signalEndInfo(signal: Signal): EndInfo {
 
 function signalEnd(signal: Signal): number | null {
   return signalEndInfo(signal).seconds;
+}
+
+/**
+ * M2-R-13b: the audibility end of one transport instance. A one-shot voice ends
+ * at the earlier of its stop event and its natural sample end; a looping voice
+ * only ends at a stop event. An active looping voice makes the graph endless
+ * (null), matching the other continuous sources.
+ */
+function sampleTransportEnd(transport: SampleTransport, sampleSeconds: number): number | null {
+  let active: number | null = transport.implicitStart ? 0 : null;
+  let end = 0;
+  const close = (at: number) => {
+    if (active === null) return;
+    const voiceEnd = transport.loop ? at : Math.min(at, active + sampleSeconds);
+    end = Math.max(end, voiceEnd);
+    active = null;
+  };
+  for (const event of transport.events) {
+    if (event.start) {
+      close(event.timeSeconds);
+      active = event.timeSeconds;
+    } else {
+      close(event.timeSeconds);
+    }
+  }
+  if (active !== null) {
+    if (transport.loop) return null;
+    end = Math.max(end, active + sampleSeconds);
+  }
+  return end;
+}
+
+/**
+ * M2-R-13b: turn the sorted transport events into concrete buffer-source
+ * voices inside the render window. Each voice is one AudioBufferSourceNode.
+ * A start retriggers (the previous voice is cut at the same instant); a stop
+ * closes the active voice; one-shot voices stop at their natural end at the
+ * latest, looping voices stop at the window end. Voices starting at or after
+ * the window end are clipped away; the window listener is not affected.
+ */
+function sampleTransportVoices(
+  transport: SampleTransport, sampleSeconds: number, windowStart: number, windowEnd: number,
+): SampleVoice[] {
+  const voices: SampleVoice[] = [];
+  let active: number | null = transport.implicitStart ? windowStart : null;
+  const close = (at: number) => {
+    if (active === null) return;
+    const natural = active + sampleSeconds;
+    const stopAt = transport.loop ? at : Math.min(at, natural);
+    voices.push({ startAt: active, stopAt: Math.max(active, stopAt) });
+    active = null;
+  };
+  for (const event of transport.events) {
+    const at = windowStart + event.timeSeconds;
+    if (event.start) {
+      close(at);
+      active = at;
+    } else {
+      close(at);
+    }
+  }
+  if (active !== null) {
+    const natural = active + sampleSeconds;
+    voices.push({ startAt: active, stopAt: transport.loop ? windowEnd : Math.min(windowEnd, natural) });
+  }
+  return voices.filter(voice => voice.startAt < windowEnd);
 }
 
 function graphDuration(
@@ -971,7 +1196,8 @@ function buildLfo(
 }
 
 function buildSignal(
-  audio: BaseAudioContext, signal: Signal, start: number, duration: number, nodes: AudioNode[], sources: AudioScheduledSourceNode[], built: Map<Signal, AudioNode>,
+  audio: BaseAudioContext, signal: Signal, start: number, duration: number, nodes: AudioNode[], sources: AudioScheduledSourceNode[],
+  built: Map<Signal, AudioNode>, voiceSchedules: VoiceSchedules,
 ): Result<AudioNode> {
   const existing = built.get(signal);
   if (existing !== undefined) return { ok: true, value: existing };
@@ -980,7 +1206,7 @@ function buildSignal(
     nodes.push(sum);
     built.set(signal, sum);
     for (const input of signal.inputs) {
-      const source = buildSignal(audio, input.signal, start, duration, nodes, sources, built);
+      const source = buildSignal(audio, input.signal, start, duration, nodes, sources, built, voiceSchedules);
       if (!source.ok) return source;
       const lane = audio.createGain();
       nodes.push(lane);
@@ -1028,7 +1254,7 @@ function buildSignal(
   if (signal.kind === "gain") {
     const gain = audio.createGain();
     nodes.push(gain);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(gain);
     scheduleParameter(gain.gain, signal.level, signal.envelope, start);
@@ -1057,7 +1283,7 @@ function buildSignal(
     if (signal.filterType === "peaking") scheduleParameter(filter.gain, signal.gain, signal.gainEnvelope, start);
     nodes.push(filter);
     built.set(signal, filter);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(filter);
     return { ok: true, value: filter };
@@ -1068,7 +1294,7 @@ function buildSignal(
     shaper.oversample = "4x";
     nodes.push(shaper);
     built.set(signal, shaper);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(shaper);
     return { ok: true, value: shaper };
@@ -1088,7 +1314,7 @@ function buildSignal(
     const sum = audio.createGain();
     nodes.push(delay, wetGain, dryGain, sum);
     built.set(signal, sum);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(delay);
     input.value.connect(dryGain);
@@ -1115,7 +1341,7 @@ function buildSignal(
     const sum = audio.createGain();
     nodes.push(convolver, wetGain, dryGain, sum);
     built.set(signal, sum);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(convolver);
     convolver.connect(wetGain);
@@ -1132,7 +1358,7 @@ function buildSignal(
     level.gain.setValueAtTime(signal.gain, start);
     nodes.push(convolver, level);
     built.set(signal, level);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(convolver);
     convolver.connect(level);
@@ -1147,7 +1373,7 @@ function buildSignal(
     compressor.release.setValueAtTime(0.1, start);
     nodes.push(compressor);
     built.set(signal, compressor);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(compressor);
     return { ok: true, value: compressor };
@@ -1165,7 +1391,7 @@ function buildSignal(
     shaper.oversample = "none";
     nodes.push(compressor, shaper);
     built.set(signal, shaper);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(compressor);
     compressor.connect(shaper);
@@ -1188,12 +1414,39 @@ function buildSignal(
       // buffer of its own, so copy into a typed array bound to this buffer.
       buffer.copyToChannel(new Float32Array(channel), index, 0);
     });
-    const source = audio.createBufferSource();
-    source.buffer = buffer;
-    nodes.push(source);
-    sources.push(source);
-    built.set(signal, source);
-    return { ok: true, value: source };
+    if (signal.transport === undefined) {
+      // 0.1.0: one source for the whole render window, exactly as before.
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      nodes.push(source);
+      sources.push(source);
+      built.set(signal, source);
+      return { ok: true, value: source };
+    }
+    // M2-R-13b: one buffer source per transport voice, all sharing the immutable
+    // decoded buffer of this node. Each voice carries its own start/stop
+    // schedule, so a stop only cuts this instance's sources.
+    const mix = audio.createGain();
+    nodes.push(mix);
+    built.set(signal, mix);
+    const windowEnd = start + duration;
+    const voices = sampleTransportVoices(signal.transport, signal.sample.durationSeconds, start, windowEnd);
+    if (voices.length === 0) {
+      // Nothing audible in this window (for example a start after the render
+      // end). Schedule one zero-length silent source so a preview session still
+      // has an onended path to settle instead of waiting forever.
+      voices.push({ startAt: windowEnd, stopAt: windowEnd });
+    }
+    for (const voice of voices) {
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.loop = signal.transport.loop;
+      source.connect(mix);
+      nodes.push(source);
+      sources.push(source);
+      voiceSchedules.set(source, voice);
+    }
+    return { ok: true, value: mix };
   }
   if (signal.kind === "pan") {
     // StereoPannerNode uses equal-power panning: centred sound reaches both
@@ -1202,7 +1455,7 @@ function buildSignal(
     panner.pan.setValueAtTime(signal.pan, start);
     nodes.push(panner);
     built.set(signal, panner);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(panner);
     return { ok: true, value: panner };
@@ -1214,7 +1467,7 @@ function buildSignal(
     for (const event of signal.events) gate.gain.setValueAtTime(event.open ? 1 : 0, start + event.timeSeconds);
     nodes.push(gate);
     built.set(signal, gate);
-    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built);
+    const input = buildSignal(audio, signal.input, start, duration, nodes, sources, built, voiceSchedules);
     if (!input.ok) return input;
     input.value.connect(gate);
     return { ok: true, value: gate };
@@ -1251,6 +1504,11 @@ function buildSignal(
     built.set(signal, source);
     return { ok: true, value: source };
   }
+  if (signal.kind === "event") {
+    // Event signals are consumed by event inputs (the gate). Reaching the
+    // audio builder means a graph tried to render triggers as sound.
+    return failure("UNSUPPORTED_CAPABILITY", "An event signal cannot be connected to an audio output.");
+  }
   const source = signal.createSource(signal.source, audio);
   if (!source.ok) return source;
   const oscillator = source.value;
@@ -1266,11 +1524,12 @@ function scheduleSignal(audio: BaseAudioContext, compiled: CompiledSignal, start
   const output = audio.createGain();
   const nodes: AudioNode[] = [output];
   const sources: AudioScheduledSourceNode[] = [];
+  const voiceSchedules: VoiceSchedules = new Map();
   const disconnect = () => { nodes.forEach(node => node.disconnect()); };
 
   try {
     output.connect(audio.destination);
-    const root = buildSignal(audio, compiled.signal, start, compiled.duration, nodes, sources, new Map());
+    const root = buildSignal(audio, compiled.signal, start, compiled.duration, nodes, sources, new Map(), voiceSchedules);
     if (!root.ok) { disconnect(); return root; }
     root.value.connect(output);
     output.gain.setValueAtTime(0, start);
@@ -1278,8 +1537,16 @@ function scheduleSignal(audio: BaseAudioContext, compiled: CompiledSignal, start
     output.gain.setValueAtTime(peak, end - fadeSeconds);
     output.gain.linearRampToValueAtTime(0, end);
     for (const source of sources) {
-      source.start(start);
-      source.stop(end);
+      // M2-R-13b: a transport source owns its own start/stop times; every other
+      // source keeps the one-shot render-window schedule it had before.
+      const scheduled = voiceSchedules.get(source);
+      if (scheduled === undefined) {
+        source.start(start);
+        source.stop(end);
+      } else {
+        source.start(scheduled.startAt);
+        source.stop(scheduled.stopAt);
+      }
     }
     return { ok: true, value: { sources, output, end, disconnect } };
   } catch (error) {

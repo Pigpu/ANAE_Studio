@@ -1,0 +1,128 @@
+{
+  "card": "M1-06 catalog evidence correction",
+  "generatedAt": "2026-12-06T17:19:22+0800",
+  "command": "node work/m2-r-09/scripts/enumerate-registry.mjs",
+  "source": "work/m2-r-09/registry-enumeration.json",
+  "registry": {
+    "factory": "createPluginRegistry",
+    "path": "packages/plugin-sdk/src/index.ts",
+    "lines": [
+      32,
+      78
+    ],
+    "backendId": "webaudio",
+    "hostRequiresRealtimeAndOffline": true,
+    "builtinCount": 24,
+    "bundledPluginCount": 3,
+    "totalModules": 27,
+    "builtinDefinitionCount": 25,
+    "bundledPluginDefinitionCount": 3,
+    "totalDefinitions": 28
+  },
+  "groups": [
+    {
+      "source": "apps/anae-editor/src/engine.ts#baseDefinitions",
+      "count": 24,
+      "definitionCount": 25,
+      "ids": [
+        "anae.sine",
+        "anae.fm",
+        "anae.white-noise",
+        "anae.pink-noise",
+        "anae.noise-burst",
+        "anae.lowpass",
+        "anae.highpass",
+        "anae.bandpass",
+        "anae.notch",
+        "anae.parametric-eq",
+        "anae.distortion",
+        "anae.saturation",
+        "anae.delay",
+        "anae.reverb",
+        "anae.modal-resonator",
+        "anae.compressor",
+        "anae.limiter",
+        "anae.gain",
+        "anae.sample-player",
+        "anae.pan",
+        "anae.gate",
+        "anae.lfo",
+        "anae.mixer",
+        "anae.event-source"
+      ],
+      "modules": [
+        "anae.sine@0.1.0",
+        "anae.fm@0.1.0",
+        "anae.white-noise@0.1.0",
+        "anae.pink-noise@0.1.0",
+        "anae.noise-burst@0.1.0",
+        "anae.lowpass@0.1.0",
+        "anae.highpass@0.1.0",
+        "anae.bandpass@0.1.0",
+        "anae.notch@0.1.0",
+        "anae.parametric-eq@0.1.0",
+        "anae.distortion@0.1.0",
+        "anae.saturation@0.1.0",
+        "anae.delay@0.1.0",
+        "anae.reverb@0.1.0",
+        "anae.modal-resonator@0.1.0",
+        "anae.compressor@0.1.0",
+        "anae.limiter@0.1.0",
+        "anae.gain@0.1.0",
+        "anae.sample-player@0.1.0",
+        "anae.sample-player@0.2.0",
+        "anae.pan@0.1.0",
+        "anae.gate@0.1.0",
+        "anae.lfo@0.1.0",
+        "anae.mixer@0.1.0",
+        "anae.event-source@0.1.0"
+      ]
+    },
+    {
+      "source": "apps/anae-editor/src/oscillator-plugin.ts#waveformPlugin",
+      "count": 3,
+      "definitionCount": 3,
+      "ids": [
+        "anae.triangle",
+        "anae.square",
+        "anae.sawtooth"
+      ],
+      "modules": [
+        "anae.triangle@0.1.0",
+        "anae.square@0.1.0",
+        "anae.sawtooth@0.1.0"
+      ]
+    }
+  ],
+  "reconciliation": {
+    "pluginManifestModuleCount": 3,
+    "pluginRegistryModuleCount": 3,
+    "pluginRegistryDefinitionCount": 3,
+    "builtinModuleIdCount": 24,
+    "builtinDefinitionCount": 25,
+    "pluginModuleIdCount": 3,
+    "pluginDefinitionCount": 3,
+    "totalModuleIds": 27,
+    "totalDefinitions": 28,
+    "groupCountsAddUp": true,
+    "groupDefinitionsAddUp": true,
+    "pluginGroupMatchesManifest": true,
+    "everyModuleHasExactlyOneSource": true,
+    "eventSourceIsBuiltin": true,
+    "moduleIdsDistinctWithinDefinitions": true,
+    "sourceGroupsCoverDefinitions": true
+  },
+  "assertions": {
+    "builtinModuleIds24": true,
+    "pluginModuleIds3": true,
+    "totalModuleIds27": true,
+    "builtinDefinitions25": true,
+    "totalDefinitions28": true,
+    "groupCountsAddUp": true,
+    "groupDefinitionsAddUp": true,
+    "pluginMatchesManifest": true,
+    "eventSourceBuiltin": true,
+    "sourceGroupsCoverDefinitions": true
+  },
+  "allPassed": true
+}

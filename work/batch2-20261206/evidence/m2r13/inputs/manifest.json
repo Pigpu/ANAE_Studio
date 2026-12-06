@@ -1,0 +1,27 @@
+{
+  "generatedBy": "work/batch2-20261206/tools/build-m2r13-cases.mts",
+  "sample": {
+    "file": "inputs/m2r13-hit.wav",
+    "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+    "bytes": 24044,
+    "sampleRateHz": 48000,
+    "durationSeconds": 0.25
+  },
+  "cases": {
+    "wrapped-v4.json": "8925184bb1e2b182578bb64b7b73a100128e1d553b2bff31df6c5e9b04c38980",
+    "wrapped-a-v4.json": "b8f47d621082c4a74a9e6685516c03d48fb9a7d8922db4e2de51887621d923e3",
+    "wrapped-b-v4.json": "e409eb3238d7c0d3c7e4ac9ed5e58a102f246f55ddc2760bd106a30626c1ebd7",
+    "flat-v4.json": "90aa204fa4052eb9f87a99f6d537af5784010567ff38c92d1fd4d78e0d87a10a",
+    "flat-a-v4.json": "6e5819515a4c501a1d1ba20bfeb87963af488caf969bad0c2ccb4485cd47d774",
+    "flat-b-v4.json": "825cf97d312abebf94d598e4822332a33fa93b1bdc4b787fefac4d408015a8ed",
+    "legacy-top-level-v4.json": "d9824bd5b9c7d9e749586fc062adee0ac10b986ebd8c4f065cbad0e1c1e71dd3",
+    "mixed-definitions-v4.json": "b25f8336ac9a0e9ba0fd97a8139fcb5198a36b3232de6c4e758009fbc8931dd0",
+    "expected-missing-asset-v4.json": "1e9f925e789173b8fffd5d7c01ff8aa339b7d81f6c9ef7ef5cb9f0ad4ed00a76",
+    "expected-bad-asset-id-v4.json": "e3ac0b22d030e765ad9515a34a1575d515b78a21cbcf2201a904c3af8e1733cd",
+    "expected-legacy-version-sample-v4.json": "937fe00f1e470f5da3d459054e013178c128a3fbb3a44deecc390e52c706ef3d"
+  },
+  "renderInputs": {
+    "render-input.json": "589a783affd3d8e9cd074ff3f397864e39dbc18508dbd871c408c8afb64975d1",
+    "render-input-run2.json": "bcad1f248c4542f72b64245caabf1a515ab1cfddf30f9dc88cdeaf607820e450"
+  }
+}

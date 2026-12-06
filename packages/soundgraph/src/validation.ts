@@ -175,6 +175,13 @@ export function validateGraphWithOrder(graph: SoundGraph, definitions: readonly 
           "UNSUPPORTED_CAPABILITY",
         );
       }
+      const rawEvent = event as unknown as Record<string, unknown>;
+      if (rawEvent.payload !== undefined || rawEvent.data !== undefined) {
+        return invalid(
+          `Timeline event ${eventId} carries event data; event payloads are not executable in this version.`,
+          "UNSUPPORTED_CAPABILITY",
+        );
+      }
       const target = modulesByNode.get(event.target.nodeId)?.inputs.find((port) => port.id === event.target.portId);
       if (target === undefined || target.kind !== "event") {
         return invalid(`Timeline event ${event.id} must target an event input.`);

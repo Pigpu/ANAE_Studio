@@ -4,7 +4,7 @@
 
 **M3 前先验收通用子图。** 先做多路音频与控制，再补事件、嵌套和内部采样。模块目录、公共 SDK、普通画布及工程兼容一起纳入 M2-R-06。 [本批任务](plan/m2-r-soundgraph.md#本批任务)
 
-首批 07b、08a、09b 通过独立技术复验和 Developer A 契约评审。第二批从 M1-06 开始。 [独立复验](../m2-r-first-batch-review.md#2026-12-06-第二轮独立复验)
+M2-R 第二批已通过独立复验和 Developer A 契约评审。后续在 `soundgraph` 开发，从 M2-R-14 开始。 [复验记录](../m2-r-second-batch-closeout-review.md) · [GitHub 分支](../github-branches.md)
 
 Developer B 从 M5 参与开发，负责 [M5-02 Studio 模拟工作台](plan/m5-studio.md#m5-02--独立工作台与-mock)。
 
@@ -20,7 +20,7 @@ A 负责引擎和 Agent，Tech Leader 独立验收，B 从 M5 负责正式前端
 | [M1-03 工程修改与锁定](plan/m1-core.md#m1-03--编辑事务修订与锁定) · [明细](task-details.md#m1-03) | 合法修改只提交一次，锁定、越界或过期的修改被拒绝。 | M1-02 | A | 已复验 |
 | [M1-04 合成、处理与混音](plan/m1-core.md#m1-04--基础合成处理与混音) · [明细](task-details.md#m1-04) | 两路声音可混音，关闭一路后输出正确，固定种子的噪声可复跑。 | M1-02、M1-03 | A | 已复验 |
 | [M1-05 试听与 WAV 导出](plan/m1-core.md#m1-05--实时试听与离线-wav) · [明细](task-details.md#m1-05) | 同一工程可试听和导出，核对 WAV 时长、声道和峰值。 | M1-03、M1-04 | A | 已复验 |
-| [M1-06 执行通用事件连线](plan/m1-core.md#m1-06-执行通用事件连线) | 普通节点间可生产、转发和消费触发，Gate 输出验证真实调度。 | M1-05，事件契约评审 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
+| [M1-06 执行通用事件连线](plan/m1-core.md#m1-06-执行通用事件连线) | 普通节点间可生产、转发和消费触发，Gate 输出验证真实调度。 | M1-05，事件契约评审 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
 | **M2 · SoundGraph IR** |  |  |  |  |
 | [M2-01 图版本与兼容读取](plan/m2-soundgraph-ir.md#m2-01--固定图的版本与兼容读取) · [明细](task-details.md#m2-01) | 旧图能打开并渲染，未知版本和损坏文件有明确提示。 | M1-03 | A，Tech Leader 复验 | 0.2.0 已实施 |
 | [M2-02 时间线与参数调制](plan/m2-soundgraph-ir.md#m2-02--表达时间线调制与公开参数) · [明细](task-details.md#m2-02) | 事件、包络与公开参数按预期改变实际 WAV。 | M2-01 | A，Tech Leader 复验 | 技术基线已验 |
@@ -52,10 +52,15 @@ A 负责引擎和 Agent，Tech Leader 独立验收，B 从 M5 负责正式前端
 | [M2-R-09a 目录证据区分执行路径](plan/m2-r-soundgraph.md#m2-r-09a-目录证据区分执行路径) | 区分执行路径、能力限制和实测范围，修复交付说明。 | M2-R-09 候选 | Programmer，A 评审，Tech Leader 复验 | 已复验，冲突查询转 09b |
 | [M2-R-07b 混音器全部可选输入为空](plan/m2-r-soundgraph.md#m2-r-07b-混音器全部可选输入为空) | 在执行前定位无来源的子图输入，保留单路空槽及内部固定来源。 | M2-R-07a | Programmer，A 评审，Tech Leader 复验 | 技术复验与契约评审通过 |
 | [M2-R-09b 渲染器与路径查询冲突](plan/m2-r-soundgraph.md#m2-r-09b-渲染器与路径查询冲突) | 执行路径选择一致才可给出该路径的证据。 | M2-R-09a | Programmer，A 评审，Tech Leader 复验 | 技术复验与契约评审通过 |
-| [M2-R-11 子图事件输入输出](plan/m2-r-soundgraph.md#m2-r-11-子图事件输入输出) | 双向事件跨子图连接并驱动真实音频行为。 | M1-06、M2-R-07 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
-| [M2-R-12 嵌套子图与依赖](plan/m2-r-soundgraph.md#m2-r-12-嵌套子图与依赖) | 多层参数、控制和事件可执行，展开可追溯，循环被拒绝。 | M2-R-07、08、11 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
-| [M2-R-13 子图内部采样与迁移](plan/m2-r-soundgraph.md#m2-r-13-子图内部采样与迁移) | 素材随依赖跨工程，实例独立播放，迁移可复验。 | M2-R-05f、12，格式评审 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
-| [M2-R-14 公共子图 SDK 与能力目录](plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录) | 公开调用方能发现、创建、修改和重建子图。 | M2-R-07 至 09、11 至 13 | Programmer，A 评审，Tech Leader 验收 | 待实施 |
+| [M2-R-11 子图事件输入输出](plan/m2-r-soundgraph.md#m2-r-11-子图事件输入输出) | 双向事件跨子图连接并驱动真实音频行为。 | M1-06、M2-R-07 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-12 嵌套子图与依赖](plan/m2-r-soundgraph.md#m2-r-12-嵌套子图与依赖) | 多层参数、控制和事件可执行，展开可追溯，循环被拒绝。 | M2-R-07、08、11 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-13 子图内部采样与迁移](plan/m2-r-soundgraph.md#m2-r-13-子图内部采样与迁移) | 素材随依赖跨工程，实例独立播放，迁移可复验。 | M2-R-05f、12，格式评审 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-12a 嵌套深度与目录顺序无关](plan/m2-r-soundgraph.md#m2-r-12a-嵌套深度与目录顺序无关) | 同一超深链不随目录顺序/缓存复用改变结果。 | M2-R-12 | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-13b 采样独立起停与循环](plan/m2-r-soundgraph.md#m2-r-13b-采样独立起停与循环) | 同一 PCM 两实例独立开始/停止/循环/复播。 | M2-R-13a | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-13c 采样依赖与会话一致性](plan/m2-r-soundgraph.md#m2-r-13c-采样依赖与会话一致性) | 缺素材冷/热会话一致，多层素材随工程转移。 | M2-R-13a | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-13d 内嵌素材旧标识重映射](plan/m2-r-soundgraph.md#m2-r-13d-内嵌素材旧标识重映射) | 旧声明标识经文件素材归一后仍可解析与发声。 | M2-R-13c | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
+| [M2-R-13e 文件内别名与内容标识重叠](plan/m2-r-soundgraph.md#m2-r-13e-文件内别名与内容标识重叠) | 两份素材的别名与内容标识重叠时仍可正确发声。 | M2-R-13d | Programmer，Tech Leader 复验 | 技术复验与契约评审通过 |
+| [M2-R-14 公共子图 SDK 与能力目录](plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录) | 公开调用方能发现、创建、修改和重建子图。 | M2-R-07 至 09、11 至 13 | Programmer，A 评审，Tech Leader 验收 | 下一张，从 soundgraph 开始 |
 | [M2-R-10 Studio 普通画布使用子图](plan/m2-r-soundgraph.md#m2-r-10-studio-普通画布使用子图) | 普通画布可编辑内部结构、端口、嵌套和素材，并能试听和重开。 | M2-R-14，素材回归可先做 | Programmer，Tech Leader 验收 | 待实施 |
 | [M2-R-06 独立验收与 M3 交接](plan/m2-r-soundgraph.md#m2-r-06-独立验收与-m3-交接) | 独立复验音频、事件、SDK、普通界面、工程格式和迁移。 | M1-06、M2-R-01 至 05、07 至 14、评审 | Programmer 交付，Tech Leader 验收 | 待前置 |
 | **M3 · Text Agent** |  |  |  |  |

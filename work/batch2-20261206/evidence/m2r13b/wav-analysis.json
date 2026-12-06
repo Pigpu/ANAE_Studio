@@ -1,0 +1,610 @@
+{
+  "schemaVersion": "anae-m2r13b-wav-analysis/v1",
+  "generatedAt": "2026-12-06T11:11:25.030Z",
+  "allPassed": true,
+  "checks": [
+    {
+      "name": "run 1: all browser renders succeed",
+      "ok": true,
+      "expected": {
+        "ok": true,
+        "renders": 10
+      },
+      "actual": {
+        "ok": true,
+        "renders": 10
+      }
+    },
+    {
+      "name": "run 2: all browser renders succeed",
+      "ok": true,
+      "expected": {
+        "ok": true,
+        "renders": 10
+      },
+      "actual": {
+        "ok": true,
+        "renders": 10
+      }
+    },
+    {
+      "name": "a second cold harness run reproduces every render byte-for-byte",
+      "ok": true,
+      "expected": "all sha256 pairs equal",
+      "actual": [
+        {
+          "name": "flat-independent",
+          "run1": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+          "run2": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+        },
+        {
+          "name": "flat-independent-a",
+          "run1": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50",
+          "run2": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50"
+        },
+        {
+          "name": "flat-independent-b",
+          "run1": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667",
+          "run2": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667"
+        },
+        {
+          "name": "flat-loop",
+          "run1": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f",
+          "run2": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f"
+        },
+        {
+          "name": "flat-replay",
+          "run1": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe",
+          "run2": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe"
+        },
+        {
+          "name": "wrapped-independent",
+          "run1": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+          "run2": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+        },
+        {
+          "name": "same-instant",
+          "run1": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b",
+          "run2": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b"
+        },
+        {
+          "name": "autoplay-020",
+          "run1": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+          "run2": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+        },
+        {
+          "name": "legacy-010",
+          "run1": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+          "run2": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+        },
+        {
+          "name": "stereo-loop",
+          "run1": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4",
+          "run2": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4"
+        }
+      ]
+    },
+    {
+      "name": "the 0.3.0 definition with two internal 0.2.0 instances renders byte-identically to its flat reference",
+      "ok": true,
+      "expected": "equal sha256",
+      "actual": {
+        "flat": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+        "wrapped": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+      }
+    },
+    {
+      "name": "the old v4 top-level 0.1.0 project keeps the 13a WAV hash",
+      "ok": true,
+      "expected": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "actual": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    {
+      "name": "an unconnected 0.2.0 instance renders byte-identically to the 0.1.0 project",
+      "ok": true,
+      "expected": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "actual": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    {
+      "name": "the mixed two-instance WAV equals isolated A + isolated B within 16-bit rounding",
+      "ok": true,
+      "expected": {
+        "maxAbsDifferenceLsb": "<= 2"
+      },
+      "actual": {
+        "frames": 24000,
+        "differentSamples": 140,
+        "maxAbsDifferenceLsb": 1
+      }
+    },
+    {
+      "name": "instance A is exactly silent after its stop event at 0.22 s",
+      "ok": true,
+      "expected": {
+        "frames": 12480,
+        "silent": 12480
+      },
+      "actual": {
+        "frames": 12480,
+        "silent": 12480
+      }
+    },
+    {
+      "name": "instance B keeps sounding after A stops, and the mix equals B alone there",
+      "ok": true,
+      "expected": {
+        "bAudibleFrames": "> 0",
+        "maxAbsDifferenceLsb": "<= 2"
+      },
+      "actual": {
+        "bAudibleFrames": 12324,
+        "differentSamplesVsMix": 0,
+        "maxAbsDifferenceLsb": 0
+      }
+    },
+    {
+      "name": "four looped repeats are byte-identical PCM windows",
+      "ok": true,
+      "expected": "one sha256",
+      "actual": [
+        {
+          "startFrame": 2400,
+          "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+        },
+        {
+          "startFrame": 7200,
+          "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+        },
+        {
+          "startFrame": 12000,
+          "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+        },
+        {
+          "startFrame": 16800,
+          "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+        }
+      ]
+    },
+    {
+      "name": "the looped instance starts at its start event (0.05 s = frame 2400)",
+      "ok": true,
+      "expected": 2400,
+      "actual": 2401
+    },
+    {
+      "name": "a replay start reproduces the same burst PCM after the stop",
+      "ok": true,
+      "expected": "equal sha256",
+      "actual": {
+        "first": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50",
+        "second": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50",
+        "startFrames": [
+          2400,
+          16800
+        ]
+      }
+    },
+    {
+      "name": "the two replay bursts start at their start events (0.05 s and 0.35 s)",
+      "ok": true,
+      "expected": [
+        2400,
+        16800
+      ],
+      "actual": [
+        2401,
+        16801
+      ]
+    },
+    {
+      "name": "timeline start followed by a same-instant connection stop renders silence",
+      "ok": true,
+      "expected": {
+        "nonSilent": false,
+        "firstAudibleFrame": -1
+      },
+      "actual": {
+        "nonSilent": false,
+        "firstAudibleFrame": -1
+      }
+    },
+    {
+      "name": "the stereo render is 48 kHz with two identical channels carrying the mono loop PCM",
+      "ok": true,
+      "expected": {
+        "channels": 2,
+        "leftEqualsRight": true,
+        "leftEqualsMonoLoop": true
+      },
+      "actual": {
+        "channels": 2,
+        "leftEqualsRight": true,
+        "leftEqualsMonoLoop": true
+      }
+    },
+    {
+      "name": "the Node event-trace probe passes",
+      "ok": true,
+      "expected": true,
+      "actual": {
+        "allPassed": true,
+        "checks": 27,
+        "failed": []
+      }
+    },
+    {
+      "name": "the WAV loop start matches the probe voice schedule",
+      "ok": true,
+      "expected": {
+        "startAt": 0.05,
+        "stopAt": 0.45,
+        "loop": true
+      },
+      "actual": {
+        "wavOnsetSeconds": 0.050020833333333334
+      }
+    },
+    {
+      "name": "the probe reports identical transport voices for the wrapped and flat two-instance projects",
+      "ok": true,
+      "expected": [
+        [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.22,
+            "loop": true
+          }
+        ],
+        [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.5,
+            "loop": true
+          }
+        ]
+      ],
+      "actual": [
+        [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.22,
+            "loop": true
+          }
+        ],
+        [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.5,
+            "loop": true
+          }
+        ]
+      ]
+    },
+    {
+      "name": "every generated fixture is unchanged from the recorded manifest",
+      "ok": true,
+      "expected": true,
+      "actual": {
+        "m2r13b-hit.wav": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+        "m2r13-hit-13a.wav": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+        "flat-independent-v4.json": "44b76d48892f00baa0d5b63fd09ce23b60392743e528bd48857fd9c4a06fbc3a",
+        "flat-independent-a-v4.json": "059e060a19f222f2a92b8fd7c622039ddd213b0e21e5ebab1424337158cbccf3",
+        "flat-independent-b-v4.json": "bb946ac6175437ae4f18b7daf4c85543e5726d592074751b13ce19d1c93b3429",
+        "flat-loop-v4.json": "d000d5d5f90e43063c8e78e0ad7e253c172d81af0595904db757527cf5640490",
+        "flat-replay-v4.json": "4764d9bbda5f8fe8d8f8779fd7a4678f361309d7267cf07bd7b18ed344855662",
+        "wrapped-independent-v4.json": "1d1ed2e5f27a1a7f403c4fc92184e27d3b5232e34c552b3b57b4ac1344ace3eb",
+        "autoplay-020-v4.json": "0e73e6847713db187b797ab2a2e68e8f06700e8ff77ff61d148a5856d525c0e3",
+        "same-instant-v4.json": "8d62ea2d8d042ccebc6934e8d961c2d291af8a485990bdb9b919f6da2e146fbf"
+      }
+    }
+  ],
+  "failed": [],
+  "runs": {
+    "run1": {
+      "ok": true,
+      "results": "render/run1/results.json"
+    },
+    "run2": {
+      "ok": true,
+      "results": "render/run2/results.json"
+    }
+  },
+  "environment": {
+    "node": "v24.18.0",
+    "platform": "win32 x64",
+    "repoRoot": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-batch2-release-tl-20261206",
+    "pageUrl": "http://127.0.0.1:5193/",
+    "chrome": "Chrome/158.0.8127.108",
+    "chromeMode": "headless-new"
+  },
+  "renders": [
+    {
+      "name": "flat-independent",
+      "ok": true,
+      "sha256": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.34332275390625,
+      "rms": 0.20356954133507948
+    },
+    {
+      "name": "flat-independent-a",
+      "ok": true,
+      "sha256": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.06866455078125,
+      "rms": 0.02965684862977445
+    },
+    {
+      "name": "flat-independent-b",
+      "ok": true,
+      "sha256": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.274658203125,
+      "rms": 0.18309749506786832
+    },
+    {
+      "name": "flat-loop",
+      "ok": true,
+      "sha256": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.274658203125,
+      "rms": 0.16776801747906728
+    },
+    {
+      "name": "flat-replay",
+      "ok": true,
+      "sha256": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.274658203125,
+      "rms": 0.11862990282567171
+    },
+    {
+      "name": "wrapped-independent",
+      "ok": true,
+      "sha256": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.34332275390625,
+      "rms": 0.20356954133507948
+    },
+    {
+      "name": "same-instant",
+      "ok": true,
+      "sha256": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b",
+      "frames": 24000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0,
+      "rms": 0
+    },
+    {
+      "name": "autoplay-020",
+      "ok": true,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "frames": 12000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.1373291015625,
+      "rms": 0.09422146655240801
+    },
+    {
+      "name": "legacy-010",
+      "ok": true,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "frames": 12000,
+      "channels": 1,
+      "sampleRateHz": 48000,
+      "peak": 0.1373291015625,
+      "rms": 0.09422146655240801
+    },
+    {
+      "name": "stereo-loop",
+      "ok": true,
+      "sha256": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4",
+      "frames": 24000,
+      "channels": 2,
+      "sampleRateHz": 48000,
+      "peak": 0.274658203125,
+      "rms": 0.16776801747906728
+    }
+  ],
+  "crossRun": [
+    {
+      "name": "flat-independent",
+      "run1": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+      "run2": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+    },
+    {
+      "name": "flat-independent-a",
+      "run1": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50",
+      "run2": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50"
+    },
+    {
+      "name": "flat-independent-b",
+      "run1": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667",
+      "run2": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667"
+    },
+    {
+      "name": "flat-loop",
+      "run1": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f",
+      "run2": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f"
+    },
+    {
+      "name": "flat-replay",
+      "run1": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe",
+      "run2": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe"
+    },
+    {
+      "name": "wrapped-independent",
+      "run1": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79",
+      "run2": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+    },
+    {
+      "name": "same-instant",
+      "run1": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b",
+      "run2": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b"
+    },
+    {
+      "name": "autoplay-020",
+      "run1": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "run2": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    {
+      "name": "legacy-010",
+      "run1": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+      "run2": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    {
+      "name": "stereo-loop",
+      "run1": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4",
+      "run2": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4"
+    }
+  ],
+  "legacy010": {
+    "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+    "thirteenASha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+    "frames": 12000,
+    "sampleRateHz": 48000,
+    "channels": 1
+  },
+  "autoplay020": {
+    "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d",
+    "frames": 12000
+  },
+  "instanceSum": {
+    "frames": 24000,
+    "differentSamples": 140,
+    "maxAbsDifferenceLsb": 1
+  },
+  "afterStop": {
+    "stopSeconds": 0.22,
+    "windowStartSeconds": 0.24,
+    "aSilentFrames": 12480,
+    "aWindowFrames": 12480,
+    "bAudibleFrames": 12324,
+    "differentSamplesVsMix": 0,
+    "maxAbsDifferenceLsb": 0
+  },
+  "loopWindows": [
+    {
+      "startFrame": 2400,
+      "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+    },
+    {
+      "startFrame": 7200,
+      "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+    },
+    {
+      "startFrame": 12000,
+      "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+    },
+    {
+      "startFrame": 16800,
+      "sha256": "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+    }
+  ],
+  "loopOnsetFrame": 2401,
+  "replayWindows": {
+    "first": 2400,
+    "second": 16800,
+    "sha256": [
+      "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50",
+      "267975a8223a16d37acf4df27397014dd833de3bfb56f462ff4f0282712c7b50"
+    ]
+  },
+  "replayOnsetFrames": [
+    2401,
+    16801
+  ],
+  "stereo": {
+    "channels": 2,
+    "frames": 24000,
+    "sampleRateHz": 48000,
+    "sha256": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4"
+  },
+  "inputHashes": {
+    "m2r13b-hit.wav": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+    "m2r13-hit-13a.wav": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+    "flat-independent-v4.json": "44b76d48892f00baa0d5b63fd09ce23b60392743e528bd48857fd9c4a06fbc3a",
+    "flat-independent-a-v4.json": "059e060a19f222f2a92b8fd7c622039ddd213b0e21e5ebab1424337158cbccf3",
+    "flat-independent-b-v4.json": "bb946ac6175437ae4f18b7daf4c85543e5726d592074751b13ce19d1c93b3429",
+    "flat-loop-v4.json": "d000d5d5f90e43063c8e78e0ad7e253c172d81af0595904db757527cf5640490",
+    "flat-replay-v4.json": "4764d9bbda5f8fe8d8f8779fd7a4678f361309d7267cf07bd7b18ed344855662",
+    "wrapped-independent-v4.json": "1d1ed2e5f27a1a7f403c4fc92184e27d3b5232e34c552b3b57b4ac1344ace3eb",
+    "autoplay-020-v4.json": "0e73e6847713db187b797ab2a2e68e8f06700e8ff77ff61d148a5856d525c0e3",
+    "same-instant-v4.json": "8d62ea2d8d042ccebc6934e8d961c2d291af8a485990bdb9b919f6da2e146fbf"
+  },
+  "wavFiles": {
+    "flat-independent": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+    },
+    "flat-independent-a": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "585f7cb10c3041553b046f2177331c10662250dd0be7fb3a2cd37c080c19db50"
+    },
+    "flat-independent-b": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "7b2b446662305a05de2be8168b917bef6ec6fa2053868725b4a5e820a2840667"
+    },
+    "flat-loop": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "90897baa362faec823df22f3103f757614495a616a822a87be7969549259ca2f"
+    },
+    "flat-replay": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "40fcb13a170c288505dc4c858ad26cc2c8ce8f51e782a0da78747383d89d69fe"
+    },
+    "wrapped-independent": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "c781e5dba365a693a0d88a281eee9dc3d70bc2c160bf47948546b559a2e72e79"
+    },
+    "same-instant": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "92e19540f656c3af507bd038e72cfb6c1279bf1ddf21cf8c5002090691323a4b"
+    },
+    "autoplay-020": {
+      "frames": 12000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    "legacy-010": {
+      "frames": 12000,
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "sha256": "9c8f63d4066b5c3e9d10f0578965873f2669b42f1e4bf7808a04742fa79c698d"
+    },
+    "stereo-loop": {
+      "frames": 24000,
+      "sampleRateHz": 48000,
+      "channels": 2,
+      "sha256": "8fc8c354026194ffffd2d9b20832fe17bd70dd3da45726f9c444f2e88e3586b4"
+    }
+  }
+}

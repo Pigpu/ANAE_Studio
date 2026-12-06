@@ -1,0 +1,318 @@
+{
+  "probe": "m1-06-event-connections",
+  "generatedAt": "2026-12-06T11:09:23.344Z",
+  "runCommand": "node work/batch2-20261206/tools/probe-m1-06-events.mts",
+  "runtime": {
+    "node": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "runConditions": {
+    "backend": "webaudio",
+    "executionPath": "legacy+plan (same compile)",
+    "mode": "offline+preview fake context",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "note": "Gate AudioParam events are captured from a fake Web Audio context; browser WAV evidence is in evidence/m1-06/render."
+  },
+  "eventSemantics": {
+    "eventKind": "trigger (valueless)",
+    "timestampBase": "seconds from instance/render start",
+    "ordering": "time ascending, then origin rank (timeline before connection), then project order / per-source sequence; later event wins",
+    "repeatedTriggers": "intervalSeconds x count on anae.event-source",
+    "distribution": "one event output may fan out to several event inputs",
+    "payload": "unsupported: triggers carry no data"
+  },
+  "definitions": {
+    "productModules": 28,
+    "eventSource": {
+      "id": "anae.event-source",
+      "version": "0.1.0",
+      "description": "Deterministic scheduled trigger source for event connections",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "eventOut",
+          "kind": "event"
+        }
+      ],
+      "parameters": [
+        {
+          "id": "atSeconds",
+          "description": "First trigger time from instance start",
+          "unit": "s",
+          "minimum": 0,
+          "maximum": 30,
+          "default": 0.1,
+          "automatable": false
+        },
+        {
+          "id": "intervalSeconds",
+          "description": "Delay between repeated triggers (0 = single trigger)",
+          "unit": "s",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0,
+          "automatable": false
+        },
+        {
+          "id": "count",
+          "description": "Number of triggers",
+          "unit": "unitless",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 1,
+          "automatable": false
+        }
+      ]
+    }
+  },
+  "traces": {
+    "eventDriven": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ]
+    },
+    "timelineBaseline": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ]
+    },
+    "planEventDriven": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ]
+    },
+    "repeated": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.2
+        },
+        {
+          "value": 1,
+          "time": 0.3
+        },
+        {
+          "value": 0,
+          "time": 0.4
+        },
+        {
+          "value": 1,
+          "time": 0.5
+        },
+        {
+          "value": 0,
+          "time": 0.6
+        }
+      ]
+    },
+    "repeatedTimeline": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.2
+        },
+        {
+          "value": 1,
+          "time": 0.3
+        },
+        {
+          "value": 0,
+          "time": 0.4
+        },
+        {
+          "value": 1,
+          "time": 0.5
+        },
+        {
+          "value": 0,
+          "time": 0.6
+        }
+      ]
+    },
+    "fanOut": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.5
+        }
+      ],
+      "gate2": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.5
+        }
+      ]
+    },
+    "fanOutTimeline": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.5
+        }
+      ],
+      "gate2": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.5
+        }
+      ]
+    },
+    "unconnected": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        }
+      ]
+    },
+    "preview": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ]
+    },
+    "previewReplay": {
+      "gate1": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ]
+    }
+  },
+  "durations": {
+    "eventDriven": {
+      "kind": "finite",
+      "seconds": 0.7
+    },
+    "timeline": {
+      "kind": "finite",
+      "seconds": 0.7
+    },
+    "exportEventDriven": {
+      "kind": "finite",
+      "seconds": 0.7
+    },
+    "exportTimeline": {
+      "kind": "finite",
+      "seconds": 0.7
+    }
+  },
+  "checks": {
+    "productRegistration": true,
+    "timelineBaselineValid": true,
+    "eventGraphValid": true,
+    "legacyPathMatchesTimeline": true,
+    "planPathMatchesTimeline": true,
+    "repeatedMatchesTimeline": true,
+    "fanOutMatchesTimeline": true,
+    "unconnectedStaysClosed": true,
+    "durationMatchesTimeline": true,
+    "exportDurationMatchesTimeline": true,
+    "previewMatchesOffline": true,
+    "replayDeterministic": true
+  },
+  "allPassed": true,
+  "elapsedMs": 8
+}

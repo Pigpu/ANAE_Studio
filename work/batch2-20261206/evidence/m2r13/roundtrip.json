@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "anae-m2r13-roundtrip/v1",
+  "generatedAt": "2026-12-06T11:09:23.846Z",
+  "allPassed": true,
+  "checks": [
+    {
+      "name": "the saved v4 project reopens with the same author graph",
+      "ok": true,
+      "expected": "deep-equal author graph",
+      "actual": {
+        "graphHashBefore": "35fa88b05ebbff2f5612b544feb1be69aa8e3a9db3b80b8f72343d84ad6ce18f",
+        "graphHashAfter": "35fa88b05ebbff2f5612b544feb1be69aa8e3a9db3b80b8f72343d84ad6ce18f"
+      }
+    },
+    {
+      "name": "the saved v4 project keeps 0.3.0 definitions and their sample slots",
+      "ok": true,
+      "expected": "same definition list + samples[] assetId",
+      "actual": {
+        "definitions": [
+          "anae.subgraph.m2r13-impact@0.3.0:0.3.0"
+        ],
+        "sampleAssetIdsBefore": [
+          "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+        ],
+        "sampleAssetIdsAfter": [
+          "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+        ]
+      }
+    },
+    {
+      "name": "the saved v4 project embeds exactly the material the definition slots reference",
+      "ok": true,
+      "expected": "1 embedded asset with the content id",
+      "actual": {
+        "assets": [
+          {
+            "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+            "name": "m2r13-hit.wav",
+            "bytes": 32060
+          }
+        ]
+      }
+    },
+    {
+      "name": "reading and re-serializing never rewrites the source project file",
+      "ok": true,
+      "expected": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f",
+      "actual": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f"
+    },
+    {
+      "name": "the saved file is a v4 wrapper whose definition version stays 0.3.0",
+      "ok": true,
+      "expected": {
+        "format": "anae-project",
+        "fileVersion": 4,
+        "definitionSchemaVersion": "0.3.0"
+      },
+      "actual": {
+        "format": "anae-project",
+        "fileVersion": 4,
+        "definitionSchemaVersion": "0.3.0"
+      }
+    }
+  ],
+  "files": {
+    "source": {
+      "path": "inputs/wrapped-v4.json",
+      "sha256": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f"
+    },
+    "saved": {
+      "path": "inputs/wrapped-v4-saved.json",
+      "sha256": "4a062fc6748dcaf2fe4284578226f335d2d0f035963b5d480a97eb98cdd8752f"
+    }
+  }
+}

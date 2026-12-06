@@ -1,0 +1,479 @@
+{
+  "analysis": "m2-r-11-subgraph-event-boundary",
+  "generatedAt": "2026-12-06T11:10:59.203Z",
+  "runCommand": "node work/m2-r-07-09/tools/render.mjs work/batch2-20261206/evidence/m2r11/render-input.json && node work/batch2-20261206/tools/analyze-m2r11.mts",
+  "runConditions": {
+    "backend": "webaudio",
+    "executionPath": "plan (editor preview adapter)",
+    "browser": "Chrome 158 headless-new",
+    "mode": "offline",
+    "sampleRateHz": 48000,
+    "channels": 1
+  },
+  "wavPairs": [
+    {
+      "pair": "external-to-internal",
+      "left": "flat-external",
+      "right": "wrapped-external",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "internal-to-external",
+      "left": "flat-internal",
+      "right": "wrapped-internal",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "subgraph-to-subgraph",
+      "left": "flat-chain",
+      "right": "wrapped-chain",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "timeline-across-boundary",
+      "left": "flat-timeline",
+      "right": "wrapped-timeline",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    }
+  ],
+  "traces": [
+    {
+      "pair": "external-to-internal",
+      "flatTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "wrappedTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "tracesMatch": true,
+      "expandedNodeCount": 4,
+      "expandedConnectionCount": 3,
+      "expandedTimeline": [],
+      "expansionStable": true
+    },
+    {
+      "pair": "internal-to-external",
+      "flatTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "wrappedTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "tracesMatch": true,
+      "expandedNodeCount": 4,
+      "expandedConnectionCount": 3,
+      "expandedTimeline": [],
+      "expansionStable": true
+    },
+    {
+      "pair": "subgraph-to-subgraph",
+      "flatTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "wrappedTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "tracesMatch": true,
+      "expandedNodeCount": 4,
+      "expandedConnectionCount": 3,
+      "expandedTimeline": [],
+      "expansionStable": true
+    },
+    {
+      "pair": "timeline-across-boundary",
+      "flatTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "wrappedTrace": [
+        {
+          "value": 0,
+          "time": 0
+        },
+        {
+          "value": 1,
+          "time": 0.1
+        },
+        {
+          "value": 0,
+          "time": 0.7
+        }
+      ],
+      "tracesMatch": true,
+      "expandedNodeCount": 2,
+      "expandedConnectionCount": 1,
+      "expandedTimeline": [
+        {
+          "id": "open",
+          "type": "trigger",
+          "timeSeconds": 0.1,
+          "target": {
+            "nodeId": "sg-call-gate-ad101b5ca7fe8f0f",
+            "portId": "open"
+          }
+        },
+        {
+          "id": "close",
+          "type": "trigger",
+          "timeSeconds": 0.7,
+          "target": {
+            "nodeId": "sg-call-gate-ad101b5ca7fe8f0f",
+            "portId": "close"
+          }
+        }
+      ],
+      "expansionStable": true
+    }
+  ],
+  "externalWindow": [
+    {
+      "fromSeconds": 0.1,
+      "toSeconds": 0.7
+    }
+  ],
+  "checks": {
+    "allWavPairsByteIdentical": true,
+    "allTracesMatch": true,
+    "expansionDeterministic": true,
+    "externalEventWindow": true,
+    "timelineRewriteTargetsInternal": true,
+    "timelineSamplesMatchExternal": true
+  },
+  "allPassed": true
+}

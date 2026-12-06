@@ -47,6 +47,15 @@ export const planDefinitions: readonly NodeDefinition[] = [
     outputs: [{ id: 'audioOut', kind: 'audio' }], parameters: [],
   },
   {
+    id: 'anae.event-source', version: '0.1.0', description: 'Deterministic scheduled trigger source',
+    inputs: [], outputs: [{ id: 'eventOut', kind: 'event' }],
+    parameters: [
+      { id: 'atSeconds', description: 'First trigger time', unit: 's', minimum: 0, maximum: 30, default: 0.1, automatable: false },
+      { id: 'intervalSeconds', description: 'Repeat interval', unit: 's', minimum: 0, maximum: 10, default: 0, automatable: false },
+      { id: 'count', description: 'Trigger count', unit: 'unitless', minimum: 1, maximum: 16, default: 1, automatable: false },
+    ],
+  },
+  {
     id: 'anae.sample-player', version: '0.1.0', description: 'Sample player',
     inputs: [], outputs: [{ id: 'audioOut', kind: 'audio' }],
     parameters: [{ id: 'sampleId', description: 'Sample handle', unit: 'unitless', minimum: 1, maximum: 9999, default: 1, automatable: false }],

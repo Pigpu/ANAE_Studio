@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch 
 import type { Endpoint, Envelope, GraphOperation, Layer, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
 import {
   analyzeDuration, analyzeExport, baseNodeDefinitions, bindSampleNode, closePreviewContext, currentSampleBindings,
-  engine, openEngine, openTrialEngine, previewEngineFor, replaceSampleBindings, sampleForNode,
+  currentTrialSampleAssets, engine, openEngine, openTrialEngine, previewEngineFor, replaceSampleBindings, sampleForNode,
   takePreviewObservation, takeWav, unbindSampleNodes,
 } from "./engine.ts";
 import {
@@ -15,7 +15,7 @@ import {
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
 import { applyDraftRepair, DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall, type DraftLayerResult } from "./agent-draft.ts";
-import { isFormalProjectText, parseFormalProject, serializeFormalProject } from "./formal-project.ts";
+import { definitionSampleAssetIds, isFormalProjectText, parseFormalProject, remapDefinitionSampleAssets, resolveFormalProjectSampleUsage, serializeFormalProject } from "./formal-project.ts";
 import { requestPlan, type SoundPlan } from "./plan-client.ts";
 import { checkLayers, describeCheck, measureSamples, repairForClipping, type DraftRenderCheck } from "./draft-check.ts";
 import { coverageText, planCoverage, type LayerCoverage } from "./plan-coverage.ts";
@@ -2268,16 +2268,45 @@ function saveProject() {
   if (formalMode.value) {
     // M2-R-05d: carry the loaded assets and the bindings into the saved file,
     // the same way the normal save builds them.
+    // M2-R-13: subgraph definitions may reference internal sample slots, so the
+    // asset ids they name must be embedded too or the saved project would lose
+    // material. Missing bytes fail the save instead of writing a broken file.
     type SavedAsset = { assetId: string; name: string; mimeType: string; bytes: string };
     const assets: SavedAsset[] = [];
     const seen = new Set<string>();
+    const missing: string[] = [];
+    let total = 0;
+    let overLimit = false;
+    const addAsset = (assetId: string, description: string): void => {
+      if (seen.has(assetId)) return;
+      const asset = findSampleByAssetId(assetId);
+      if (asset === undefined) {
+        missing.push(description);
+        return;
+      }
+      total += asset.bytes.byteLength;
+      if (total > MAX_PROJECT_ASSET_BYTES) {
+        overLimit = true;
+        return;
+      }
+      seen.add(asset.assetId);
+      assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
+    };
     const nodeIds = new Set(graph.value.nodes.map(node => node.id));
     for (const [nodeId, binding] of Object.entries(sampleBindings.value)) {
-      if (!nodeIds.has(nodeId) || seen.has(binding.assetId)) continue;
-      const asset = findSampleByAssetId(binding.assetId);
-      if (asset === undefined) continue;
-      seen.add(binding.assetId);
-      assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
+      if (!nodeIds.has(nodeId)) continue;
+      addAsset(binding.assetId, `节点 ${nodeId} 绑定的素材`);
+    }
+    for (const assetId of definitionSampleAssetIds(trialDefinitions.value)) {
+      addAsset(assetId, `子图定义内部素材 ${assetId.slice(0, 12)}…`);
+    }
+    if (missing.length > 0) {
+      message.value = `无法保存：${missing[0]} 不在当前会话；当前工程与文件保持不变。`;
+      return;
+    }
+    if (overLimit) {
+      message.value = '工程素材超过 16 MB 上限，未保存。';
+      return;
     }
     const serialized = serializeFormalProject({
       format: "anae-project",
@@ -2435,7 +2464,7 @@ async function importDefinitionText(text: string, source = '子图定义') {
     const previousCatalog = trialDefinitions.value;
     const nextCatalog = [...previousCatalog, valid.value];
     const plain = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
-    const reopened = openTrialEngine(plain, nextCatalog);
+    const reopened = openTrialEngine(plain, nextCatalog, currentSampleBindings(), currentTrialSampleAssets());
     if (!reopened.ok) {
       message.value = `无法导入子图：${reopened.error.code} · ${reopened.error.message}`;
       return;
@@ -2461,7 +2490,10 @@ async function importDefinitionText(text: string, source = '子图定义') {
       setSelection(ids);
     });
     if (!placed) {
-      const rolledBack = openTrialEngine(JSON.parse(JSON.stringify(graph.value)) as SoundGraph, previousCatalog);
+      const rolledBack = openTrialEngine(
+        JSON.parse(JSON.stringify(graph.value)) as SoundGraph, previousCatalog,
+        currentSampleBindings(), currentTrialSampleAssets(),
+      );
       if (rolledBack.ok) {
         trialDefinitions.value = previousCatalog;
         await refresh();
@@ -2658,6 +2690,10 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
     message.value = '无法打开试用工程：候选格式不支持素材采样节点。';
     return false;
   }
+  if (parsed.value.definitions.some(definition => definition.nodes.some(node => node.moduleId === 'anae.sample-player'))) {
+    message.value = '无法打开试用工程：v3 试用格式不携带素材字节，定义内的采样节点会静默丢失；请改用 v4 工程格式。';
+    return false;
+  }
   const opened = openTrialEngine(parsed.value.source.graph, parsed.value.definitions);
   if (!opened.ok) {
     message.value = `无法打开试用工程：${opened.error.code} · ${opened.error.message}`;
@@ -2728,31 +2764,22 @@ async function openFormalFile(fileName: string, text: string): Promise<boolean> 
     resolvedAssets = new Map(loaded.resolved);
     remapped.push(...loaded.remapped.map((entry) => `${entry.name} → ${entry.to.slice(0, 12)}…`));
   }
-  const formalBindings = project.sampleBindings as Readonly<Record<string, FormalBinding>>;
-  const bindings = new Map<string, SampleAsset>();
-  // M2-R-05e: bindings always follow the asset resolved from this file's bytes,
-  // so a placeholder id shared with another project cannot pick up its sample.
-  const resolvedBindings: Record<string, FormalBinding> = {};
-  let missingBinding: string | undefined;
-  const nodes = project.graph.nodes.map(node => {
-    if (node.moduleId !== 'anae.sample-player') return node;
-    const binding = formalBindings[node.id];
-    if (binding === undefined) return node;
-    const asset = resolvedAssets.get(binding.assetId) ?? findSampleByAssetId(binding.assetId);
-    if (asset === undefined) {
-      missingBinding = `${node.id} 绑定的素材 ${binding.name || binding.assetId}`;
-      return node;
-    }
-    resolvedBindings[node.id] = { ...binding, assetId: asset.assetId };
-    bindings.set(node.id, asset);
-    return { ...node, parameters: { ...node.parameters, sampleId: asset.handle } };
-  });
-  if (missingBinding !== undefined) {
-    message.value = `无法打开 v4 工程：${missingBinding} 不在文件中。当前工程保持不变。`;
+  // M2-R-13c: resolve this file's sample usage from its own embedded bytes only.
+  // A missing asset must not be filled from material left in the session by a
+  // previously opened project.
+  const usage = resolveFormalProjectSampleUsage(project, resolvedAssets);
+  if (usage.missingBinding !== undefined) {
+    message.value = `无法打开 v4 工程：${usage.missingBinding} 不在文件中。当前工程保持不变。`;
     return false;
   }
+  const nodes = usage.nodes;
+  const bindings = usage.bindings;
+  const resolvedBindings = usage.resolvedBindings;
+  const remappedDefinitions = usage.remappedDefinitions;
+  const trialSampleAssets = usage.trialSampleAssets;
+  const missingInternalSamples = [...usage.missingInternalSamples];
   const openedGraph = { ...project.graph, nodes };
-  const opened = openTrialEngine(openedGraph, project.subgraphDefinitions, bindings);
+  const opened = openTrialEngine(openedGraph, remappedDefinitions, bindings, trialSampleAssets);
   if (!opened.ok) {
     message.value = `无法打开 v4 工程：${opened.error.code} · ${opened.error.message}`;
     return false;
@@ -2786,12 +2813,15 @@ async function openFormalFile(fileName: string, text: string): Promise<boolean> 
   projectSession.value += 1;
   trialMode.value = true;
   formalMode.value = true;
-  trialDefinitions.value = project.subgraphDefinitions;
+  trialDefinitions.value = remappedDefinitions;
   clearVariantState();
   clearAgentDraft();
+  const missingSampleNote = missingInternalSamples.length > 0
+    ? ` 注意：${missingInternalSamples.length} 个定义内部素材不在文件中，播放会给出缺素材诊断。`
+    : '';
   message.value = remapped.length > 0
-    ? `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。素材按内容重新登记：${remapped.join("、")}。`
-    : `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
+    ? `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。素材按内容重新登记：${remapped.join("、")}。${missingSampleNote}`
+    : `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。${missingSampleNote}`;
   return true;
 }
 

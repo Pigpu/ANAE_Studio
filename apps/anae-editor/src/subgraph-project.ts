@@ -3,9 +3,10 @@ import type {
   PortDefinition, Result, SoundGraph,
 } from "../../../packages/contracts/src/index.ts";
 import {
-  expandSubgraphs, isSubgraphModuleId, normalizeSubgraphDefinition, validateSubgraphDefinition,
-  type SubgraphDefinition, type SubgraphDefinitionV1, type SubgraphDefinitionV2,
-  type SubgraphInputPort, type SubgraphOutputPort,
+  expandSubgraphs, isSubgraphModuleId, isSubgraphSampleAssetId, normalizeSubgraphDefinition,
+  subgraphSampleBindings, validateSubgraphDefinition,
+  type SubgraphDefinition, type SubgraphDefinitionV1, type SubgraphDefinitionV2, type SubgraphDefinitionV3,
+  type SubgraphInputPort, type SubgraphOutputPort, type SubgraphSampleBinding,
 } from "../../../packages/soundgraph/src/index.ts";
 
 export const candidateFormat = 'anae-subgraph-candidate';
@@ -194,9 +195,15 @@ export function parseDefinitionValue(
   value: unknown, prefix = "",
 ): Result<SubgraphDefinition> {
   if (!isRecord(value)) return failure('INVALID_SCHEMA', `${prefix.length === 0 ? 'Subgraph definition' : prefix} is not an object`);
-  if (value.schemaVersion === '0.2.0') return parsePortDefinitionValue(value, prefix);
+  if (value.schemaVersion === '0.3.0') return parsePortDefinitionValue(value, prefix, '0.3.0');
+  if (value.schemaVersion === '0.2.0') {
+    if (value.samples !== undefined) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, 'samples')} requires schemaVersion 0.3.0`);
+    }
+    return parsePortDefinitionValue(value, prefix, '0.2.0');
+  }
   if (value.schemaVersion !== '0.1.0') {
-    return failure('INVALID_SCHEMA', `${atPath(prefix, 'schemaVersion')} must be 0.1.0 or 0.2.0`);
+    return failure('INVALID_SCHEMA', `${atPath(prefix, 'schemaVersion')} must be 0.1.0, 0.2.0 or 0.3.0`);
   }
   return parseLegacyDefinitionValue(value, prefix);
 }
@@ -204,6 +211,9 @@ export function parseDefinitionValue(
 function parseLegacyDefinitionValue(
   value: Record<string, unknown>, prefix = "",
 ): Result<SubgraphDefinition> {
+  if (value.samples !== undefined) {
+    return failure('INVALID_SCHEMA', `${atPath(prefix, 'samples')} requires schemaVersion 0.3.0`);
+  }
   if (!isNonEmptyString(value.id)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'id')} is missing`);
   if (!isNonEmptyString(value.version)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'version')} is missing`);
   if (value.description !== undefined && typeof value.description !== 'string') {
@@ -374,13 +384,71 @@ function normalizeConnection(value: Record<string, unknown>): {
 }
 
 /**
+ * M2-R-13 reader for the internal sample slots of a 0.3.0 definition. Structural
+ * checks and local references are reported here with the definition path; the
+ * shared definition validator re-checks the same rules when the project is
+ * expanded or a definition is used programmatically.
+ */
+function parseSampleBindings(
+  value: Record<string, unknown>, prefix: string, nodeIds: ReadonlySet<string>,
+): Result<readonly SubgraphSampleBinding[] | undefined> {
+  const samplePlayerIds = new Set<string>();
+  for (const node of (value.nodes as Record<string, unknown>[])) {
+    if (node.moduleId === 'anae.sample-player') samplePlayerIds.add(node.id as string);
+  }
+  if (value.samples === undefined) {
+    if (samplePlayerIds.size > 0) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, 'samples')} is missing; every anae.sample-player node needs a samples entry`);
+    }
+    return { ok: true, value: undefined };
+  }
+  if (!Array.isArray(value.samples)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'samples')} is not an array`);
+  const bindings: SubgraphSampleBinding[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < value.samples.length; index += 1) {
+    const raw = value.samples[index];
+    const path = `${atPath(prefix, 'samples')}[${index}]`;
+    if (!isRecord(raw)) return failure('INVALID_SCHEMA', `${path} is not an object`);
+    if (!isNonEmptyString(raw.localNodeId)) return failure('INVALID_SCHEMA', `${path}.localNodeId is missing`);
+    if (raw.assetId !== undefined && !isSubgraphSampleAssetId(raw.assetId)) {
+      return failure('INVALID_SCHEMA', `${path}.assetId is not a content identity`);
+    }
+    if (raw.name !== undefined && typeof raw.name !== 'string') return failure('INVALID_SCHEMA', `${path}.name is invalid`);
+    if (seen.has(raw.localNodeId)) {
+      return failure('INVALID_SCHEMA', `${path}.localNodeId '${raw.localNodeId}' is duplicated`);
+    }
+    seen.add(raw.localNodeId);
+    if (!nodeIds.has(raw.localNodeId)) {
+      return failure('INVALID_SCHEMA', `${path}.localNodeId '${raw.localNodeId}' does not reference a node`);
+    }
+    if (!samplePlayerIds.has(raw.localNodeId)) {
+      return failure('INVALID_SCHEMA', `${path}.localNodeId '${raw.localNodeId}' is not an anae.sample-player node`);
+    }
+    bindings.push({
+      localNodeId: raw.localNodeId,
+      ...(raw.assetId === undefined ? {} : { assetId: raw.assetId }),
+      ...(raw.name === undefined ? {} : { name: raw.name }),
+    });
+  }
+  for (const id of samplePlayerIds) {
+    if (!seen.has(id)) {
+      return failure('INVALID_SCHEMA', `${atPath(prefix, 'samples')} has no entry for sample-player node '${id}'`);
+    }
+  }
+  return { ok: true, value: bindings };
+}
+
+/**
  * M2-R-07 reader for the unified 0.2.0 definition: any number of Audio,
  * Control and Event inputs and outputs, stable port IDs, explicit internal
  * target/source mappings and optional display names. Display names are
  * metadata only, so renaming one leaves every saved connection valid.
+ *
+ * M2-R-13 adds the 0.3.0 branch: same port model plus optional internal sample
+ * slots (`samples`). The definition version is never rewritten on save.
  */
 function parsePortDefinitionValue(
-  value: Record<string, unknown>, prefix = '',
+  value: Record<string, unknown>, prefix = '', schemaVersion: '0.2.0' | '0.3.0' = '0.2.0',
 ): Result<SubgraphDefinition> {
   if (!isNonEmptyString(value.id)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'id')} is missing`);
   if (!isNonEmptyString(value.version)) return failure('INVALID_SCHEMA', `${atPath(prefix, 'version')} is missing`);
@@ -522,6 +590,17 @@ function parsePortDefinitionValue(
       }
     }
   }
+  if (schemaVersion === '0.3.0') {
+    const samples = parseSampleBindings(value, prefix, nodeIds);
+    if (!samples.ok) return samples;
+    const { schemaVersion: _discarded, ...structural } = definition;
+    const withSamples: SubgraphDefinitionV3 = {
+      schemaVersion: '0.3.0',
+      ...structural,
+      ...(samples.value === undefined ? {} : { samples: samples.value }),
+    };
+    return { ok: true, value: withSamples };
+  }
   return { ok: true, value: definition };
 }
 
@@ -610,6 +689,11 @@ export function isCandidateProjectText(text: string): boolean {
   }
 }
 
+function definitionHasInternalSamples(definition: SubgraphDefinition): boolean {
+  return definition.nodes.some(node => node.moduleId === 'anae.sample-player')
+    || subgraphSampleBindings(definition).length > 0;
+}
+
 export function serializeCandidateProject(
   graph: SoundGraph,
   layout: Readonly<Record<Id, CandidateLayoutPoint>>,
@@ -627,6 +711,16 @@ export function serializeCandidateProject(
     used.add(key);
   }
   const definitions = catalog.filter(definition => used.has(`${definition.id}@${definition.version}`));
+  // The v3 trial wrapper carries no embedded asset bytes, so saving a
+  // definition with internal samples here would silently drop the material.
+  for (const definition of definitions) {
+    if (definitionHasInternalSamples(definition)) {
+      return failure(
+        'INVALID_SCHEMA',
+        `Subgraph definition ${definition.id}@${definition.version} has internal samples; the v3 trial wrapper cannot carry asset bytes. Save the project as a v4 formal project instead.`,
+      );
+    }
+  }
   const project: CandidateProject = {
     format: candidateFormat,
     fileVersion: candidateFileVersion,
@@ -700,7 +794,7 @@ export function parseCandidateProject(
     // with the default strict rule and reports the missing source there.
     expanded = expandSubgraphs(
       value.graph as unknown as SoundGraph, parsedDefinitions.value, definitions,
-      { requireInputsConnected: false },
+      { requireInputsConnected: false, requireSamplesBound: false },
     );
   } catch {
     return failure('INVALID_GRAPH', 'Candidate graph could not be expanded.');

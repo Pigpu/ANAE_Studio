@@ -1,0 +1,416 @@
+{
+  "analysis": "m2-r-12-nested-subgraphs",
+  "generatedAt": "2026-12-06T11:11:04.461Z",
+  "runCommand": "node work/m2-r-07-09/tools/render.mjs work/batch2-20261206/evidence/m2r12/render-input.json && node work/batch2-20261206/tools/analyze-m2r12.mts",
+  "runConditions": {
+    "backend": "webaudio",
+    "executionPath": "plan (editor preview adapter)",
+    "browser": "Chrome 158 headless-new",
+    "mode": "offline",
+    "sampleRateHz": 48000,
+    "channels": 1
+  },
+  "wavPairs": [
+    {
+      "pair": "nested-gate",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 1,
+          "peakDbfs": 0,
+          "rms": 0.5477140973842799,
+          "rmsDbfs": -5.2289216160633245,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "nested-parameter",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.399993896484375,
+          "peakDbfs": -7.958932710609741,
+          "rms": 0.2813234704589031,
+          "rmsDbfs": -11.015880673753982,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.399993896484375,
+          "peakDbfs": -7.958932710609741,
+          "rms": 0.2813234704589031,
+          "rmsDbfs": -11.015880673753982,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "nested-envelope",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.5,
+          "peakDbfs": -6.020599913279624,
+          "rms": 0.2561954809338881,
+          "rmsDbfs": -11.828570702036249,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.5,
+          "peakDbfs": -6.020599913279624,
+          "rms": 0.2561954809338881,
+          "rmsDbfs": -11.828570702036249,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "nested-control",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.49993896484375,
+          "peakDbfs": -6.021660267262271,
+          "rms": 0.2710446535963404,
+          "rmsDbfs": -11.339183096685064,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.49993896484375,
+          "peakDbfs": -6.021660267262271,
+          "rms": 0.2710446535963404,
+          "rmsDbfs": -11.339183096685064,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    },
+    {
+      "pair": "sibling-instances",
+      "byteIdentical": true,
+      "withinTolerance": true,
+      "verdict": "byte-identical",
+      "outsideToleranceReasons": [],
+      "tolerance": {
+        "maxDifferentSamplesRatio": 0.0001,
+        "maxAbsDifferenceLsb": 1,
+        "maxDifferentSamples": 4
+      },
+      "headerIdentical": true,
+      "layoutMatches": true,
+      "structuralMatch": true,
+      "byteLength": {
+        "expected": 96044,
+        "actual": 96044
+      },
+      "frames": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "sampleRateHz": {
+        "expected": 48000,
+        "actual": 48000
+      },
+      "channels": {
+        "expected": 1,
+        "actual": 1
+      },
+      "framesCompared": 48000,
+      "framesOnlyInExpected": 0,
+      "framesOnlyInActual": 0,
+      "samplesCompared": 48000,
+      "differentSamples": 0,
+      "differentFrames": 0,
+      "differentPercent": 0,
+      "maxAbsDifference": 0,
+      "maxDifferenceNormalized": 0,
+      "meanAbsDifferenceLsb": 0,
+      "rmsDifferenceLsb": 0,
+      "rmsDifferenceNormalized": 0,
+      "firstDifferences": [],
+      "stats": {
+        "expected": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.67706298828125,
+          "peakDbfs": -3.387418526135513,
+          "rms": 0.37887172351748793,
+          "rmsDbfs": -8.430156127731713,
+          "nonSilent": true
+        },
+        "actual": {
+          "frames": 48000,
+          "sampleRateHz": 48000,
+          "channels": 1,
+          "durationSeconds": 1,
+          "peak": 0.67706298828125,
+          "peakDbfs": -3.387418526135513,
+          "rms": 0.37887172351748793,
+          "rmsDbfs": -8.430156127731713,
+          "nonSilent": true
+        }
+      },
+      "detail": "byte-identical (96044 bytes, 48000 frames)"
+    }
+  ],
+  "expansion": {
+    "nestedGateNodes": 4,
+    "gainValue": 0.4,
+    "gainEnvelope": [
+      {
+        "timeSeconds": 0,
+        "value": 0.1
+      },
+      {
+        "timeSeconds": 0.8,
+        "value": 0.5
+      }
+    ],
+    "siblingGainValues": [
+      0.2,
+      0.5
+    ],
+    "sources": [
+      {
+        "expandedNodeId": "sg-outer-inner_gain-3df46ef237ff1caf",
+        "definitionId": "anae.subgraph.m2r12-inner-gain",
+        "definitionVersion": "0.1.0",
+        "instancePath": [
+          "outer",
+          "inner"
+        ],
+        "localNodeId": "gain"
+      }
+    ]
+  },
+  "failureSamples": {
+    "missingVersion": {
+      "code": "UNKNOWN_MODULE",
+      "message": "Subgraph anae.subgraph.m2r12-outer-gate@0.1.0 node inner references unknown subgraph anae.subgraph.m2r12-inner-gate@0.9.9."
+    },
+    "recursion": {
+      "code": "INVALID_GRAPH",
+      "message": "Recursive subgraph dependency: anae.subgraph.m2r12-recursive@0.1.0 -> anae.subgraph.m2r12-recursive@0.1.0."
+    },
+    "depthLimit": {
+      "code": "UNSUPPORTED_CAPABILITY",
+      "message": "Subgraph nesting depth exceeds 0: anae.subgraph.m2r12-outer-gate@0.1.0 -> anae.subgraph.m2r12-inner-gate@0.1.0."
+    }
+  },
+  "checks": {
+    "allWavPairsByteIdentical": true,
+    "nestedGateCollapsesToOneNode": true,
+    "composedParameterValue": true,
+    "composedEnvelope": true,
+    "siblingValuesIsolated": true,
+    "sourcesReverseLookup": true,
+    "missingVersionLocated": true,
+    "recursionLocated": true,
+    "depthLimitLocated": true
+  },
+  "allPassed": true
+}

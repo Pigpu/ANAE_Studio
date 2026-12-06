@@ -54,7 +54,7 @@ function sortedRecord<T>(record: Readonly<Record<string, T>>): Record<string, T>
  * IDs stay stable; the 0.2.0 branch adds the external port bindings.
  */
 function canonicalDefinitionMaterial(definition: SubgraphDefinition): string {
-  if (definition.schemaVersion === "0.2.0") {
+  if (definition.schemaVersion === "0.2.0" || definition.schemaVersion === "0.3.0") {
     return JSON.stringify({
       schemaVersion: definition.schemaVersion,
       version: definition.version,
@@ -111,6 +111,15 @@ function canonicalDefinitionMaterial(definition: SubgraphDefinition): string {
         from: { nodeId: connection.from.nodeId, portId: connection.from.portId },
         to: { nodeId: connection.to.nodeId, portId: connection.to.portId },
       })),
+      ...(definition.schemaVersion === "0.3.0"
+        ? {
+          samples: (definition.samples ?? []).map(sample => ({
+            localNodeId: sample.localNodeId,
+            assetId: sample.assetId ?? null,
+            name: sample.name ?? "",
+          })),
+        }
+        : {}),
     });
   }
   return JSON.stringify({
@@ -285,6 +294,10 @@ export function validateImportedDefinition(
   }
   for (let index = 0; index < definition.nodes.length; index += 1) {
     const node = definition.nodes[index]!;
+    // M2-R-13: the 0.3.0 schema carries its own sample slots and the event
+    // boundary is supported since M2-R-11, so the first-slice authoring bans
+    // only apply to the legacy shapes this importer was written for.
+    if (definition.schemaVersion === "0.3.0") continue;
     if (node.moduleId === "anae.sample-player") {
       return failure(`nodes[${index}] (${node.id}) 是采样节点；首版子图不封装素材。`);
     }
@@ -292,11 +305,13 @@ export function validateImportedDefinition(
       return failure(`nodes[${index}] (${node.id}) 是事件节点；首版子图不支持事件依赖。`);
     }
   }
-  if (new Set(definition.nodes.map(node => node.layerId ?? "")).size > 1) {
-    return failure("导入的定义跨声层；首版子图只允许一层。");
-  }
-  if (definition.parameters.length < 2) {
-    return failure("导入的定义少于两个公开数值参数；首版要求两个可调控件。");
+  if (definition.schemaVersion !== "0.3.0") {
+    if (new Set(definition.nodes.map(node => node.layerId ?? "")).size > 1) {
+      return failure("导入的定义跨声层；首版子图只允许一层。");
+    }
+    if (definition.parameters.length < 2) {
+      return failure("导入的定义少于两个公开数值参数；首版要求两个可调控件。");
+    }
   }
   if (definitions !== undefined) {
     const modules = validateDefinitionModules(definition, definitions);

@@ -19,10 +19,13 @@
 //   }
 //
 // `mode` is "preview" (previewEngineFor, the same entry as the M2-R audit
-// scripts) or "trial" (openTrialEngine with the supplied subgraph catalog).
-// `graphFile` may point at a plain SoundGraph or at a project/fixture file with a
-// top-level "graph" field. `catalogFile` may point at an array or at a project
-// file with "subgraphDefinitions".
+// scripts), "trial" (openTrialEngine with the supplied subgraph catalog) or
+// "formal" (M2-R-13: read a v4 formal project, load its embedded assets and open
+// it through the same openTrialEngine entry the editor uses). `graphFile` may
+// point at a plain SoundGraph or at a project/fixture file with a top-level
+// "graph" field. `catalogFile` may point at an array or at a project file with
+// "subgraphDefinitions". A "formal" render takes "project" or "projectFile"
+// instead of a graph.
 //
 // Outputs: <outputDir>/<name>.wav plus a results JSON (default
 // <outputDir>/results.json) with name, file, sha256, frames, sampleRateHz,
@@ -38,7 +41,7 @@ import { compareWavs, describeComparison, parseWav, sha256Bytes, wavStats } from
 export const RESULTS_SCHEMA = "anae-m2r-07-09-render-results/v1";
 const SUPPORTED_SAMPLE_RATES = new Set([44100, 48000]);
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const ENGINE_EXPORTS = ["previewEngineFor", "openTrialEngine", "takeWav", "currentTrialCatalog", "currentEditorRenderPath", "currentPlanTrace", "isTrialEditor"];
+const ENGINE_EXPORTS = ["previewEngineFor", "openTrialEngine", "takeWav", "currentTrialCatalog", "currentEditorRenderPath", "currentPlanTrace", "isTrialEditor", "baseNodeDefinitions"];
 
 /** Mirror CLI stdout/stderr into results/logs so a run stays diagnosable later. */
 function startConsoleTee(logFile) {
@@ -162,11 +165,21 @@ export function loadJob(inputPath) {
     if (names.has(raw.name)) fail(`duplicate render name "${raw.name}"`);
     names.add(raw.name);
     const mode = raw.mode ?? "preview";
-    if (mode !== "preview" && mode !== "trial") fail(`${name}.mode must be "preview" or "trial"`);
+    if (mode !== "preview" && mode !== "trial" && mode !== "formal") fail(`${name}.mode must be "preview", "trial" or "formal"`);
+    let project;
+    if (mode === "formal") {
+      const hasProject = raw.project !== undefined;
+      const hasProjectFile = raw.projectFile !== undefined;
+      if (hasProject === hasProjectFile) fail(`${name} uses mode "formal" and needs exactly one of "project" or "projectFile"`);
+      project = hasProject ? requireObject(raw.project, `${name}.project`) : readJsonFile(resolveFrom(baseDirectory, raw.projectFile, `${name}.projectFile`), `${name}.projectFile`).value;
+      requireObject(project, `${name}.project`);
+      if (project.format !== "anae-project" || project.fileVersion !== 4) fail(`${name}.project must be an anae-project fileVersion 4 object`);
+    }
     const hasGraph = raw.graph !== undefined;
     const hasGraphFile = raw.graphFile !== undefined;
-    if (hasGraph === hasGraphFile) fail(`${name} must have exactly one of "graph" or "graphFile"`);
-    const graph = hasGraph ? requireObject(raw.graph, `${name}.graph`) : loadGraphFile(resolveFrom(baseDirectory, raw.graphFile, `${name}.graphFile`), `${name}.graphFile`);
+    if (mode !== "formal" && hasGraph === hasGraphFile) fail(`${name} must have exactly one of "graph" or "graphFile"`);
+    if (mode === "formal" && (hasGraph || hasGraphFile)) fail(`${name} uses mode "formal"; remove the graph (it is read from the project)`);
+    const graph = hasGraph ? requireObject(raw.graph, `${name}.graph`) : (hasGraphFile ? loadGraphFile(resolveFrom(baseDirectory, raw.graphFile, `${name}.graphFile`), `${name}.graphFile`) : undefined);
 
     const hasCatalog = raw.catalog !== undefined;
     const hasCatalogFile = raw.catalogFile !== undefined;
@@ -179,7 +192,7 @@ export function loadJob(inputPath) {
       catalog = loadCatalogFile(resolveFrom(baseDirectory, raw.catalogFile, `${name}.catalogFile`), `${name}.catalogFile`);
     }
     if (mode === "trial" && catalog === undefined) fail(`${name} uses mode "trial" and needs "catalog" or "catalogFile"`);
-    if (mode === "preview" && catalog !== undefined) fail(`${name} uses mode "preview"; remove the catalog or switch mode to "trial"`);
+    if (mode !== "trial" && catalog !== undefined) fail(`${name} uses mode "${mode}"; remove the catalog or switch mode to "trial"`);
 
     const renderDuration = raw.durationSeconds === undefined ? durationSeconds : requireFiniteNumber(raw.durationSeconds, `${name}.durationSeconds`, { minimum: 0.001, maximum: 600 });
     const renderSampleRate = raw.sampleRateHz === undefined ? sampleRateHz : requireFiniteNumber(raw.sampleRateHz, `${name}.sampleRateHz`, { minimum: 8000, maximum: 192000, integer: true });
@@ -191,6 +204,7 @@ export function loadJob(inputPath) {
       name: raw.name,
       mode,
       graph,
+      ...(project === undefined ? {} : { project }),
       ...(catalog === undefined ? {} : { catalog }),
       durationSeconds: renderDuration,
       sampleRateHz: renderSampleRate,
@@ -266,7 +280,60 @@ const inPageRenderBody = `(async (spec) => {
   const startedAt = performance.now();
   const engineInfo = { mode: spec.mode, trialActive: null, trialCatalogSize: null, expectedCatalogSize: null };
   let engine;
-  if (spec.mode === "trial") {
+  let renderGraph = spec.graph;
+  if (spec.mode === "formal") {
+    // M2-R-13: open exactly the way the editor opens a v4 project: read the
+    // wrapper, load the embedded assets by content, resolve definition sample
+    // slots and the top-level bindings, then hand everything to openTrialEngine.
+    if (spec.project === null || typeof spec.project !== "object") throw new Error("formal mode needs a v4 project object");
+    const formalModule = await import("/src/formal-project.ts");
+    const samplesModule = await import("/src/samples.ts");
+    const parsed = value(formalModule.parseFormalProject(JSON.stringify(spec.project), engineModule.baseNodeDefinitions()));
+    const project = parsed.project;
+    const decode = (text) => {
+      const binary = atob(text);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes.buffer;
+    };
+    const embedded = (project.assets ?? []).map((asset) => ({
+      assetId: asset.assetId,
+      name: asset.name,
+      mimeType: asset.mimeType,
+      bytes: decode(asset.bytes),
+    }));
+    let resolved = new Map();
+    let remapped = [];
+    if (embedded.length > 0) {
+      const loaded = await samplesModule.loadProjectAssets(embedded, { verifyAssetId: false });
+      if (loaded.ok !== true) throw new Error("v4 project assets failed to load: " + JSON.stringify(loaded.error ?? loaded));
+      resolved = new Map(loaded.resolved);
+      remapped = loaded.remapped;
+    }
+    // M2-R-13c: resolve sample usage from this project's own bytes only. The
+    // editor helper is pure and mirrors the UI open path, so a formal render is
+    // consistent with a cold or warm session and never borrows another project's
+    // material from the session cache.
+    const usage = formalModule.resolveFormalProjectSampleUsage(project, resolved);
+    if (usage.missingBinding !== undefined) {
+      throw new Error("v4 project sample bindings are missing: " + usage.missingBinding);
+    }
+    const definitions = usage.remappedDefinitions;
+    const sampleAssets = new Map(usage.trialSampleAssets);
+    const bindings = new Map(usage.bindings);
+    renderGraph = { ...project.graph, nodes: usage.nodes };
+    engine = value(engineModule.openTrialEngine(renderGraph, definitions, bindings, sampleAssets));
+    engineInfo.trialActive = engineModule.isTrialEditor();
+    engineInfo.trialCatalogSize = engineModule.currentTrialCatalog().length;
+    engineInfo.expectedCatalogSize = definitions.length;
+    engineInfo.definitions = definitions.map(definition => definition.id + "@" + definition.version + ":" + definition.schemaVersion);
+    engineInfo.sampleAssetCount = sampleAssets.size;
+    engineInfo.bindingCount = bindings.size;
+    engineInfo.remapped = remapped;
+    if (engineInfo.trialActive !== true || engineInfo.trialCatalogSize !== engineInfo.expectedCatalogSize) {
+      throw new Error("formal open did not activate the expected subgraph catalog");
+    }
+  } else if (spec.mode === "trial") {
     if (!Array.isArray(spec.catalog)) throw new Error("trial mode needs a catalog array");
     engine = value(engineModule.openTrialEngine(spec.graph, spec.catalog));
     engineInfo.trialActive = engineModule.isTrialEditor();
@@ -282,7 +349,7 @@ const inPageRenderBody = `(async (spec) => {
     engineInfo.expectedCatalogSize = 0;
   }
   const rendered = value(await engine.render({
-    graph: spec.graph,
+    graph: renderGraph,
     channels: spec.channels,
     sampleRateHz: spec.sampleRateHz,
     durationSeconds: spec.durationSeconds,
@@ -327,6 +394,7 @@ export async function renderWav(page, render, options = {}) {
     sampleRateHz: render.sampleRateHz,
     channels: render.channels,
     ...(render.catalog === undefined ? {} : { catalog: render.catalog }),
+    ...(render.project === undefined ? {} : { project: render.project }),
   };
   const expression = buildInPageRenderExpression(spec);
   const evaluateTimeoutMs = options.evaluateTimeoutMs ?? Math.max(120000, Math.round(render.durationSeconds * 4000));

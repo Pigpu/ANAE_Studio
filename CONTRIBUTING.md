@@ -4,6 +4,8 @@
 
 ## 分工与 Git
 
+ANAE_Studio 当前从 `soundgraph` 继续 M2-R。查看 [GitHub 分支与开发计划](docs/development/github-branches.md) 可核对开发阶段、历史分支和下一阶段的验收基线。
+
 A 负责 Core、SoundGraph、SDK、契约、后端、Agent Runtime 和音频反馈。B 负责 Studio、Mock 应用接入、官方插件、工作台、适配器和听评。契约和 ADR 需要两方审阅。跨负责人范围的改动先与对应负责人确认。
 
 仓库接入 GitHub 后，在功能分支提交小型 PR，分支命名可用 `feat/<task-id>-<topic>`。多人或多个 Coding Agent 同时工作时，为每个任务选用独立分支和目录。创建 worktree 前检查 `git status --short --branch`，确认已有修改和路径，示例如下。
@@ -22,4 +24,4 @@ git worktree add -b feat/sk-010-core ../sonic-kiln-sk-010 main
 
 ## 仓库管理员配置
 
-当前协作仓库为 [AudioForge](https://github.com/cks-aoba/AudioForge)。将 `.github/CODEOWNERS` 的说明行替换为真实、具有仓库写权限的账号或团队。启用目标分支的 PR 审查要求，并在首次成功运行后选择实际显示的 `contracts` 检查为合并条件。仓库根许可证由维护者确认。[GitHub CODEOWNERS 说明](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)
+当前协作仓库为 [ANAE_Studio](https://github.com/cks-aoba/ANAE_Studio)。将 `.github/CODEOWNERS` 的说明行替换为真实、具有仓库写权限的账号或团队。启用目标分支的 PR 审查要求，并在首次成功运行后选择实际显示的 `contracts` 检查为合并条件。仓库根许可证由维护者确认。[GitHub CODEOWNERS 说明](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)

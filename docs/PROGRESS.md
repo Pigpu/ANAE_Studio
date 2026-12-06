@@ -1,5 +1,46 @@
 # 进度
 
+## 2026-12-06 · M2-R 第二批验收与 SoundGraph 分线
+
+- Developer A 批准第二批公共契约，13e 及第二批独立复验通过。622 项 Node、11 项 Python 契约、类型检查、构建和首批 21 组 WAV 对照通过。
+- 建立 `soundgraph` 功能分支，继承首批提交并同步 `main` 的 README 和标志。第二批统一交付到该分支。从 M2-R-14 继续，原真实模型分支保留历史。 [独立复验](development/m2-r-second-batch-closeout-review.md#2026-12-06--13e-独立复验与第二批批准) · [分支对照](development/github-branches.md)
+
+## 2026-12-06 · M2-R-13e 素材标识解析
+
+- 原始声明解析一次后保留该素材，归一后的子图槽和运行时表都使用它的内容标识。只使用当前 v4 文件已经核对的素材。
+- 回归测试原先失败，修复后通过。真实 Chrome 验证两份素材同时播放、交换声明顺序、普通打开、离线渲染、另存和干净页面重开。源工程哈希一致。
+- 621 项旧测试和 1 项新增回归通过，11 项 Python 契约、类型检查和构建通过。提交给 Tech Leader 独立复验，公共契约待 Developer A。 [13e 交付证据](../work/batch2-20261206/evidence/m2r13e/README.md)
+
+## 2026-12-06 · M2-R-13d 内嵌素材旧标识重映射
+
+- 工作副本 `work/anae-batch2-20261206`，基线 `2a0de26`（本机无 git；未提交未推送）。按 Tech Leader 第二批收尾独立复验处理 13d。
+- 复现 TL 探针：嵌入素材与子图采样槽同时改为旧声明标识后，普通打开误报定义内部素材缺失，冷/热渲染均 INVALID_GRAPH（`a / hit`），内容标识对照正常。
+- 根因：`loadProjectAssets` 的 resolved 映射以声明 ID 为键，槽 remap 成内容 ID 后查同一映射会漏。修复 `resolveFormalProjectSampleUsage`：用本文件 resolved 值建内容 ID 索引，查找顺序“本文件声明 ID → 本文件内容 ID”，不读会话缓存（13c 规则保持）。
+- 验证：旧标识工程普通打开、formal 渲染、另存 v4、干净页面重开 WAV 与内容标识对照逐字节一致（`32af584f…`）；同内容多标识只登记一个内容 ID；嵌套采样槽与旧 v4 宿主绑定归一；真正缺素材冷/热诊断逐字段一致；原文件 sha256 不变。证据 `evidence/m2r13d/`（formal 5/5、UI 13/13、TL 探针修复后同 sha、缺素材冷/热 13c 规则重跑）。
+- 回归：Node 621/621、Python 契约 11/11、vue-tsc 0、build 0；四卡证据重跑全部 allPassed；首批 21 组 WAV 对照 allPassed、差异样本 0（48 请求/45 WAV、3 个预期拒绝）。任务卡/索引/契约候选/STATUS/PROGRESS/交付包已回填；待 Tech Leader 复验与 Developer A 评审后统一提交，再进入 M2-R-14。
+
+
+## 2026-12-06 · M2-R 第二批收尾四卡（M1-06 订正／12a／13b／13c）
+
+- 工作副本 `work/anae-batch2-20261206`，基线 `2a0de26`（本机无 git，dulwich 读取；未提交未推送）。按 Tech Leader 第二批独立复验记录处理四张收尾卡。
+- M1-06 目录订正：枚举脚本从实际注册来源生成分组，修正 23/3 硬编码与 event-source 误归类；当前 24 个内建模块 ID + 3 个随附插件 = 27 个模块 ID（28 个注册定义），`groups`/`reconciliation` 与目录测试来源对账通过。
+- M2-R-12a：复现 10 层链随目录顺序变结果的缺陷；展平定义记录子树高度，缓存/兄弟复用时按当前实例深度重新核对；9 层边界两种顺序允许、10/12 层一致拒绝，自定义 maxDepth 与兄弟共用依赖覆盖；原 5 组 WAV 对照保持。
+- M2-R-13b：提案后实现 `anae.sample-player@0.2.0`（start/stop event、loop 0/1）；普通图与 0.3.0 子图内两实例独立开始/停止/循环/复播，一个停止另一继续；两次冷会话各 10/10 WAV、跨会话 sha 全同；旧 0.1.0 工程 hash 不变；事件轨迹 27/27、WAV 分析 19/19、专项测试 13 项；模块目录 28 定义/27 ID，0.2.0 登记 limited。
+- M2-R-13c：复现普通界面冷/热缺素材不一致；新增纯函数 `resolveFormalProjectSampleUsage`，v4 打开与 formal 渲染只从本文件素材解析；冷/热 status 与 render 逐字段相同（UI 探针 9/9），保存重开同 sha、原文件不变；多层定义+素材转移/重开 WAV 与平铺 byte-identical（15/15），多素材/立体声（2 声道 L/R 独立）、16 MB 边界（恰好接受/超限拒绝）覆盖。
+- 回归：Node 616/616、Python 契约 11/11、vue-tsc 0、build 0、枚举/对账脚本 0；首批 21 组 WAV 对照 allPassed、差异样本 0（48 请求/45 WAV、3 个预期拒绝）。任务卡、索引、矩阵、契约候选章节、STATUS/PROGRESS 已回填；四卡证据与提案在 `work/batch2-20261206/{evidence,proposals}`。待 Tech Leader 复验与 Developer A 契约评审后统一提交，再进入 M2-R-14。
+
+
+## 2026-12-06 · M2-R 第二批 M1-06／11／12／13 候选实现与交付
+
+- 独立工作副本 `work/anae-batch2-20261206`：从最新远端提交 `2a0de26`（cks-aoba/ANAE_Studio origin）克隆，工作树干净，基线记录 `work/batch2-20261206/baseline.json`；旧工作区与并行改动保留。本机无 git 可执行文件（dulwich 读取 refs/status），未提交未推送。
+- M1-06：新增内建 `anae.event-source@0.1.0`（确定性定时触发，无载荷）；Gate 同时消费时间线 trigger 与事件连线；离线渲染、试听、时长分析共用同一事件列表；同刻顺序（时间线先、连线后）、重复、扇出一源多目标、停播/复播；越界时间/错误来源/未连接/事件 payload 定位诊断。事件轨迹 12 项检查、Chrome 3 组 WAV byte-identical；模块目录 26→27（plan 9 verified／0 limited／18 unverified），gate limited→verified。
+- M2-R-11：事件跨子图边界（外部→内部、内部→外部、子图→子图）；timeline 指向 call 事件输入重写为内部事件（稳定 `sge-` id、顺序保持）；4 组 WAV byte-identical、轨迹一致、v4 保存重开与试听复播通过。
+- M2-R-12：精确 `id@version` 解析 + 自底向上展平多层子图；`subgraphNodeId` 单层公式不变；公开参数 scale/offset 与 envelope 逐层复合，控制/事件跨层解析；新增 `expandSubgraphsWithSources`／`SubgraphNodeSource` 反查；默认限制 maxDepth 8／每定义 400 节点／总 2000，递归/循环/版本缺失/超限定位诊断；5 组 WAV byte-identical，参数/包络/兄弟隔离断言与失败样例符合预期。
+- M2-R-13（13a）：子图定义升 0.3.0 并携带 `samples[]`（assetId 内容身份），工程保留 v4；展开注入会话 handle，引擎四入口支持 `sampleAssets`；v4 读取/另存/重开与素材依赖闭包接通。旧读取器实跑矩阵：published 50cc31d7 与基线 e0ea0394 对 0.3.0 明确 `INVALID_SCHEMA`、旧 v4 均接受；0.2.0+samples 会被上一批读取器静默丢字段（关键反例）。真实 Chrome 两次独立冷会话各 8/8 渲染：wrapped=flat、另存重开、跨冷会话 sha256 全同；两实例合并与单独相加最大 1 LSB。**13b `anae.sample-player@0.2.0` start/stop/loop 未实现**，没有播停/循环/复播 WAV 证据，如实标注。
+- 回归：Node 595/595、Python 契约 11/11、`vue-tsc` exit 0、`npm run build:editor` exit 0、目录枚举/实测对账脚本 exit 0；首批 21 组 WAV 对照（07 批 11 + 08 批 10）全部 allPassed、差异样本 0。
+- 交付与待评审：`work/batch2-20261206/README.md` 汇总四卡复跑命令、正反例、实际读数、证据与未覆盖项；四份提案分别交 Developer A 评审（事件语义、子图事件边界、嵌套与版本、内部采样与迁移）。待 Tech Leader 独立复验后统一提交并推送，再进入 M2-R-14。
+
+
 ## 2026-12-06 · M2-R 首批公共契约批准
 
 - Developer A 批准空接混音器的执行规则、声道声明验证范围、共享控制目标兼容和目录路径冲突规则。技术复验已通过，首批由 Tech Leader 在功能分支提交。第二批从 M1-06 开始。 [批准记录](development/m2-r-first-batch-review.md#developer-a-公共契约批准)

@@ -63,6 +63,20 @@ function controlOutput(range: readonly [number, number]): ModuleBehavior["output
   return { signal: "control", channels: "mono", unit: "linear", range, distribution: "none", envelope: "none" };
 }
 
+/** M1-06: event outputs carry valueless triggers, not an audio-like amplitude. */
+function eventOutput(): ModuleBehavior["output"] {
+  return { signal: "event", channels: "mono", unit: "linear", range: [0, 0], distribution: "none", envelope: "none" };
+}
+
+function evidenceMeasurement(
+  id: string, artifact: string, caseId: string, field: string, value: number, tolerance: number,
+): BehaviorEvidence {
+  return {
+    kind: "measured", id, backendId: "webaudio", path: "plan", mode: "offline", sampleRateHz: 48000, channels: 1,
+    artifact, caseId, field, value, tolerance,
+  };
+}
+
 function continuousTiming(): ModuleBehavior["timing"] {
   return { continuity: "continuous", start: { at: "render-start" }, stop: { at: "render-end" } };
 }
@@ -727,6 +741,42 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
   },
   {
     "schemaVersion": "0.1.0",
+    "moduleId": "anae.sample-player",
+    "moduleVersion": "0.2.0",
+    "role": "source",
+    "output": audioOutput("input", [-1, 1]),
+    "timing": {
+      "continuity": "gated",
+      "start": { "at": "event", "portId": "start" },
+      "stop": { "at": "event", "portId": "stop" }
+    },
+    "determinism": deterministic("Plays the host-decoded material bound to this node. start/stop events are merged deterministically: timeline triggers first, then connection events in project order at the same instant, and the later event wins. loop=1 repeats the same buffer until a stop event or the render window ends; each transport instance owns its own buffer source and playback state."),
+    "backends": limitedBackend([
+      "M2-R-13b measured transport: Chrome 158, offline 48 kHz mono, two cold sessions with identical sha256. One instance stopped at 0.22 s while the other continued to the render end; mix after the stop equals the still-playing instance sample-for-sample. loop windows [0.05,0.15) [0.15,0.25) [0.25,0.35) [0.35,0.45) are bit-identical; replay at 0.05 and 0.35 gives identical segments; same-instant start+stop renders silence.",
+      "M2-R-13b measured subgraph case: two `0.2.0` instances inside a 0.3.0 definition, controlled through public `start`/`stop` event inputs and a public `loop` parameter, render byte-identical to the flat reference (work/batch2-20261206/evidence/m2r13b).",
+      "0.1.0 is unchanged and keeps its render-start one-shot behavior; a 0.2.0 instance without a start connection keeps the same autoplay default, and the old v4 project renders the same sha256.",
+      planAdapterCaveat,
+      "The output channel count follows the decoded material; `sampleId` is still a session-scoped host handle, not a portable asset id. Event payloads are unsupported; loop is the numeric 0/1 parameter.",
+      "Real stereo material, multiple materials in one project, transport inside a nested definition, and audible realtime monitoring are not measured in this record."
+    ]),
+    "evidence": [
+      appSource("apps/anae-editor/src/engine.ts", "baseDefinitions / anae.sample-player@0.2.0", [88, 88]),
+      sourceWithoutLines("packages/renderer-webaudio/src/index.ts", "compileNode / sample-player transport"),
+      sourceWithoutLines("packages/renderer-webaudio/src/index.ts", "buildSignal / sample transport"),
+      sourceWithoutLines("packages/renderer-webaudio/src/index.ts", "signalEndInfo / sample transport"),
+      sourceWithoutLines("tests/anae-editor/sample-player-transport.test.ts", "13 transport tests"),
+      evidenceMeasurement(
+        "webaudio-offline-sample-transport-stop", "work/batch2-20261206/evidence/m2r13b/event-traces.json",
+        "flat-independent", "instances[0].stopAtSeconds", 0.22, 0.001,
+      ),
+      evidenceMeasurement(
+        "webaudio-offline-sample-transport-loop", "work/batch2-20261206/evidence/m2r13b/wav-analysis.json",
+        "flat-loop", "loopWindowCount", 4, 0,
+      )
+    ]
+  },
+  {
+    "schemaVersion": "0.1.0",
     "moduleId": "anae.pan",
     "moduleVersion": "0.1.0",
     "role": "processor",
@@ -760,24 +810,75 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
       "start": { "at": "event", "portId": "open" },
       "stop": { "at": "event", "portId": "close" }
     },
-    "determinism": deterministic("The gain is 0 at render start and follows the node's timeline trigger events in project order; two events at the same instant keep project order and the later one wins."),
-    "backends": limitedBackend([
-      "Measured evidence covers timeline-trigger control only. Event-port wiring through graph connections is not executed (M1-06), so the backend is reported as limited rather than fully verified.",
+    "determinism": deterministic("The gain is 0 at render start and follows the node's timeline trigger events and any event connections in a deterministic order: project time first, then timeline events before connection events at the same instant, then project order / per-source sequence; the later event wins."),
+    "backends": verifiedBackend([
       "Measured cases `gate-active-rms` and `gate-quiet-rms`: a 300 Hz sine × 0.4 through the gate with trigger pairs at 0.1/0.2 s, 0.4/0.5 s and 0.7/0.8 s, offline 48 kHz mono; open windows measured 0.2828 RMS and closed windows measured 0.",
+      "M1-06 measured event connections: `anae.event-source` triggers at 0.1 s and 0.7 s through open/close connections render byte-identical WAV to the same graph driven by timeline triggers (work/batch2-20261206/evidence/m1-06). Repeated triggers (0.1–0.6 s) and one producer fanned out to two gates also match their timeline equivalents byte for byte.",
+      "M2-R-11 measured subgraph boundary: an external event source drives a Gate inside a subgraph, and an internal event source drives an external Gate; both render byte-identical to their flat references (work/batch2-20261206/evidence/m2r11).",
       planAdapterCaveat,
-      "Only graph.timeline trigger events that target this node's open/close ports are executed. Wiring event ports through connections is not executed until M1-06, so there is currently no generic event source or event sink.",
+      "Event payload data is not executable: timeline events carrying payload/data fields are rejected with UNSUPPORTED_CAPABILITY, and event connections carry valueless triggers only.",
       "Closed at render start; never opened means silence; still open at the render end means the input keeps sounding to the end. The behavior record type has no still-open variant, so this limitation carries that case.",
-      "Event ports are declared with kind event and graph validation accepts timeline triggers only (Timeline parameter.set is rejected with UNSUPPORTED_CAPABILITY)."
+      "Live preview was checked against the same compile path with a fake Web Audio context; audible realtime monitoring at other sample rates is not measured."
     ]),
     "evidence": [
-      appSource("apps/anae-editor/src/engine.ts", "baseDefinitions / anae.gate", [83, 83]),
-      rendererSource("compileNode / gate", [562, 592]),
-      rendererSource("buildSignal / gate", [1210, 1221]),
-      rendererSource("signalEndInfo / gate", [830, 852]),
-      appSource("packages/soundgraph/src/validation.ts", "validateSoundGraph / timeline events", [158, 183]),
-      appSource("packages/sdk/src/query.ts", "executionCapabilities", [284, 293]),
+      appSource("apps/anae-editor/src/engine.ts", "baseDefinitions / anae.gate", [84, 84]),
+      rendererSource("compileNode / gate", [600, 681]),
+      rendererSource("buildSignal / gate", [1277, 1288]),
+      rendererSource("signalEndInfo / gate", [897, 919]),
+      appSource("packages/soundgraph/src/validation.ts", "validateSoundGraph / timeline events", [158, 200]),
+      appSource("packages/sdk/src/query.ts", "executionCapabilities", [484, 510]),
       baselineMeasurement("webaudio-offline-gate-active-rms", "gate-active-rms", "rmsActiveWindow0", 0.28283800069313203, 0.004),
-      baselineMeasurement("webaudio-offline-gate-quiet-rms", "gate-quiet-rms", "rmsQuietWindow0", 0, 0)
+      baselineMeasurement("webaudio-offline-gate-quiet-rms", "gate-quiet-rms", "rmsQuietWindow0", 0, 0),
+      evidenceMeasurement(
+        "webaudio-offline-gate-event-connection-open", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "event-driven", "traces.eventDriven.gate1[1].timeSeconds", 0.1, 0.001,
+      ),
+      evidenceMeasurement(
+        "webaudio-offline-gate-event-connection-close", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "event-driven", "traces.eventDriven.gate1[2].timeSeconds", 0.7, 0.001,
+      ),
+      evidenceMeasurement(
+        "webaudio-offline-gate-subgraph-event-boundary", "work/batch2-20261206/evidence/m2r11/analysis.json",
+        "external-to-internal", "wavPairs[0].differentSamples", 0, 0,
+      )
+    ]
+  },
+  {
+    "schemaVersion": "0.1.0",
+    "moduleId": "anae.event-source",
+    "moduleVersion": "0.1.0",
+    "role": "source",
+    "output": eventOutput(),
+    "timing": {
+      "continuity": "one-shot",
+      "start": { "at": "render-start" },
+      "stop": {
+        "at": "parameter", "parameterId": "atSeconds", "required": false, "fallback": "none",
+        "suggestedDefault": 0.1, "minimum": 0, "maximum": 30, "rounding": "sample"
+      }
+    },
+    "determinism": deterministic("Emits `count` valueless triggers at atSeconds + index × intervalSeconds from instance start. No random source; the same graph snapshot produces the same event list in duration analysis, preview and offline render. Count > 1 requires intervalSeconds > 0."),
+    "backends": verifiedBackend([
+      "M1-06 measured: triggers at 0.1 s and 0.7 s drive anae.gate through event connections; gate AudioParam trace and the rendered WAV are byte-identical to the timeline-trigger baseline (work/batch2-20261206/evidence/m1-06).",
+      "M2-R-11 measured: an internal event source exposed through a subgraph event output drives an external Gate; byte-identical to the flat reference (work/batch2-20261206/evidence/m2r11).",
+      "Repeat measured: three open events at 0.1/0.3/0.5 s and three close events at 0.2/0.4/0.6 s render byte-identical to six timeline triggers; PCM windows are 0.1–0.2, 0.3–0.4 and 0.5–0.6 s.",
+      planAdapterCaveat,
+      "Only event outputs are produced. Event payload data is not executable in this slice, and the event list is static for the requested window (no live input or interactive retrigger).",
+      "Measured run conditions: offline 48 kHz mono through the editor plan adapter; realtime preview shares the same compile path but was checked with a fake Web Audio context, not by audible monitoring."
+    ]),
+    "evidence": [
+      appSource("apps/anae-editor/src/engine.ts", "baseDefinitions / anae.event-source", [90, 94]),
+      rendererSource("compileNode / event-source", [355, 380]),
+      appSource("packages/soundgraph/src/validation.ts", "validateSoundGraph / timeline events", [158, 200]),
+      appSource("packages/sdk/src/query.ts", "executionCapabilities", [484, 510]),
+      evidenceMeasurement(
+        "webaudio-offline-event-source-first-trigger", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "repeated", "traces.repeated.gate1[1].timeSeconds", 0.1, 0.001,
+      ),
+      evidenceMeasurement(
+        "webaudio-offline-event-source-third-trigger", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "repeated", "traces.repeated.gate1[5].timeSeconds", 0.5, 0.001,
+      )
     ]
   },
   {

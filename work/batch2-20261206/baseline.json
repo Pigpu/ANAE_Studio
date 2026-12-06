@@ -1,0 +1,14 @@
+{
+  "recordedAt": "2026-12-06T16:06:15+0800",
+  "repoRoot": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-batch2-20261206",
+  "remoteUrl": "https://github.com/cks-aoba/ANAE_Studio.git",
+  "branch": "agent-real-model-validation",
+  "head": "2a0de2684b1e80f4ac2552782a68b5c8ee58af16",
+  "headShort": "2a0de26",
+  "includesTarget": true,
+  "cloneSource": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-m2-r-07b-09b-tl-20261206",
+  "cloneSourceHead": "2a0de2684b1e80f4ac2552782a68b5c8ee58af16",
+  "workingTree": "clean at baseline (dulwich porcelain.status: staged/unstaged/untracked all empty; node_modules is an external junction and gitignored)",
+  "nodeModules": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-agent-real-model-20261204\\node_modules (junction, same package-lock)",
+  "gitBinary": "unavailable on this machine; refs/status read with dulwich"
+}

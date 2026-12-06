@@ -1,6 +1,6 @@
 # ANAE 开发路线
 
-**当前主线是 M2-R SoundGraph 架构返修。** 首批程序参考图和 v4 普通打开入口已复验。下一步完成多路音频、控制、事件、嵌套和内部采样，交付公共 SDK 及普通画布子图编辑，验收后进入 M3。 [当前状态](STATUS.md) · [本批任务](development/tasks/plan/m2-r-soundgraph.md#本批任务)
+**当前主线是 M2-R SoundGraph 架构返修。** 事件、嵌套和内部采样的第二批已复验并获批。后续在 GitHub 的 `soundgraph` 先交付公共 SDK，再做普通画布和最终验收。验收后进入 M3。 [当前状态](STATUS.md) · [GitHub 分支与开发计划](development/github-branches.md)
 
 ## M1 到 M6
 

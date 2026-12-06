@@ -1,0 +1,27 @@
+{
+  "acceptedV4": true,
+  "declarations": [
+    {
+      "declares": "local-1234567890abcdef",
+      "byteHash": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+    },
+    {
+      "declares": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+      "byteHash": "8f12d26bc14b73438f4889ebb4320da1a6ff63c6a7c0fc62bb5a5566728f1537"
+    }
+  ],
+  "requestedSlot": "local-1234567890abcdef",
+  "normalizedSlotIds": [
+    "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+  ],
+  "loadedContentIds": [
+    "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+  ],
+  "missingInternalSamples": [],
+  "expected": {
+    "loadedReferencedAsset": true
+  },
+  "actual": {
+    "loadedReferencedAsset": true
+  }
+}

@@ -1,6 +1,6 @@
 import type {
   ChannelPolicy, Connection, ContractError, Endpoint, Envelope, GraphOperation, Id, NodeDefinition,
-  NodeInstance, ParameterDefinition, PortDefinition, Result, SoundGraph, Version,
+  NodeInstance, ParameterDefinition, PortDefinition, Result, SoundGraph, TimelineEvent, Version,
 } from "../../contracts/src/index.ts";
 import { inputAcceptsAbsentSource } from "./input-capabilities.ts";
 import { channelIncompatibility, effectiveInputPorts, validateGraphWithOrder } from "./validation.ts";
@@ -89,7 +89,47 @@ export interface SubgraphDefinitionV1 {
   readonly output: Endpoint;
 }
 
-export type SubgraphDefinition = SubgraphDefinitionV1 | SubgraphDefinitionV2;
+/**
+ * M2-R-13: one internal sample slot of a definition. `localNodeId` names a
+ * local `anae.sample-player` node; `assetId` is the content identity (SHA-256
+ * of the original bytes, see the editor's sample registry) and is optional so
+ * an authoring definition can keep an intentionally unbound slot. No session
+ * handle is ever persisted: expansion injects it at execution preparation.
+ */
+export interface SubgraphSampleBinding {
+  readonly localNodeId: Id;
+  readonly assetId?: Id;
+  readonly name?: string;
+}
+
+/**
+ * M2-R-13: definitions may carry their own sample dependencies. Schema 0.3.0 is
+ * additive over 0.2.0 (same ports, parameters, nodes and connections) plus the
+ * optional `samples` array; project wrappers stay at `fileVersion: 4`.
+ */
+export interface SubgraphDefinitionV3 {
+  readonly schemaVersion: "0.3.0";
+  readonly id: Id;
+  readonly version: Version;
+  readonly description: string;
+  readonly inputs: readonly SubgraphInputPort[];
+  readonly outputs: readonly SubgraphOutputPort[];
+  readonly parameters: readonly SubgraphParameterDefinition[];
+  readonly nodes: readonly NodeInstance[];
+  readonly connections: readonly Connection[];
+  readonly samples?: readonly SubgraphSampleBinding[];
+}
+
+export type SubgraphDefinition = SubgraphDefinitionV1 | SubgraphDefinitionV2 | SubgraphDefinitionV3;
+
+/**
+ * A definition adapted to the current structural shape (never 0.1.0). 0.3.0 is
+ * normalized to the 0.2.0 port model while keeping its sample slots, because the
+ * only 0.3.0 difference is the additive `samples` array.
+ */
+export interface NormalizedSubgraphDefinition extends SubgraphDefinitionV2 {
+  readonly samples?: readonly SubgraphSampleBinding[];
+}
 
 export interface SubgraphParameterMapping {
   readonly nodeId: Id;
@@ -106,6 +146,20 @@ export interface ExpandSubgraphOptions {
    * unconnected call loadable but never renders it without saying why.
    */
   readonly requireInputsConnected?: boolean;
+  /** M2-R-12: exact-version nesting limits (depth, per-definition and overall node counts). */
+  readonly limits?: SubgraphExpansionLimits;
+  /**
+   * M2-R-13: definition-local sample slot (see `subgraphSampleHandleKey`) to the
+   * current session handle. The handle is injected into the expanded node's
+   * `sampleId`; it is never persisted.
+   */
+  readonly sampleHandles?: ReadonlyMap<string, number>;
+  /**
+   * M2-R-13: true (default) for execution preparation: a sample slot without a
+   * resolvable handle is an error. False for authoring/read paths, which keep an
+   * unbound sample node so the project can still be opened and edited.
+   */
+  readonly requireSamplesBound?: boolean;
 }
 
 function failure(code: ContractError["code"], message: string): Result<never> {
@@ -161,13 +215,41 @@ export function subgraphInputConnectionId(instanceId: Id, connectionId: Id, inde
   return `sgi-${sanitizeIdPart(instanceId, 30)}-${sanitizeIdPart(connectionId, 30)}-${stableHash(`${instanceId}\u0000${connectionId}\u0000${index}`)}`;
 }
 
+/**
+ * M2-R-11: a host timeline event that targets a subgraph event input can map to
+ * several internal event inputs. Each target gets a stable event id so repeated
+ * expansion and save/reopen keep the same schedule.
+ */
+export function subgraphTimelineEventId(instanceId: Id, eventId: Id, index: number): Id {
+  return `sge-${sanitizeIdPart(instanceId, 30)}-${sanitizeIdPart(eventId, 30)}-${stableHash(`${instanceId}\u0000${eventId}\u0000${index}`)}`;
+}
+
 function definitionKey(id: Id, version: Version): string {
   return `${id}@${version}`;
 }
 
-/** Adapt the legacy single-output definition to the current port model. */
-export function normalizeSubgraphDefinition(definition: SubgraphDefinition): SubgraphDefinitionV2 {
+/**
+ * Adapt the legacy single-output definition to the current port model. The
+ * 0.3.0 shape differs from 0.2.0 only in the additive `samples` array, so it is
+ * normalized to 0.2.0 with the slots kept; the caller decides whether that array
+ * is legal for the version it read.
+ */
+export function normalizeSubgraphDefinition(definition: SubgraphDefinition): NormalizedSubgraphDefinition {
   if (definition.schemaVersion === "0.2.0") return definition;
+  if (definition.schemaVersion === "0.3.0") {
+    return {
+      schemaVersion: "0.2.0",
+      id: definition.id,
+      version: definition.version,
+      description: definition.description,
+      inputs: definition.inputs,
+      outputs: definition.outputs,
+      parameters: definition.parameters,
+      nodes: definition.nodes,
+      connections: definition.connections,
+      ...(definition.samples === undefined ? {} : { samples: definition.samples }),
+    };
+  }
   const source = definition.output;
   return {
     schemaVersion: "0.2.0",
@@ -190,6 +272,40 @@ export function normalizeSubgraphDefinition(definition: SubgraphDefinition): Sub
     nodes: definition.nodes,
     connections: definition.connections,
   };
+}
+
+/** M2-R-13: declared internal sample slots; empty for 0.1.0/0.2.0 definitions. */
+export function subgraphSampleBindings(
+  definition: SubgraphDefinition | NormalizedSubgraphDefinition,
+): readonly SubgraphSampleBinding[] {
+  return (definition as { samples?: readonly SubgraphSampleBinding[] }).samples ?? [];
+}
+
+/**
+ * M2-R-13: key of one definition-local sample slot. `definitionId@version`
+ * stays exact so a nested instance can never resolve a slot against another
+ * version of the same definition.
+ */
+export function subgraphSampleHandleKey(
+  definitionId: Id, definitionVersion: Version, localNodeId: Id,
+): string {
+  return `${definitionId}@${definitionVersion}\u0000${localNodeId}`;
+}
+
+/**
+ * Content identities accepted in a definition. The editor computes the SHA-256
+ * of the original bytes; when SubtleCrypto is unavailable it falls back to the
+ * deterministic `local-…` fingerprint, which must stay loadable too.
+ */
+const sampleAssetIdPattern = /^(?:[0-9a-f]{64}|local-[0-9a-f]{16,64})$/;
+
+function isSampleAssetId(value: unknown): value is string {
+  return typeof value === "string" && sampleAssetIdPattern.test(value);
+}
+
+/** M2-R-13: whether a value is a content identity accepted in a sample slot. */
+export function isSubgraphSampleAssetId(value: unknown): value is string {
+  return isSampleAssetId(value);
 }
 
 /**
@@ -303,15 +419,18 @@ function portCatalog(
  */
 export function validateSubgraphDefinition(
   definition: SubgraphDefinition, definitions?: readonly NodeDefinition[],
+  catalog?: readonly SubgraphDefinition[],
 ): Result<void> {
-  const checked = checkDefinition(definition, definitions);
+  const checked = checkDefinition(definition, definitions, catalog);
   return checked.ok ? { ok: true, value: undefined } : checked;
 }
 
 function checkDefinition(
   definition: SubgraphDefinition, definitions?: readonly NodeDefinition[],
-): Result<SubgraphDefinitionV2> {
-  if (definition.schemaVersion !== "0.1.0" && definition.schemaVersion !== "0.2.0") {
+  nestedCatalog?: readonly SubgraphDefinition[],
+): Result<NormalizedSubgraphDefinition> {
+  if (definition.schemaVersion !== "0.1.0" && definition.schemaVersion !== "0.2.0"
+    && definition.schemaVersion !== "0.3.0") {
     return failure("INVALID_SCHEMA", `Subgraph definition schemaVersion ${String((definition as { schemaVersion?: unknown }).schemaVersion)} is not supported.`);
   }
   if (typeof definition.id !== "string" || definition.id.length === 0
@@ -337,10 +456,87 @@ function checkDefinition(
     if (nodeById.has(node.id)) return failure("INVALID_GRAPH", `Subgraph ${key} has duplicate node ${node.id}.`);
     nodeById.set(node.id, node);
     if (isSubgraphModuleId(node.moduleId)) {
-      return failure("UNSUPPORTED_CAPABILITY", "Nested subgraphs are outside this prototype.");
+      if (nestedCatalog === undefined) {
+        return failure(
+          "UNSUPPORTED_CAPABILITY",
+          `Subgraph ${key} node ${node.id} is a nested subgraph call; pass the definition catalog to validate nested calls.`,
+        );
+      }
+      const nested = nestedCatalog.find(candidate => candidate.id === node.moduleId && candidate.version === node.moduleVersion);
+      if (nested === undefined) {
+        const sameId = nestedCatalog.some(candidate => candidate.id === node.moduleId);
+        return failure(
+          sameId ? "UNKNOWN_MODULE" : "UNKNOWN_MODULE",
+          sameId
+            ? `Subgraph ${key} node ${node.id} needs ${node.moduleId}@${node.moduleVersion}, but that exact version is not available.`
+            : `Subgraph ${key} node ${node.id} references unknown subgraph ${node.moduleId}@${node.moduleVersion}.`,
+        );
+      }
     }
   }
-  const catalog = definitions === undefined ? undefined : portCatalog(nodeById, definitions);
+  const withCalls = nestedCatalog === undefined || definitions === undefined
+    ? definitions
+    : [...definitions, ...subgraphCallDefinitions(nestedCatalog)];
+  const catalog = withCalls === undefined ? undefined : portCatalog(nodeById, withCalls);
+
+  // M2-R-13: internal sample slots. The rules keep a definition self-describing:
+  // every sample-player node needs exactly one slot entry, every entry points at
+  // a sample-player node, and an asset id is the content identity (or absent for
+  // an intentionally unbound slot that execution preparation must reject).
+  const declaredSamples = subgraphSampleBindings(normalized);
+  if (definition.schemaVersion !== "0.3.0") {
+    for (const node of normalized.nodes) {
+      // Accept the module version that is registered for now; the slot itself is
+      // what this layer validates.
+      if (node.moduleId === "anae.sample-player") {
+        return failure(
+          "INVALID_GRAPH",
+          `Subgraph ${key} local node ${node.id} is an anae.sample-player; schemaVersion ${definition.schemaVersion} cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples.`,
+        );
+      }
+    }
+    if ((definition as { samples?: unknown }).samples !== undefined) {
+      return failure(
+        "INVALID_SCHEMA",
+        `Subgraph ${key} declares samples but schemaVersion is ${definition.schemaVersion}; internal samples require schemaVersion 0.3.0.`,
+      );
+    }
+  } else {
+    const sampleNodeIds = new Set<Id>();
+    for (const [index, sample] of declaredSamples.entries()) {
+      if (typeof sample.localNodeId !== "string" || sample.localNodeId.length === 0) {
+        return failure("INVALID_SCHEMA", `Subgraph ${key} samples[${index}].localNodeId is missing.`);
+      }
+      if (sample.assetId !== undefined && !isSampleAssetId(sample.assetId)) {
+        return failure(
+          "INVALID_SCHEMA",
+          `Subgraph ${key} samples[${index}].assetId is not a content identity (expected a 64-character lowercase SHA-256 or the local- fingerprint).`,
+        );
+      }
+      if (sample.name !== undefined && typeof sample.name !== "string") {
+        return failure("INVALID_SCHEMA", `Subgraph ${key} samples[${index}].name is invalid.`);
+      }
+      if (sampleNodeIds.has(sample.localNodeId)) {
+        return failure("INVALID_GRAPH", `Subgraph ${key} declares samples for node ${sample.localNodeId} twice.`);
+      }
+      sampleNodeIds.add(sample.localNodeId);
+      const node = nodeById.get(sample.localNodeId);
+      if (node === undefined) {
+        return failure("INVALID_GRAPH", `Subgraph ${key} sample entry references missing local node ${sample.localNodeId}.`);
+      }
+      if (node.moduleId !== "anae.sample-player") {
+        return failure("INVALID_GRAPH", `Subgraph ${key} sample entry points at local node ${sample.localNodeId} (${node.moduleId}), which is not an anae.sample-player.`);
+      }
+    }
+    for (const node of normalized.nodes) {
+      if (node.moduleId === "anae.sample-player" && !sampleNodeIds.has(node.id)) {
+        return failure(
+          "INVALID_GRAPH",
+          `Subgraph ${key} local sample-player node ${node.id} has no samples entry; declare the slot even when it is intentionally unbound.`,
+        );
+      }
+    }
+  }
 
   const portIds = new Set<Id>();
   /**
@@ -749,8 +945,421 @@ function applyPublicEnvelopes(
 
 interface SubgraphCall {
   readonly node: NodeInstance;
-  readonly definition: SubgraphDefinitionV2;
+  readonly definition: NormalizedSubgraphDefinition;
 }
+
+
+/** M2-R-12: limits for exact-version nested expansion. */
+export interface SubgraphExpansionLimits {
+  readonly maxDepth: number;
+  readonly maxNodesPerDefinition: number;
+  readonly maxExpandedNodes: number;
+}
+
+export const defaultSubgraphExpansionLimits: SubgraphExpansionLimits = {
+  maxDepth: 8,
+  maxNodesPerDefinition: 400,
+  maxExpandedNodes: 2000,
+};
+
+/**
+ * Reverse lookup for an expanded node: which definition version produced it,
+ * the instance path (host call id followed by each nested call id) and the
+ * original local node id. M2-R-12 uses this to locate diagnostics and query an
+ * expanded graph by instance without changing the SoundGraph format.
+ */
+export interface SubgraphNodeSource {
+  readonly expandedNodeId: Id;
+  readonly definitionId: Id;
+  readonly definitionVersion: Version;
+  readonly instancePath: readonly Id[];
+  readonly localNodeId: Id;
+  /**
+   * M2-R-13: present when the expanded node came from a definition-local sample
+   * slot. It exposes the declared content identity and, when the expansion was
+   * given a handle, the session handle injected into the expanded node. Handles
+   * are session data and are never part of the persisted graph.
+   */
+  readonly sample?: {
+    readonly assetId?: Id;
+    readonly name?: string;
+    readonly handle?: number;
+  };
+}
+
+export interface SubgraphExpansion {
+  readonly graph: SoundGraph;
+  readonly sources: readonly SubgraphNodeSource[];
+}
+
+interface FlatOrigin {
+  readonly definitionId: Id;
+  readonly definitionVersion: Version;
+  readonly localNodeId: Id;
+  readonly instancePath: readonly Id[];
+}
+
+interface FlatDefinition {
+  readonly definition: NormalizedSubgraphDefinition;
+  readonly origins: ReadonlyMap<Id, FlatOrigin>;
+  /**
+   * M2-R-12a: maximum nested-subgraph depth below this definition (0 for a
+   * leaf). The depth limit is checked against the current instance depth plus
+   * this height, so a cached subtree cannot bypass the limit just because it
+   * was materialised earlier at a shallower path.
+   */
+  readonly height: number;
+}
+
+function flattenResolveFailure(
+  key: string, nodeId: Id, what: string,
+): ContractError {
+  return { code: "INVALID_GRAPH", message: `Subgraph ${key} node ${nodeId} ${what}.` };
+}
+
+/**
+ * M2-R-12: replace every nested call with its own flattened content, bottom-up,
+ * keeping exact id@version resolution. The result is a catalog whose definitions
+ * contain only plain nodes, so the existing single-level expansion (port
+ * mapping, public parameters, events) can instantiate any depth without a
+ * second code path. Node ids inside a flattened definition encode the nested
+ * instance path (`call/inner-node`), and `origins` keeps the definition version
+ * and original local id for reverse lookup.
+ */
+function flattenNestedCatalog(
+  catalog: readonly SubgraphDefinition[],
+  definitions: readonly NodeDefinition[],
+  limits: SubgraphExpansionLimits,
+): Result<ReadonlyMap<string, FlatDefinition>> {
+  const byKey = new Map<string, SubgraphDefinition>();
+  for (const raw of catalog) {
+    const key = definitionKey(raw.id, raw.version);
+    if (byKey.has(key)) return failure("INVALID_GRAPH", `Subgraph definition ${key} is duplicated.`);
+    byKey.set(key, raw);
+  }
+  const flattened = new Map<string, FlatDefinition>();
+  const visiting: string[] = [];
+
+  const embedChild = (
+    parentKey: string, call: NodeInstance, child: FlatDefinition,
+  ): Result<{ nodes: NodeInstance[]; connections: Connection[]; origins: Array<[Id, FlatOrigin]>; samples: SubgraphSampleBinding[]; inputs: Map<Id, Endpoint[]>; outputs: Map<Id, Endpoint> }> => {
+    const nodes: NodeInstance[] = [];
+    const connections: Connection[] = [];
+    const origins: Array<[Id, FlatOrigin]> = [];
+    const samples: SubgraphSampleBinding[] = [];
+    const inputs = new Map<Id, Endpoint[]>();
+    const outputs = new Map<Id, Endpoint>();
+    const prefixed = (id: Id) => `${call.id}/${id}`;
+    for (const childNode of child.definition.nodes) {
+      const flatId = prefixed(childNode.id);
+      const origin = child.origins.get(childNode.id);
+      if (origin === undefined) return failure("INVALID_GRAPH", `Nested definition ${parentKey} lost origin for node ${childNode.id}.`);
+      nodes.push(cloneNode(childNode, flatId, undefined));
+      origins.push([flatId, {
+        definitionId: origin.definitionId,
+        definitionVersion: origin.definitionVersion,
+        localNodeId: origin.localNodeId,
+        instancePath: [call.id, ...origin.instancePath],
+      }]);
+    }
+    for (const sample of subgraphSampleBindings(child.definition)) {
+      samples.push({ ...sample, localNodeId: prefixed(sample.localNodeId) });
+    }
+    const nodeIndex = new Map<Id, number>(nodes.map((node, index) => [node.id, index]));
+    for (const connection of child.definition.connections) {
+      connections.push({
+        id: prefixed(connection.id),
+        from: { nodeId: prefixed(connection.from.nodeId), portId: connection.from.portId },
+        to: { nodeId: prefixed(connection.to.nodeId), portId: connection.to.portId },
+      });
+    }
+    for (const port of child.definition.inputs) {
+      inputs.set(port.id, port.targets.map(target => ({ nodeId: prefixed(target.nodeId), portId: target.portId })));
+    }
+    for (const port of child.definition.outputs) {
+      outputs.set(port.id, { nodeId: prefixed(port.source.nodeId), portId: port.source.portId });
+    }
+    // Apply the values written on the nested call node (or each public
+    // parameter's default) to the flattened child targets.
+    for (const parameter of child.definition.parameters) {
+      const value = call.parameters[parameter.id] ?? parameter.default;
+      if (!Number.isFinite(value)) {
+        return failure("INVALID_GRAPH", `Subgraph ${parentKey} node ${call.id} parameter ${parameter.id} is not finite.`);
+      }
+      for (const target of parameter.targets) {
+        const flatId = prefixed(target.nodeId);
+        const index = nodeIndex.get(flatId);
+        if (index === undefined) return failure("INVALID_GRAPH", `Subgraph ${parentKey} parameter ${parameter.id} targets missing node ${flatId}.`);
+        const flatNode = nodes[index]!;
+        const module = moduleDefinition(definitions, flatNode);
+        if (module === undefined) return failure("UNKNOWN_MODULE", `Target module ${flatNode.moduleId}@${flatNode.moduleVersion} is not registered.`);
+        const targetParameter = module.parameters.find(candidate => candidate.id === target.parameterId);
+        if (targetParameter === undefined) return failure("INVALID_GRAPH", `Target parameter ${flatId}.${target.parameterId} is not declared.`);
+        const kind = target.kind ?? "parameter";
+        const scale = target.scale ?? 1;
+        const offset = target.offset ?? 0;
+        const internal = offset + scale * value;
+        if (!Number.isFinite(internal) || internal < targetParameter.minimum || internal > targetParameter.maximum) {
+          return failure("INVALID_GRAPH", `Mapped value for ${flatId}.${target.parameterId} is outside its range.`);
+        }
+        if (kind === "envelope-start") {
+          const existing = flatNode.envelopes?.[target.parameterId];
+          if (existing === undefined) return failure("INVALID_GRAPH", `Target envelope ${flatId}.${target.parameterId} is missing.`);
+          const updated = existing.map((point, pointIndex) => (
+            pointIndex === 0 ? { timeSeconds: point.timeSeconds, value: internal } : point
+          )) as unknown as Envelope;
+          nodes[index] = { ...flatNode, envelopes: { ...flatNode.envelopes, [target.parameterId]: updated } };
+        } else {
+          nodes[index] = { ...flatNode, parameters: { ...flatNode.parameters, [target.parameterId]: internal } };
+        }
+      }
+    }
+    // Automation written on the nested call node overrides the child's value
+    // mapping for the same public parameter.
+    for (const [parameterId, points] of Object.entries(call.envelopes ?? {})) {
+      const parameter = child.definition.parameters.find(candidate => candidate.id === parameterId);
+      if (parameter === undefined) return failure("INVALID_GRAPH", `Subgraph ${parentKey} node ${call.id} has an envelope for unknown parameter ${parameterId}.`);
+      let previousTime = -1;
+      for (const point of points) {
+        if (!Number.isFinite(point.timeSeconds) || point.timeSeconds < 0 || point.timeSeconds <= previousTime
+          || !Number.isFinite(point.value) || point.value < parameter.minimum || point.value > parameter.maximum) {
+          return failure("INVALID_GRAPH", `Subgraph ${parentKey} node ${call.id} envelope ${parameterId} has an invalid point.`);
+        }
+        previousTime = point.timeSeconds;
+      }
+      for (const target of parameter.targets) {
+        const flatId = prefixed(target.nodeId);
+        const index = nodeIndex.get(flatId);
+        if (index === undefined) return failure("INVALID_GRAPH", `Subgraph ${parentKey} envelope ${parameterId} targets missing node ${flatId}.`);
+        const flatNode = nodes[index]!;
+        const module = moduleDefinition(definitions, flatNode);
+        const targetParameter = module?.parameters.find(candidate => candidate.id === target.parameterId);
+        if (targetParameter === undefined) return failure("INVALID_GRAPH", `Target parameter ${flatId}.${target.parameterId} is not declared.`);
+        const kind = target.kind ?? "parameter";
+        const scale = target.scale ?? 1;
+        const offset = target.offset ?? 0;
+        const mappedPoints = points.map(point => ({ timeSeconds: point.timeSeconds, value: offset + scale * point.value }));
+        for (const point of mappedPoints) {
+          if (!Number.isFinite(point.value) || point.value < targetParameter.minimum || point.value > targetParameter.maximum) {
+            return failure("INVALID_GRAPH", `Mapped envelope value for ${flatId}.${target.parameterId} is outside its range.`);
+          }
+        }
+        if (kind === "envelope-start") {
+          const existing = flatNode.envelopes?.[target.parameterId];
+          if (existing === undefined) return failure("INVALID_GRAPH", `Target envelope ${flatId}.${target.parameterId} is missing.`);
+          const first = mappedPoints[0]!;
+          const updated = existing.map((point, pointIndex) => (
+            pointIndex === 0 ? { timeSeconds: point.timeSeconds, value: first.value } : point
+          )) as unknown as Envelope;
+          nodes[index] = { ...flatNode, envelopes: { ...flatNode.envelopes, [target.parameterId]: updated } };
+        } else {
+          nodes[index] = { ...flatNode, envelopes: { ...flatNode.envelopes, [target.parameterId]: mappedPoints as unknown as Envelope } };
+        }
+      }
+    }
+    return { ok: true, value: { nodes, connections, origins, samples, inputs, outputs } };
+  };
+
+  const visit = (raw: SubgraphDefinition, depth: number): Result<FlatDefinition> => {
+    const key = definitionKey(raw.id, raw.version);
+    const cycleStart = visiting.indexOf(key);
+    if (cycleStart >= 0) {
+      return failure("INVALID_GRAPH", `Recursive subgraph dependency: ${[...visiting.slice(cycleStart), key].join(" -> ")}.`);
+    }
+    if (depth > limits.maxDepth) {
+      return failure("UNSUPPORTED_CAPABILITY", `Subgraph nesting depth exceeds ${limits.maxDepth}: ${[...visiting, key].join(" -> ")}.`);
+    }
+    const cached = flattened.get(key);
+    if (cached !== undefined) {
+      // Recheck the whole cached subtree against the depth at this use site.
+      if (depth + cached.height > limits.maxDepth) {
+        return failure(
+          "UNSUPPORTED_CAPABILITY",
+          `Subgraph nesting depth exceeds ${limits.maxDepth}: ${[...visiting, key].join(" -> ")} reaches ${depth + cached.height} levels.`,
+        );
+      }
+      return { ok: true, value: cached };
+    }
+    const checked = checkDefinition(raw, definitions, catalog);
+    if (!checked.ok) return checked;
+    const normalized = checked.value;
+    visiting.push(key);
+    const children = new Map<Id, FlatDefinition>();
+    for (const node of normalized.nodes) {
+      if (!isSubgraphModuleId(node.moduleId)) continue;
+      const childRaw = byKey.get(definitionKey(node.moduleId, node.moduleVersion));
+      if (childRaw === undefined) {
+        visiting.pop();
+        const sameId = catalog.some(candidate => candidate.id === node.moduleId);
+        return failure(
+          "UNKNOWN_MODULE",
+          sameId
+            ? `Subgraph ${key} node ${node.id} needs ${node.moduleId}@${node.moduleVersion}, but that exact version is not available.`
+            : `Subgraph ${key} node ${node.id} references unknown subgraph ${node.moduleId}@${node.moduleVersion}.`,
+        );
+      }
+      const child = visit(childRaw, depth + 1);
+      if (!child.ok) { visiting.pop(); return child; }
+      children.set(node.id, child.value);
+    }
+
+    const nodes: NodeInstance[] = [];
+    const connections: Connection[] = [];
+    const origins = new Map<Id, FlatOrigin>();
+    const samples: SubgraphSampleBinding[] = [];
+    const childInputs = new Map<Id, Map<Id, Endpoint[]>>();
+    const childOutputs = new Map<Id, Map<Id, Endpoint>>();
+    for (const node of normalized.nodes) {
+      const child = children.get(node.id);
+      if (child === undefined) {
+        nodes.push(node);
+        origins.set(node.id, {
+          definitionId: normalized.id, definitionVersion: normalized.version,
+          localNodeId: node.id, instancePath: [],
+        });
+        const localSample = subgraphSampleBindings(normalized).find(candidate => candidate.localNodeId === node.id);
+        if (localSample !== undefined) samples.push({ ...localSample });
+        continue;
+      }
+      const embedded = embedChild(key, node, child);
+      if (!embedded.ok) { visiting.pop(); return embedded; }
+      nodes.push(...embedded.value.nodes);
+      connections.push(...embedded.value.connections);
+      samples.push(...embedded.value.samples);
+      for (const [id, origin] of embedded.value.origins) origins.set(id, origin);
+      childInputs.set(node.id, embedded.value.inputs);
+      childOutputs.set(node.id, embedded.value.outputs);
+    }
+
+    const resolveOutput = (endpoint: Endpoint, nodeId: Id): Result<Endpoint> => {
+      const child = childOutputs.get(endpoint.nodeId);
+      if (child === undefined) return { ok: true, value: endpoint };
+      const mapped = child.get(endpoint.portId);
+      return mapped === undefined
+        ? failure("INVALID_GRAPH", `Subgraph ${key} node ${nodeId} uses missing nested output ${endpoint.nodeId}.${endpoint.portId}.`)
+        : { ok: true, value: mapped };
+    };
+
+    for (const connection of normalized.connections) {
+      const from = resolveOutput(connection.from, connection.to.nodeId);
+      if (!from.ok) { visiting.pop(); return from; }
+      const targets = childInputs.get(connection.to.nodeId)?.get(connection.to.portId);
+      if (targets === undefined) {
+        connections.push({ ...connection, from: from.value });
+        continue;
+      }
+      for (const [index, to] of targets.entries()) {
+        connections.push({
+          id: targets.length === 1 ? connection.id : `${connection.id}~${index}`,
+          from: from.value,
+          to,
+        });
+      }
+    }
+
+    const inputs = normalized.inputs.map(port => ({
+      ...port,
+      targets: port.targets.flatMap(target => {
+        const nested = childInputs.get(target.nodeId)?.get(target.portId);
+        return nested === undefined ? [target] : nested;
+      }),
+    }));
+
+    const outputs: SubgraphOutputPort[] = [];
+    for (const port of normalized.outputs) {
+      const mapped = resolveOutput(port.source, port.source.nodeId);
+      if (!mapped.ok) { visiting.pop(); return mapped; }
+      outputs.push({ ...port, source: mapped.value });
+    }
+
+    const parameters: SubgraphParameterDefinition[] = [];
+    for (const parameter of normalized.parameters) {
+      const targets: SubgraphParameterTarget[] = [];
+      for (const target of parameter.targets) {
+        const child = children.get(target.nodeId);
+        if (child === undefined) {
+          targets.push(target);
+          continue;
+        }
+        const childParameter = child.definition.parameters.find(candidate => candidate.id === target.parameterId);
+        if (childParameter === undefined) {
+          visiting.pop();
+          return failure("INVALID_GRAPH", `Subgraph ${key} parameter ${parameter.id} targets missing public parameter ${target.nodeId}.${target.parameterId}.`);
+        }
+        const outerScale = target.scale ?? 1;
+        const outerOffset = target.offset ?? 0;
+        const outerKind = target.kind ?? "parameter";
+        for (const inner of childParameter.targets) {
+          const innerScale = inner.scale ?? 1;
+          const innerOffset = inner.offset ?? 0;
+          const innerKind = inner.kind ?? "parameter";
+          const kind = outerKind === "parameter" && innerKind === "parameter" ? "parameter" : "envelope-start";
+          targets.push({
+            nodeId: `${target.nodeId}/${inner.nodeId}`,
+            parameterId: inner.parameterId,
+            kind,
+            scale: outerScale * innerScale,
+            offset: innerOffset + innerScale * outerOffset,
+          });
+        }
+      }
+      parameters.push({ ...parameter, targets });
+    }
+
+    if (nodes.length > limits.maxNodesPerDefinition) {
+      visiting.pop();
+      return failure("UNSUPPORTED_CAPABILITY", `Subgraph ${key} expands to ${nodes.length} nodes, above the ${limits.maxNodesPerDefinition} node limit.`);
+    }
+
+    const flatDefinition: SubgraphDefinitionV2 | SubgraphDefinitionV3 = samples.length === 0
+      ? {
+        schemaVersion: "0.2.0",
+        id: normalized.id,
+        version: normalized.version,
+        description: normalized.description,
+        inputs,
+        outputs,
+        parameters,
+        nodes,
+        connections,
+      }
+      : {
+        schemaVersion: "0.3.0",
+        id: normalized.id,
+        version: normalized.version,
+        description: normalized.description,
+        inputs,
+        outputs,
+        parameters,
+        nodes,
+        connections,
+        samples,
+      };
+    const height = children.size === 0
+      ? 0
+      : 1 + Math.max(...[...children.values()].map((child) => child.height));
+    if (depth + height > limits.maxDepth) {
+      visiting.pop();
+      return failure(
+        "UNSUPPORTED_CAPABILITY",
+        `Subgraph nesting depth exceeds ${limits.maxDepth}: ${[...visiting, key].join(" -> ")} reaches ${depth + height} levels.`,
+      );
+    }
+    const flatChecked = checkDefinition(flatDefinition, definitions);
+    if (!flatChecked.ok) { visiting.pop(); return flatChecked; }
+    const result: FlatDefinition = { definition: flatChecked.value, origins, height };
+    flattened.set(key, result);
+    visiting.pop();
+    return { ok: true, value: result };
+  };
+
+  for (const raw of catalog) {
+    const result = visit(raw, 0);
+    if (!result.ok) return result;
+  }
+  return { ok: true, value: flattened };
+}
+
 
 /**
  * Expand every versioned subgraph call into plain nodes and connections. Host
@@ -763,12 +1372,12 @@ interface SubgraphCall {
  * from the mapped internal source. Timeline events targeting a call are
  * rejected for now: the event boundary belongs to M2-R-11.
  */
-export function expandSubgraphs(
+function expandSubgraphsCore(
   graph: SoundGraph,
   catalog: readonly SubgraphDefinition[],
   definitions: readonly NodeDefinition[],
   options: ExpandSubgraphOptions = {},
-): Result<SoundGraph> {
+): Result<SubgraphExpansion> {
   const requireConnected = options.requireInputsConnected !== false;
   const rawByKey = new Map<string, SubgraphDefinition>();
   for (const raw of catalog) {
@@ -776,6 +1385,31 @@ export function expandSubgraphs(
     if (rawByKey.has(key)) return failure("INVALID_GRAPH", `Subgraph definition ${key} is duplicated.`);
     rawByKey.set(key, raw);
   }
+
+  // Sample-bearing definitions are validated by flattenNestedCatalog: their
+  // 0.3.0 samples array is checked against the local nodes and lifted into the
+  // flattened definition, so expansion can inject session handles below.
+  // Legacy definitions (0.1.0/0.2.0) cannot describe the asset dependency, so a
+  // call that uses one is rejected with the call and local node named here
+  // before the deeper per-definition diagnostic.
+  for (const node of graph.nodes) {
+    if (!isSubgraphModuleId(node.moduleId)) continue;
+    const raw = rawByKey.get(definitionKey(node.moduleId, node.moduleVersion));
+    if (raw === undefined || raw.schemaVersion === "0.3.0") continue;
+    const sampleNode = raw.nodes.find(local => local.moduleId === "anae.sample-player");
+    if (sampleNode !== undefined) {
+      return failure(
+        "INVALID_GRAPH",
+        `Subgraph definition ${raw.id}@${raw.version} local node ${sampleNode.id} is an anae.sample-player; call ${node.id} uses a definition version that cannot carry internal sample bindings. Upgrade the definition to schemaVersion 0.3.0 and declare its samples.`,
+      );
+    }
+  }
+
+  const limits = options.limits ?? defaultSubgraphExpansionLimits;
+  const augmentedDefinitions = [...definitions, ...subgraphCallDefinitions(catalog)];
+  const flattenedResult = flattenNestedCatalog(catalog, definitions, limits);
+  if (!flattenedResult.ok) return flattenedResult;
+  const flattened = flattenedResult.value;
 
   // Unknown calls and sample-bearing definitions are reported before the
   // deeper definition validation, so the diagnostic names the call that uses
@@ -794,29 +1428,17 @@ export function expandSubgraphs(
           : `Unknown subgraph ${node.moduleId}.`,
       );
     }
-    const sampleNode = raw.nodes.find(local => local.moduleId === "anae.sample-player");
-    if (sampleNode !== undefined) {
-      return failure(
-        "INVALID_GRAPH",
-        `Subgraph definition ${raw.id}@${raw.version} local node ${sampleNode.id} is an anae.sample-player; call ${node.id} cannot be expanded because the first subgraph scope does not support sample nodes inside a definition.`,
-      );
-    }
     callCache.push({ node, key });
   }
 
-  const definitionsByKey = new Map<string, SubgraphDefinitionV2>();
-  for (const raw of catalog) {
-    const checked = checkDefinition(raw, definitions);
-    if (!checked.ok) return checked;
-    const definition = checked.value;
-    definitionsByKey.set(definitionKey(definition.id, definition.version), definition);
-  }
+  const definitionsByKey = new Map<string, NormalizedSubgraphDefinition>();
+  for (const [key, flat] of flattened) definitionsByKey.set(key, flat.definition);
 
   const calls: SubgraphCall[] = callCache.map(call => ({
     node: call.node,
     definition: definitionsByKey.get(call.key)!,
   }));
-  if (calls.length === 0) return { ok: true, value: graph };
+  if (calls.length === 0) return { ok: true, value: { graph, sources: [] } };
 
   const callByNodeId = new Map(calls.map(call => [call.node.id, call]));
   const outputKindOf = (endpoint: Endpoint): Result<SubgraphPortKind> => {
@@ -854,9 +1476,6 @@ export function expandSubgraphs(
       return failure("INVALID_GRAPH", `Input ${connection.to.nodeId}.${connection.to.portId} already has a source.`);
     }
     hostIncoming.set(key, [connection]);
-    if (port.kind === "event") {
-      return failure("UNSUPPORTED_CAPABILITY", `Subgraph call ${connection.to.nodeId} event input ${connection.to.portId} is not executable until M2-R-11.`);
-    }
   }
 
   if (requireConnected) {
@@ -872,15 +1491,6 @@ export function expandSubgraphs(
     }
   }
 
-  for (const event of graph.timeline) {
-    const targetNodeId = event.type === "trigger" ? event.target.nodeId : event.nodeId;
-    if (!callByNodeId.has(targetNodeId)) continue;
-    return failure(
-      "UNSUPPORTED_CAPABILITY",
-      `Timeline event ${event.id} targets subgraph call ${targetNodeId}; subgraph event and automation boundaries are not executable until M2-R-11.`,
-    );
-  }
-
   const callIds = new Set(calls.map(call => call.node.id));
   const usedNodeIds = new Set(graph.nodes.filter(node => !callIds.has(node.id)).map(node => node.id));
   const usedConnectionIds = new Set(graph.connections.map(connection => connection.id));
@@ -892,11 +1502,17 @@ export function expandSubgraphs(
   const localMaps = new Map<Id, Map<Id, Id>>();
   /** Internal expanded node -> the call and local node it came from (for diagnostics). */
   const expandedOrigins = new Map<Id, { call: SubgraphCall; localNode: NodeInstance }>();
+  const requireSamplesBound = options.requireSamplesBound !== false;
+  const sampleHandles = options.sampleHandles;
 
   for (const call of calls) {
     const { node: hostCall, definition } = call;
+    const flat = flattened.get(definitionKey(definition.id, definition.version));
+    if (flat === undefined) {
+      return failure("INVALID_GRAPH", `Subgraph definition ${definition.id}@${definition.version} was not flattened.`);
+    }
     const publicValues = hostCall.parameters;
-    const mappings = mapSubgraphParameters(definition, hostCall.id, publicValues, definitions);
+    const mappings = mapSubgraphParameters(definition, hostCall.id, publicValues, augmentedDefinitions);
     if (!mappings.ok) return mappings;
 
     const localToExpanded = new Map<Id, Id>();
@@ -908,14 +1524,46 @@ export function expandSubgraphs(
       usedNodeIds.add(expandedId);
       localToExpanded.set(localNode.id, expandedId);
       expandedOrigins.set(expandedId, { call, localNode });
-      expandedNodes.push(cloneNode(localNode, expandedId, hostCall.layerId ?? localNode.layerId));
+      let expandedNode = cloneNode(localNode, expandedId, hostCall.layerId ?? localNode.layerId);
+      if (localNode.moduleId === "anae.sample-player") {
+        const origin = flat.origins.get(localNode.id);
+        const binding = subgraphSampleBindings(flat.definition).find(candidate => candidate.localNodeId === localNode.id);
+        if (origin === undefined || binding === undefined) {
+          return failure(
+            "INVALID_GRAPH",
+            `Subgraph call ${hostCall.id} internal sample node ${localNode.id} has no declared sample slot; definition ${definition.id}@${definition.version}.`,
+          );
+        }
+        const instancePath = [hostCall.id, ...origin.instancePath].join("/");
+        const located = `Subgraph call ${hostCall.id} internal sample node ${localNode.id} (definition ${origin.definitionId}@${origin.definitionVersion}, instance path ${instancePath})`;
+        if (binding.assetId === undefined) {
+          if (requireSamplesBound) {
+            return failure("INVALID_GRAPH", `${located} has no asset binding; declare a samples[].assetId before rendering.`);
+          }
+        } else {
+          const handle = sampleHandles?.get(
+            subgraphSampleHandleKey(origin.definitionId, origin.definitionVersion, origin.localNodeId),
+          );
+          if (handle === undefined) {
+            if (requireSamplesBound) {
+              return failure(
+                "INVALID_GRAPH",
+                `${located} needs content ${binding.assetId}, which is not available in this session; embed the asset in the project or import the same bytes first.`,
+              );
+            }
+          } else {
+            expandedNode = { ...expandedNode, parameters: { ...expandedNode.parameters, sampleId: handle } };
+          }
+        }
+      }
+      expandedNodes.push(expandedNode);
     }
     localMaps.set(hostCall.id, localToExpanded);
     const applied = applyMappings(expandedNodes, hostCall.id, mappings.value);
     if (!applied.ok) return applied;
     const hostEnvelopes = hostCall.envelopes ?? {};
     if (Object.keys(hostEnvelopes).length > 0) {
-      const mappedEnvelopes = mapSubgraphPublicEnvelopes(definition, hostCall.id, hostEnvelopes, definitions);
+      const mappedEnvelopes = mapSubgraphPublicEnvelopes(definition, hostCall.id, hostEnvelopes, augmentedDefinitions);
       if (!mappedEnvelopes.ok) return mappedEnvelopes;
       const appliedEnvelopes = applyPublicEnvelopes(expandedNodes, hostCall.id, mappedEnvelopes.value);
       if (!appliedEnvelopes.ok) return appliedEnvelopes;
@@ -950,6 +1598,48 @@ export function expandSubgraphs(
     }
     callOutputs.set(hostCall.id, outputs);
   }
+
+  // M2-R-11: timeline events that target a subgraph event input become plain
+  // timeline events on the mapped internal event inputs. The host event keeps
+  // its time; a port that fans out to several internal inputs produces one
+  // event per target in target order, with stable ids. Events targeting audio
+  // or control inputs, and parameter automation across the boundary, stay
+  // unsupported in this slice.
+  const expandedTimeline: TimelineEvent[] = [];
+  for (const event of graph.timeline) {
+    const targetNodeId = event.type === "trigger" ? event.target.nodeId : event.nodeId;
+    const called = callByNodeId.get(targetNodeId);
+    if (called === undefined) {
+      expandedTimeline.push(event);
+      continue;
+    }
+    if (event.type !== "trigger") {
+      return failure(
+        "UNSUPPORTED_CAPABILITY",
+        `Timeline event ${event.id} targets subgraph call ${targetNodeId}; subgraph parameter automation is not executable until M2-R-12.`,
+      );
+    }
+    const port = called.definition.inputs.find(candidate => candidate.id === event.target.portId);
+    if (port === undefined) {
+      return failure("INVALID_GRAPH", `Timeline event ${event.id} targets subgraph call ${targetNodeId}, which has no input port ${event.target.portId}.`);
+    }
+    if (port.kind !== "event") {
+      return failure(
+        "UNSUPPORTED_CAPABILITY",
+        `Timeline event ${event.id} targets subgraph call ${targetNodeId} input ${event.target.portId} of kind ${port.kind}; timeline triggers can only target event inputs.`,
+      );
+    }
+    const localToExpanded = localMaps.get(called.node.id)!;
+    for (const [index, target] of port.targets.entries()) {
+      const mappedTarget = { nodeId: localToExpanded.get(target.nodeId)!, portId: target.portId };
+      const id = port.targets.length === 1
+        ? event.id
+        : subgraphTimelineEventId(called.node.id, event.id, index);
+      expandedTimeline.push({ ...event, id, target: mappedTarget });
+    }
+  }
+
+
 
   const mappedOutput = (call: SubgraphCall, portId: Id): Result<Endpoint> => {
     const endpoint = callOutputs.get(call.node.id)?.get(portId);
@@ -1054,9 +1744,71 @@ export function expandSubgraphs(
     ...graph,
     nodes: expandedNodes,
     connections: expandedConnections,
+    timeline: expandedTimeline,
     output: expandedOutput,
   };
   const validation = validateGraphWithOrder(expanded, definitions);
   if (!validation.ok) return validation;
-  return { ok: true, value: expanded };
+
+  const sources: SubgraphNodeSource[] = [];
+  for (const call of calls) {
+    const flat = flattened.get(definitionKey(call.definition.id, call.definition.version));
+    if (flat === undefined) continue;
+    for (const node of call.definition.nodes) {
+      const origin = flat.origins.get(node.id);
+      if (origin === undefined) continue;
+      const sampleBinding = node.moduleId === "anae.sample-player"
+        ? subgraphSampleBindings(flat.definition).find(candidate => candidate.localNodeId === node.id)
+        : undefined;
+      const handle = sampleBinding?.assetId === undefined
+        ? undefined
+        : sampleHandles?.get(subgraphSampleHandleKey(origin.definitionId, origin.definitionVersion, origin.localNodeId));
+      sources.push({
+        expandedNodeId: subgraphNodeId(call.node.id, node.id),
+        definitionId: origin.definitionId,
+        definitionVersion: origin.definitionVersion,
+        instancePath: [call.node.id, ...origin.instancePath],
+        localNodeId: origin.localNodeId,
+        ...(sampleBinding === undefined ? {} : {
+          sample: {
+            ...(sampleBinding.assetId === undefined ? {} : { assetId: sampleBinding.assetId }),
+            ...(sampleBinding.name === undefined ? {} : { name: sampleBinding.name }),
+            ...(handle === undefined ? {} : { handle }),
+          },
+        }),
+      });
+    }
+  }
+  if (sources.length > limits.maxExpandedNodes) {
+    return failure("UNSUPPORTED_CAPABILITY", `Expanded graph has ${sources.length} nodes, above the ${limits.maxExpandedNodes} node limit.`);
+  }
+  return { ok: true, value: { graph: expanded, sources } };
+}
+
+/**
+ * Expand every versioned subgraph call into plain nodes and connections (see
+ * expandSubgraphsCore) and return the graph only. Kept as the compatibility
+ * entry point for callers that do not need instance sources.
+ */
+export function expandSubgraphs(
+  graph: SoundGraph,
+  catalog: readonly SubgraphDefinition[],
+  definitions: readonly NodeDefinition[],
+  options: ExpandSubgraphOptions = {},
+): Result<SoundGraph> {
+  const expanded = expandSubgraphsCore(graph, catalog, definitions, options);
+  return expanded.ok ? { ok: true, value: expanded.value.graph } : expanded;
+}
+
+/**
+ * M2-R-12: same expansion plus a reverse lookup from every expanded node to its
+ * definition version, instance path and original local id.
+ */
+export function expandSubgraphsWithSources(
+  graph: SoundGraph,
+  catalog: readonly SubgraphDefinition[],
+  definitions: readonly NodeDefinition[],
+  options: ExpandSubgraphOptions = {},
+): Result<SubgraphExpansion> {
+  return expandSubgraphsCore(graph, catalog, definitions, options);
 }

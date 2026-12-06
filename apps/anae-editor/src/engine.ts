@@ -7,7 +7,8 @@ import {
 } from "../../../packages/renderer-webaudio/src/index.ts";
 import { createPreviewEngine } from "../../../packages/sdk/src/index.ts";
 import {
-  buildExecutionPlan, expandSubgraphs, isSubgraphModuleId, subgraphCallDefinitions,
+  buildExecutionPlan, expandSubgraphsWithSources, isSubgraphModuleId, subgraphCallDefinitions,
+  subgraphSampleBindings, subgraphSampleHandleKey,
   type ExecutionPlan, type SubgraphDefinition,
 } from "../../../packages/soundgraph/src/index.ts";
 import type { NodeDefinition, PreviewSession, Renderer, Result, SoundGraph } from "../../../packages/contracts/src/index.ts";
@@ -80,6 +81,14 @@ const baseDefinitions: NodeDefinition[] = [
   ] },
   { id: "anae.gain", version: "0.1.0", description: "Gain", inputs: [{ id: "audioIn", kind: "audio" }, { id: "modulationIn", kind: "control" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "gain", description: "Gain", unit: "linear", minimum: 0, maximum: 1, default: 0.6, automatable: true }] },
   { id: "anae.sample-player", version: "0.1.0", description: "Play an imported WAV or MP3 sample", inputs: [], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "sampleId", description: "Imported sample handle", unit: "unitless", minimum: 1, maximum: 2147483647, default: 1, automatable: false }] },
+  // M2-R-13b: event-driven transport on top of the same immutable material. The
+  // 0.1.0 definition above is untouched, so every existing project keeps its
+  // one-shot render-start behaviour; only graphs that name 0.2.0 opt into
+  // start/stop events and the loop parameter.
+  { id: "anae.sample-player", version: "0.2.0", description: "Play an imported WAV or MP3 sample with start/stop event transport and optional looping", inputs: [{ id: "start", kind: "event" }, { id: "stop", kind: "event" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [
+    { id: "sampleId", description: "Imported sample handle", unit: "unitless", minimum: 1, maximum: 2147483647, default: 1, automatable: false },
+    { id: "loop", description: "Loop until a stop event (0 = play once, 1 = loop)", unit: "unitless", minimum: 0, maximum: 1, default: 0, automatable: false },
+  ] },
   { id: "anae.pan", version: "0.1.0", description: "Equal-power stereo pan", inputs: [{ id: "audioIn", kind: "audio" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "pan", description: "Pan (-1 left, 0 centre, 1 right)", unit: "ratio", minimum: -1, maximum: 1, default: 0, automatable: false }] },
   { id: "anae.gate", version: "0.1.0", description: "Audio gate driven by timeline trigger events", inputs: [{ id: "audioIn", kind: "audio" }, { id: "open", kind: "event" }, { id: "close", kind: "event" }], outputs: [{ id: "audioOut", kind: "audio" }], parameters: [] },
   { id: "anae.lfo", version: "0.1.0", description: "Low-frequency oscillator for control connections", inputs: [], outputs: [{ id: "controlOut", kind: "control" }], parameters: [
@@ -87,6 +96,11 @@ const baseDefinitions: NodeDefinition[] = [
     { id: "depth", description: "Depth", unit: "ratio", minimum: 0, maximum: 1, default: 0.5, automatable: false },
   ] },
   { id: "anae.mixer", version: "0.1.0", description: "Mix up to eight audio inputs", inputs: mixerInputs, outputs: [{ id: "audioOut", kind: "audio" }], parameters: [{ id: "inputs", description: "Active input count", unit: "unitless", minimum: 1, maximum: mixerMaxInputs, default: mixerDefaultInputs, automatable: false }] },
+  { id: "anae.event-source", version: "0.1.0", description: "Deterministic scheduled trigger source for event connections", inputs: [], outputs: [{ id: "eventOut", kind: "event" }], parameters: [
+    { id: "atSeconds", description: "First trigger time from instance start", unit: "s", minimum: 0, maximum: 30, default: 0.1, automatable: false },
+    { id: "intervalSeconds", description: "Delay between repeated triggers (0 = single trigger)", unit: "s", minimum: 0, maximum: 10, default: 0, automatable: false },
+    { id: "count", description: "Number of triggers", unit: "unitless", minimum: 1, maximum: 16, default: 1, automatable: false },
+  ] },
 ];
 
 const registry = createPluginRegistry<BaseAudioContext, OscillatorNode>("webaudio", baseDefinitions);
@@ -122,6 +136,14 @@ let activeRenderPath: EditorRenderPath = defaultEditorRenderPath;
 let lastPlanTrace: EditorPlanTrace | undefined;
 let trialCatalog: readonly SubgraphDefinition[] = [];
 let trialActive = false;
+/**
+ * M2-R-13: the immutable material a trial project's definitions reference,
+ * keyed by content identity. It is session state only; the project wrapper
+ * carries the bytes and re-registers them on open.
+ */
+let trialSampleAssets: ReadonlyMap<string, SampleAsset> = new Map();
+/** Expanded sample node id -> the session asset its definition slot resolved to. */
+let activeExpandedBindings: Map<string, SampleAsset> = new Map();
 
 /** The base DSP definitions, without any trial subgraph definitions. */
 export function baseNodeDefinitions(): readonly NodeDefinition[] {
@@ -138,8 +160,49 @@ function trialCallDefinitions(catalog: readonly SubgraphDefinition[]): NodeDefin
   return subgraphCallDefinitions(catalog);
 }
 
-function expandTrialGraph(graph: SoundGraph, catalog: readonly SubgraphDefinition[]): Result<SoundGraph> {
-  return expandSubgraphs(plainGraph(graph), catalog, definitions);
+/**
+ * M2-R-13: map every definition-local sample slot to the handle this session
+ * holds. The key is definition id@version plus local node id, so two instances
+ * of one definition resolve the same immutable asset handle, while two
+ * definitions that reference the same content also share it.
+ */
+function trialSampleHandles(
+  catalog: readonly SubgraphDefinition[], sampleAssets: ReadonlyMap<string, SampleAsset>,
+): Map<string, number> {
+  const handles = new Map<string, number>();
+  for (const definition of catalog) {
+    for (const sample of subgraphSampleBindings(definition)) {
+      if (sample.assetId === undefined) continue;
+      const asset = sampleAssets.get(sample.assetId);
+      if (asset === undefined) continue;
+      handles.set(subgraphSampleHandleKey(definition.id, definition.version, sample.localNodeId), asset.handle);
+    }
+  }
+  return handles;
+}
+
+/**
+ * Execution preparation for the trial graph: expand the calls, inject the
+ * current session handles into definition-local sample slots, and remember which
+ * asset each expanded sample node resolved to. The graph itself never stores a
+ * handle, so a stale session handle cannot leak across projects.
+ */
+function expandTrialGraph(
+  graph: SoundGraph, catalog: readonly SubgraphDefinition[],
+  sampleAssets: ReadonlyMap<string, SampleAsset>, expandedTarget: Map<string, SampleAsset>,
+): Result<SoundGraph> {
+  const expanded = expandSubgraphsWithSources(plainGraph(graph), catalog, definitions, {
+    sampleHandles: trialSampleHandles(catalog, sampleAssets),
+  });
+  if (!expanded.ok) return expanded;
+  expandedTarget.clear();
+  for (const source of expanded.value.sources) {
+    const assetId = source.sample?.assetId;
+    if (assetId === undefined) continue;
+    const asset = sampleAssets.get(assetId);
+    if (asset !== undefined) expandedTarget.set(source.expandedNodeId, asset);
+  }
+  return { ok: true, value: expanded.value.graph };
 }
 
 function recordPlan(purpose: EditorPlanTrace["purpose"], plan: ExecutionPlan): void {
@@ -181,13 +244,14 @@ function planForExecution(
 function buildPlanRenderer(
   storeWav: (wav: Blob) => string, bindings: ReadonlyMap<string, SampleAsset>,
   prepare?: (graph: SoundGraph) => Result<SoundGraph>,
+  expandedBindings?: ReadonlyMap<string, SampleAsset>,
 ): Renderer {
   const prepareGraph = prepare ?? ((graph: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(graph) }));
   const usesSubgraphCalls = (graph: SoundGraph): boolean => graph.nodes.some(node => isSubgraphModuleId(node.moduleId));
   const planned: PlanRenderer = createPlanWebAudioRenderer(
     storeWav,
     registry.resolveRenderer,
-    sampleResolver(bindings),
+    sampleResolver(bindings, expandedBindings),
     observation => { observedPreview = observation; },
     previewContextHost,
   );
@@ -247,12 +311,15 @@ function buildPlanRenderer(
 /**
  * Resolve samples by node identity. The numeric handle alone is not evidence of
  * identity: an old project may carry handle 1 while this session has unrelated
- * asset 1. Only a node present in the project's binding table resolves.
+ * asset 1. Only a node present in the project's binding table resolves, either
+ * as an author-graph node or as a node expanded from a definition-local slot.
  */
-function sampleResolver(bindings: ReadonlyMap<string, SampleAsset>) {
+function sampleResolver(
+  bindings: ReadonlyMap<string, SampleAsset>, expanded?: ReadonlyMap<string, SampleAsset>,
+) {
   return (_handle: number, nodeId?: string) => {
     if (nodeId === undefined) return undefined;
-    const asset = bindings.get(nodeId);
+    const asset = bindings.get(nodeId) ?? expanded?.get(nodeId);
     if (asset === undefined) return undefined;
     return { sampleRate: asset.sampleRate, channels: asset.channels, durationSeconds: asset.durationSeconds };
   };
@@ -262,7 +329,7 @@ const initial: SoundGraph = { schemaVersion: "0.2.0", graphId: "anae-editor", re
 
 function buildEngine(
   graph: SoundGraph, bindings: ReadonlyMap<string, SampleAsset>, path: EditorRenderPath,
-  trial?: readonly SubgraphDefinition[],
+  trial?: readonly SubgraphDefinition[], sampleAssets: ReadonlyMap<string, SampleAsset> = new Map(),
 ): Result<EditorEngine> {
   // A failed open must not leave the previous project's plan trace behind.
   lastPlanTrace = undefined;
@@ -273,12 +340,20 @@ function buildEngine(
   if (!core.ok) return core;
   const storeWav = (blob: Blob) => { const id = crypto.randomUUID(); files.set(id, blob); return id; };
   const usePlan = path === "plan" || trial !== undefined;
+  const expandedBindings = new Map<string, SampleAsset>();
+  activeExpandedBindings = expandedBindings;
   const renderer = usePlan
-    ? buildPlanRenderer(storeWav, bindings, trial === undefined ? undefined : graph => expandTrialGraph(graph, trial))
+    ? buildPlanRenderer(
+      storeWav, bindings,
+      trial === undefined
+        ? undefined
+        : value => expandTrialGraph(value, trial, sampleAssets, expandedBindings),
+      expandedBindings,
+    )
     : createWebAudioRenderer(
       storeWav,
       registry.resolveRenderer,
-      sampleResolver(bindings),
+      sampleResolver(bindings, expandedBindings),
       observation => { observedPreview = observation; },
       previewContextHost,
     );
@@ -300,6 +375,7 @@ export function openEngine(
   currentBindings = active;
   trialActive = false;
   trialCatalog = [];
+  trialSampleAssets = new Map();
   engine = next.value;
   return next;
 }
@@ -307,15 +383,23 @@ export function openEngine(
 /**
  * Trial entry: the edited graph keeps subgraph call nodes, while rendering and
  * duration analysis expand the current revision through the plan path.
+ *
+ * M2-R-13: `sampleAssets` is the immutable material referenced by definition
+ * sample slots, keyed by content id. Opening a project registers it here; every
+ * expansion then injects the current session handle and never persists it.
  */
 export function openTrialEngine(
-  graph: SoundGraph, catalog: readonly SubgraphDefinition[], bindings: ReadonlyMap<string, SampleAsset> = new Map(),
+  graph: SoundGraph, catalog: readonly SubgraphDefinition[],
+  bindings: ReadonlyMap<string, SampleAsset> = new Map(),
+  sampleAssets: ReadonlyMap<string, SampleAsset> = new Map(),
 ): Result<EditorEngine> {
   const active = new Map(bindings);
-  const next = buildEngine(graph, active, "plan", catalog);
+  const activeSamples = new Map(sampleAssets);
+  const next = buildEngine(graph, active, "plan", catalog, activeSamples);
   if (!next.ok) return next;
   currentBindings = active;
   trialCatalog = catalog;
+  trialSampleAssets = activeSamples;
   trialActive = true;
   engine = next.value;
   return next;
@@ -336,7 +420,11 @@ export function takePreviewObservation(session: PreviewSession): PreviewObservat
 /** A preview-only engine for a temporary graph snapshot, such as a solo layer. */
 export function previewEngineFor(graph: SoundGraph): Result<EditorEngine> {
   const snapshot = JSON.parse(JSON.stringify(graph)) as SoundGraph;
-  return buildEngine(snapshot, currentBindings, activeRenderPath, trialActive ? trialCatalog : undefined);
+  return buildEngine(
+    snapshot, currentBindings, activeRenderPath,
+    trialActive ? trialCatalog : undefined,
+    trialActive ? trialSampleAssets : undefined,
+  );
 }
 export function bindSampleNode(nodeId: string, asset: SampleAsset): void {
   currentBindings.set(nodeId, asset);
@@ -354,17 +442,22 @@ export function sampleForNode(nodeId: string): SampleAsset | undefined {
 export function currentSampleBindings(): ReadonlyMap<string, SampleAsset> {
   return currentBindings;
 }
+/** M2-R-13: immutable material referenced by the open trial project's definitions. */
+export function currentTrialSampleAssets(): ReadonlyMap<string, SampleAsset> {
+  return trialSampleAssets;
+}
 export function takeWav(id: string) { const blob = files.get(id); files.delete(id); return blob; }
 export function analyzeDuration(graph: SoundGraph): Result<GraphDuration> {
   if (activeRenderPath === "legacy" && !trialActive) {
     return analyzeGraphDuration(graph, registry.resolveRenderer, sampleResolver(currentBindings));
   }
   const prepare = trialActive
-    ? (value: SoundGraph): Result<SoundGraph> => expandTrialGraph(value, trialCatalog)
+    ? (value: SoundGraph): Result<SoundGraph> =>
+      expandTrialGraph(value, trialCatalog, trialSampleAssets, activeExpandedBindings)
     : (value: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(value) });
   const plan = planForExecution(graph, "duration", prepare);
   if (!plan.ok) return plan;
-  return analyzePlanDuration(plan.value, registry.resolveRenderer, sampleResolver(currentBindings));
+  return analyzePlanDuration(plan.value, registry.resolveRenderer, sampleResolver(currentBindings, activeExpandedBindings));
 }
 /** Audible end plus the room the closing fade needs, settled onto whole samples. */
 export function analyzeExport(graph: SoundGraph, sampleRateHz: number): Result<GraphDuration> {
@@ -372,9 +465,10 @@ export function analyzeExport(graph: SoundGraph, sampleRateHz: number): Result<G
     return analyzeExportDuration(graph, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
   }
   const prepare = trialActive
-    ? (value: SoundGraph): Result<SoundGraph> => expandTrialGraph(value, trialCatalog)
+    ? (value: SoundGraph): Result<SoundGraph> =>
+      expandTrialGraph(value, trialCatalog, trialSampleAssets, activeExpandedBindings)
     : (value: SoundGraph): Result<SoundGraph> => ({ ok: true, value: plainGraph(value) });
   const plan = planForExecution(graph, "export-duration", prepare);
   if (!plan.ok) return plan;
-  return analyzePlanExportDuration(plan.value, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings));
+  return analyzePlanExportDuration(plan.value, registry.resolveRenderer, sampleRateHz, sampleResolver(currentBindings, activeExpandedBindings));
 }

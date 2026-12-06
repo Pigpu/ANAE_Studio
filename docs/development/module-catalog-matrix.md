@@ -1,6 +1,6 @@
 # DSP 模块目录矩阵（M2-R-09）
 
-2026-12-06，Programmer 在 `work/anae-agent-real-model-20261204` 分支 `agent-real-model-validation`（基线 `57f0dac`）核查 Studio 实际注册的全部 DSP 模块。本文逐个记录 ID 与版本、后端、用途、端口、参数、时间行为、控制与事件能力、证据等级和公共查询状态。自动比对入口是 [tests/anae-editor/module-catalog.test.ts](../../tests/anae-editor/module-catalog.test.ts)；公共目录实现是 [packages/sdk/src/module-catalog.ts](../../packages/sdk/src/module-catalog.ts)；本机枚举原始数据见 [work/m2-r-09/registry-enumeration.json](../../work/m2-r-09/registry-enumeration.json)。
+2026-12-06，Programmer 在独立副本 `work/anae-batch2-20261206` 分支 `agent-real-model-validation`（基线 `2a0de26`）核查 Studio 实际注册的全部 DSP 模块；M1-06 收尾按实际注册来源订正为 **24 个内建定义 + 3 个随附插件 = 27 个模块**（`anae.event-source` 属于内建 `baseDefinitions`）。本文逐个记录 ID 与版本、后端、用途、端口、参数、时间行为、控制与事件能力、证据等级和公共查询状态。自动比对入口是 [tests/anae-editor/module-catalog.test.ts](../../tests/anae-editor/module-catalog.test.ts)；公共目录实现是 [packages/sdk/src/module-catalog.ts](../../packages/sdk/src/module-catalog.ts)；本机枚举原始数据见 [work/m2-r-09/registry-enumeration.json](../../work/m2-r-09/registry-enumeration.json)（含 `groups` 与 `reconciliation` 来源对账）。
 
 核查只做发现与比对，不新增 DSP、不改执行语义。Renderer 实现没有改动。
 
@@ -23,16 +23,16 @@
 
 | 证据等级 | 判定 | 数量 |
 | --- | --- | --- |
-| 已实测 | `work/` 里有数值产物，且测量条件可追溯到脚本与后端 | 8 |
+| 已实测 | `work/` 里有数值产物，且测量条件可追溯到脚本与后端 | 10 |
 | 源码已说明、未实测 | 定义、编译和渲染代码能读出行为，没有该模块的数值产物 | 18 |
 | 缺描述或描述不足 | 定义的 `description` 没覆盖会改变声音或调用方式的关键行为 | 14 个模块，11 条具体缺口（见下节） |
 | 后端不支持或未实现 | 能力存在定义或端口，当前执行路径不执行 | 见「后端未实现范围」 |
 
-本轮有数值证据的 8 个模块是 `anae.white-noise`、`anae.noise-burst`、`anae.sine`、`anae.gain`、`anae.lfo`、`anae.gate`、`anae.mixer`、`anae.delay`。这些测量都产生于编辑器计划适配器（执行路径 `plan`）：其中 7 个返回 `verified`，gate 因事件连线尚未执行而返回 `limited`。其余 18 个注册模块在两条执行路径上都只有源码依据，返回 `unverified` / `no-matching-measurement`，没有借白噪声、短脉冲或计划路径的证据。
+本轮有数值证据的 10 个注册定义是 `anae.white-noise`、`anae.noise-burst`、`anae.sine`、`anae.gain`、`anae.lfo`、`anae.gate`、`anae.mixer`、`anae.delay`、M1-06 新增的 `anae.event-source` 与 M2-R-13b 新增的 `anae.sample-player@0.2.0`。这些测量都产生于编辑器计划适配器（执行路径 `plan`）：9 个返回 `verified`，`anae.sample-player@0.2.0` 的 start/stop/loop transport 有 WAV 与轨迹证据但按 `limited` 登记（实时试听、真实立体声素材等仍未测）。其余 18 个注册定义在两条执行路径上都只有源码依据，返回 `unverified` / `no-matching-measurement`，没有借白噪声、短脉冲或计划路径的证据。
 
 ## 注册入口与枚举范围
 
-真实注册链在 [apps/anae-editor/src/engine.ts](../../apps/anae-editor/src/engine.ts)：`baseDefinitions`（23 个定义，`:20-89`）交给 `createPluginRegistry<BaseAudioContext, OscillatorNode>("webaudio", baseDefinitions)`（`:91`），再 `register(waveformPlugin)`（`:92`），`registry.definitions()`（`:94`）就是宿主实际使用的模块表。随附插件是 [apps/anae-editor/src/oscillator-plugin.ts](../../apps/anae-editor/src/oscillator-plugin.ts) 的 `anae.waveform-plugin@0.1.0`，清单声明后端 `webaudio`、实时与离线均支持，模块为 `anae.triangle`、`anae.square`、`anae.sawtooth`（`:26-55`）。合计 **26 个模块，全部 0.1.0**，模块 ID 无重复。
+真实注册链在 [apps/anae-editor/src/engine.ts](../../apps/anae-editor/src/engine.ts)：`baseDefinitions`（25 个定义 / 24 个模块 ID，`:20-94`）交给 `createPluginRegistry<BaseAudioContext, OscillatorNode>("webaudio", baseDefinitions)`（`:96`），再 `register(waveformPlugin)`（`:97`），`registry.definitions()`（`:99`）就是宿主实际使用的模块表。随附插件是 [apps/anae-editor/src/oscillator-plugin.ts](../../apps/anae-editor/src/oscillator-plugin.ts) 的 `anae.waveform-plugin@0.1.0`，清单声明后端 `webaudio`、实时与离线均支持，模块为 `anae.triangle`、`anae.square`、`anae.sawtooth`（`:26-55`）。合计 **28 个注册定义 / 27 个模块 ID**（24 个内建 + 3 个随附插件；`anae.sample-player` 有 0.1.0 与 0.2.0 两个版本），模块 ID 无重复。
 
 注册表工厂在 [packages/plugin-sdk/src/index.ts](../../packages/plugin-sdk/src/index.ts) `createPluginRegistry`（`:32-70`）。它检查定义格式、重复 ID，并要求插件同时声明实时与离线能力。
 
@@ -68,8 +68,10 @@
 | `anae.limiter@0.1.0` | processor | audioIn: audio | audioOut: audio | 跟随输入（6 ms 延迟） | 无 | 无 | 源码已说明未实测 | unverified |
 | `anae.gain@0.1.0` | processor | audioIn: audio；modulationIn: control | audioOut: audio | 跟随输入 | LFO 乘性调制 `gain` | 无 | 已实测 | verified |
 | `anae.sample-player@0.1.0` | source | 无 | audioOut: audio | 一次性（素材长度） | 无 | 无 | 源码已说明未实测 | unverified |
+| `anae.sample-player@0.2.0` | source | start: event；stop: event | audioOut: audio | 事件起停 + 循环（参数） | 无 | start/stop 事件输入、loop 0/1 | 已实测 | limited |
 | `anae.pan@0.1.0` | processor | audioIn: audio | audioOut: audio | 跟随输入 | 无 | 无 | 源码已说明未实测 | unverified |
-| `anae.gate@0.1.0` | processor | audioIn: audio；open: event；close: event | audioOut: audio | 门控（时间线触发） | 无 | 仅时间线触发；端口连线事件未执行 | 已实测 | limited |
+| `anae.gate@0.1.0` | processor | audioIn: audio；open: event；close: event | audioOut: audio | 门控（时间线与事件连线） | 无 | 时间线 trigger 与节点事件连线均可执行；子图边界已实测 | 已实测 | verified |
+| `anae.event-source@0.1.0` | source | 无 | eventOut: event | 一次性/定时重复（参数） | 无 | 输出无载荷 trigger，可扇出到多个事件输入 | 已实测 | verified |
 | `anae.lfo@0.1.0` | modulator | 无 | controlOut: control | 连续 | 输出控制信号 | 无 | 已实测 | verified |
 | `anae.mixer@0.1.0` | router | in1–in8: audio | audioOut: audio | 跟随输入 | 无 | 无 | 已实测（2 路） | verified |
 | `anae.triangle@0.1.0` | source | 无 | audioOut: audio | 连续 | 无 | 无 | 源码已说明未实测 | unverified |
@@ -102,18 +104,20 @@
 
 | 模块 | `plan` 路径 | `legacy` 路径 | 说明 |
 | --- | --- | --- | --- |
-| `anae.white-noise`、`anae.noise-burst`、`anae.sine`、`anae.gain`、`anae.lfo`、`anae.mixer`、`anae.delay` | `verified` | `unverified`（`path-not-covered`） | 测量来自 M2-R-01／02b 的计划适配器运行；旧路径只有源码依据，查询不能借用。 |
-| `anae.gate` | `limited` | `unverified`（`path-not-covered`） | 有实测 RMS，但节点事件连线尚未执行（M1-06），所以是「受限但有实测证据」的正例。 |
-| 其余 18 个注册模块 | `unverified`（`no-matching-measurement`） | `unverified`（`no-matching-measurement`） | 两条路径都没有该模块的数值证据。 |
+| `anae.white-noise`、`anae.noise-burst`、`anae.sine`、`anae.gain`、`anae.lfo`、`anae.mixer`、`anae.delay`、`anae.event-source` | `verified` | `unverified`（`path-not-covered`） | 测量来自 M2-R-01／02b、M1-06 与 M2-R-13b 的计划适配器运行；旧路径只有源码依据，查询不能借用。 |
+| `anae.gate` | `verified` | `unverified`（`path-not-covered`） | 时间线触发、节点事件连线与子图事件边界都有 WAV／轨迹对照（M1-06、M2-R-11）。 |
+| `anae.sample-player@0.2.0` | `limited` | `unverified`（`path-not-covered`） | 起停/循环/复播有 Chrome 与事件轨迹证据；实时试听、真实立体声素材、嵌套定义内 transport 未测。 |
+| 其余 18 个注册定义 | `unverified`（`no-matching-measurement`） | `unverified`（`no-matching-measurement`） | 两条路径都没有该模块的数值证据。 |
 
 正反例对照（自动检查在 [module-catalog.test.ts](../../tests/anae-editor/module-catalog.test.ts)）：
 
 - 跨路径正例：`anae.sine` 查询 `webaudio-plan` 返回 `verified`，`scope[].path = "plan"`。
 - 跨路径反例：`anae.sine` 查询 `webaudio` + `path = "legacy"` 返回 `unverified` / `path-not-covered`，测量范围仍标为 `plan`，不冒充旧路径证据。
-- 受限正例：`anae.gate` 的 `plan` 路径返回 `limited`，带 2 条证据 ID、`plan` 测量范围和 M1-06 限制说明。
+- 受限正例（注入记录）：具有同路径测量的 backend 记录若声明 `limited`，返回 `limited` 并带证据 ID／范围／限制；内建 9 个实测模块当前全部 `verified`，没有内建 limited 项。
 - 受限反例：`anae.lowpass` 没有测量，即使后端记录有 `limited` 声明也返回 `unverified` / `no-matching-measurement`。
 - 未测条件反例：`anae.gate` 在实时、44.1 kHz 或立体声条件下返回 `unverified` / `scope-not-covered`。
-- 全量对账：注册表 26 个模块与目录记录仍保持 1:1，`plan` 路径计数 7 verified／1 limited／18 unverified，`legacy` 路径 26 全部 unverified。
+- 全量对账：注册表 28 个定义 / 27 个模块 ID（M1-06 `anae.event-source`、M2-R-13b `anae.sample-player@0.2.0`）与目录记录保持 1:1，`plan` 路径计数 9 verified／1 limited／18 unverified，`legacy` 路径 28 全部 unverified。
+- M2-R-13 候选（2026-12-06）：子图定义新增 0.3.0 `samples[]`、内部 sample-player 支持与 `anae.sample-player@0.2.0` transport（start/stop 事件输入、loop 0/1）；0.1.0 定义与旧 v4 工程保持原行为。13c 修正 v4 打开路径：采样只从本文件 embedded assets 解析，冷/热会话缺素材诊断一致；多层定义素材依赖随工程另存闭包转移。
 
 ## 逐模块卡片
 
@@ -321,17 +325,26 @@
 - 证据：定义 `engine.ts:82`；编译 `index.ts:547-561`；构声 `:1198-1209`；时长 `:828`；`tests/anae-editor/stereo.test.ts`。
 - 限制：单声道输入会生成双声道信号，单声道渲染在目标端下混，`pan` 在单声道 WAV 里听不出效果；声道平衡与增益没有测量。这是缺描述项。
 
-**`anae.gate@0.1.0`** · 已实测 · limited · 事件仅时间线触发
+**`anae.gate@0.1.0`** · 已实测 · verified · 时间线与事件连线
 
 - 用途：按时间线触发开合音频门。
 - 端口：`audioIn`（audio）、`open`（event）、`close`（event）→ `audioOut`（audio）。
 - 参数：无。
 - 时间：门控；渲染起点为关闭，`open` 触发打开，`close` 触发关闭。从未打开则全程静音；渲染结束时仍开着则输入一直响到窗口末尾；同刻事件按工程顺序执行，后一个生效。
-- 控制与事件：事件口只接受 `graph.timeline` 里目标指向本节点 `open`/`close` 的 trigger。通过连线从别的节点发事件、或从 Gate 输出事件，当前执行路径不执行，等 M1-06。时间线 `parameter.set` 会被图校验以 `UNSUPPORTED_CAPABILITY` 拒绝。
+- 控制与事件：事件口接受 `graph.timeline` 里目标指向本节点 `open`/`close` 的 trigger，也接受事件连线（M1-06）。同刻顺序固定为时间线先、连线后，后者生效；子图事件边界由 M2-R-11 接通，外部事件可打开内部 Gate、内部事件可触发外部 Gate。事件载荷不支持；时间线 `parameter.set` 仍被拒绝。
 - 证据：定义 `engine.ts:83`；编译 `index.ts:562-592`；构声 `:1210-1221`；时长 `:830-852`；图校验 `packages/soundgraph/src/validation.ts:158-183`；能力查询 `packages/sdk/src/query.ts:284-293`；实测见上表。
 - 限制：只测了三组 0.1 s 开合；同刻顺序、仍开着结束、从未打开三种情况有测试级覆盖但没有数值测量。
 
 ### 调制与路由
+
+**`anae.event-source@0.1.0`** · 已实测 · verified · 确定性触发源
+
+- 端口：无输入；输出 `eventOut: event`。
+- 参数：`atSeconds`（0–30 s，默认 0.1）、`intervalSeconds`（0–10 s，默认 0）、`count`（1–16，默认 1）；`count > 1` 要求 `intervalSeconds > 0`。
+- 时间行为与确定性：从实例/渲染起点按 `atSeconds + index × intervalSeconds` 发触发，无随机源；同一图快照在时长分析、试听与离线渲染得到同一事件列表。
+- 控制与事件：输出无载荷 trigger，可扇出到多个事件输入；事件 payload 不支持。
+- 证据：M1-06 的 Gate 轨迹与 WAV 对照（时间线基线 byte-identical、重复与扇出、停播/复播），见 `work/batch2-20261206/evidence/m1-06/`。
+- 未覆盖：实时可听监听的客观指标、事件时间随自动化/运行中改参、其他事件类别。
 
 **`anae.lfo@0.1.0`** · 已实测 · verified
 
@@ -425,7 +438,7 @@
 
 ### 后端未实现范围
 
-- **事件连线**：只有 Gate 的 `open`/`close`，且只接受时间线 trigger。节点间事件传播与子图事件边界等 M1-06、M2-R-11，当前不执行。图允许声明 `event` 类型端口，执行路径没有对应实现。
+- **事件连线**：M1-06 起 Gate 的 `open`/`close` 接受节点事件连线；M2-R-11 起事件可跨子图边界（外部→内部、内部→外部、子图→子图，timeline 指向 call 事件输入会重写为内部事件）。事件载荷仍不支持，`parameter.set` 跨边界留到后续。
 - **定时改参**：`TimelineEvent` 的 `parameter.set` 类型和 Schema 都能表达，图校验以 `UNSUPPORTED_CAPABILITY` 拒绝，诊断是 `Timeline parameter.set is not executable in this version; use an envelope or trigger events.`。
 - **控制目标**：只有 `anae.gain.modulationIn`，源只接受 LFO；其他参数不能接控制线，控制深度只能靠 LFO 的 depth 与 gain 包络间接调整。
 - **采样播放**：需要宿主解码素材并绑定，公共图里没有素材字节；未绑定执行失败。
@@ -450,13 +463,13 @@
 | `anae.delay` | verified | 回声节奏 | 只测一组参数 |
 | `anae.gain` | verified | 电平、包络、LFO 调制 | 控制只走 modulationIn |
 | `anae.lfo` | verified | 驱动 gain 的周期起伏 | 唯一控制目标 |
-| `anae.gate` | verified | 时间线开合 | 只有时间线触发，M1-06 前没有事件连线 |
+| `anae.gate` | verified | 时间线与事件连线开合 | 事件连线、同刻顺序、重复与跨子图边界已实测 |
 | `anae.mixer` | verified | 多路合并 | 有效输入数受 `inputs` 限制 |
 | `anae.pan` | unverified | 双声道声像 | 单声道渲染无效 |
 | `anae.sample-player` | unverified | 宿主素材播放 | 需要绑定；无循环/触发 |
 | `anae.modal-resonator` | unverified | 短脉冲金属余响 | 常用组合是 noise-burst → modal |
 
-07（子图音频端口）需要的纯音频模块、08（共享控制）需要的 gain 与 LFO、11（子图事件）需要的 Gate 三项里，前两项有可执行路径与目录记录；事件一项只到时间线触发，M1-06 完成前不能声明通用事件能力。
+07（子图音频端口）需要的纯音频模块、08（共享控制）需要的 gain 与 LFO、11（子图事件）需要的 Gate 三项都有可执行路径与目录记录；M1-06 补充了通用事件生产者与 Gate 事件连线，M2-R-11 接通子图边界，能力声明与实测范围一致。
 
 ## 复跑与自动校验
 
@@ -493,7 +506,7 @@ node node_modules/typescript/bin/tsc --noEmit --project work/m2-r-09/tsconfig.ch
 ## 未解决项与待评审
 
 - **后端标识**：`webaudio` 与 `webaudio-plan` 是否算两个后端。当前目录把计划适配器的测量归到 `webaudio`，与 M2-R-04d 已评审记录一致；需要 Developer A 确认，确认前不改记录。按当前记录，查询 `webaudio-plan` 全部返回 `unverified` / `backend-not-listed`，外部调用方要知道编辑器默认路径与目录后端 id 的这一层差别。
-- **事件执行**：M1-06 未完成。Gate 只有时间线触发；事件端口连线、子图事件边界都不可执行。M1-06 完成后要复核 Gate 的事件能力并补测试。
+- **事件执行**：M1-06 已完成基础事件链（可注册的确定性事件源、普通 Event 连线驱动 Gate、离线/试听/时长共享调度），M2-R-11 已完成子图事件边界；事件载荷仍不支持，更多事件类别留待评审。
 - **测量范围**：全部测量都是离屏 48 kHz 单声道。实时预览、44.1 kHz、立体声没有数据，公共查询按 `scope-not-covered` 返回未验证。
 - **未测模块**：18 个模块没有数值产物。补齐要按模块挑代表参数与信号，先定指标和容差，再写复跑脚本；本轮不做。
 - **缺描述**：上述 11 项需要改 `engine.ts` 或插件里的定义描述。`engine.ts` 不在本任务写范围，建议单开任务或在 07 的注册入口变更里一并处理。
@@ -504,7 +517,7 @@ node node_modules/typescript/bin/tsc --noEmit --project work/m2-r-09/tsconfig.ch
 
 | 文件 | 内容 |
 | --- | --- |
-| [packages/sdk/src/module-behaviors.ts](../../packages/sdk/src/module-behaviors.ts) | 26 个模块的行为记录；原白噪声、短脉冲两条保持不变 |
+| [packages/sdk/src/module-behaviors.ts](../../packages/sdk/src/module-behaviors.ts) | 28 个注册定义的行为记录；原白噪声、短脉冲两条保持不变，M1-06 新增 event-source、M2-R-13b 新增 sample-player@0.2.0 记录 |
 | [packages/sdk/src/module-catalog.ts](../../packages/sdk/src/module-catalog.ts) | 新增 `listModuleCatalog` 与目录类型 |
 | [packages/sdk/src/index.ts](../../packages/sdk/src/index.ts) | 只加目录导出 |
 | [tests/anae-editor/module-catalog.test.ts](../../tests/anae-editor/module-catalog.test.ts) | 注册表与目录自动比对、状态与证据一致性测试 |

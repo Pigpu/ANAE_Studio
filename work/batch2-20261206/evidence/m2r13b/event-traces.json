@@ -1,0 +1,796 @@
+{
+  "schemaVersion": "anae-m2r13b-event-traces/v1",
+  "generatedAt": "2026-12-06T11:09:24.223Z",
+  "allPassed": true,
+  "checks": [
+    {
+      "name": "registry keeps 0.1.0 and adds 0.2.0",
+      "ok": true,
+      "expected": [
+        "0.1.0",
+        "0.2.0"
+      ],
+      "actual": [
+        "0.1.0",
+        "0.2.0"
+      ]
+    },
+    {
+      "name": "0.2.0 declares start/stop event inputs and the loop parameter",
+      "ok": true,
+      "expected": {
+        "inputs": [
+          "start:event",
+          "stop:event"
+        ],
+        "parameters": [
+          "sampleId",
+          "loop"
+        ]
+      },
+      "actual": {
+        "inputs": [
+          "start:event",
+          "stop:event"
+        ],
+        "parameters": [
+          "sampleId",
+          "loop"
+        ]
+      }
+    },
+    {
+      "name": "0.1.0 definition is untouched",
+      "ok": true,
+      "expected": {
+        "inputs": [],
+        "parameters": [
+          "sampleId"
+        ]
+      },
+      "actual": {
+        "inputs": [],
+        "parameters": [
+          "sampleId"
+        ]
+      }
+    },
+    {
+      "name": "the 0.3.0 wrapped definition validates against the real registry",
+      "ok": true,
+      "expected": true,
+      "actual": {
+        "ok": true
+      }
+    },
+    {
+      "name": "two call instances inject the same asset handle into distinct expanded sample nodes",
+      "ok": true,
+      "expected": {
+        "count": 2,
+        "handle": 1,
+        "paths": [
+          [
+            "a"
+          ],
+          [
+            "b"
+          ]
+        ]
+      },
+      "actual": [
+        {
+          "id": "sg-a-hit-72a66f99a4c1602e",
+          "path": [
+            "a"
+          ],
+          "sample": {
+            "assetId": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+            "name": "m2r13b-hit.wav",
+            "handle": 1
+          }
+        },
+        {
+          "id": "sg-b-hit-d31de4e002158597",
+          "path": [
+            "b"
+          ],
+          "sample": {
+            "assetId": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+            "name": "m2r13b-hit.wav",
+            "handle": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "flat-independent: A loops then stops at 0.22 s, B keeps looping",
+      "ok": true,
+      "expected": {
+        "a": [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.22,
+            "loop": true
+          }
+        ],
+        "b": [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.5,
+            "loop": true
+          }
+        ]
+      },
+      "actual": [
+        {
+          "order": 0,
+          "nodeLabel": "a",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "order": 1,
+          "nodeLabel": "b",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "flat-independent: the two instances own separate buffers of the same PCM",
+      "ok": true,
+      "expected": {
+        "instances": 2,
+        "frames": 4800
+      },
+      "actual": [
+        {
+          "order": 0,
+          "frames": 4800,
+          "channels": 1
+        },
+        {
+          "order": 1,
+          "frames": 4800,
+          "channels": 1
+        }
+      ]
+    },
+    {
+      "name": "flat-loop: one looping voice covers the programmed start/stop window",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.45,
+          "loop": true
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.45,
+          "loop": true
+        }
+      ]
+    },
+    {
+      "name": "flat-replay: a replay start creates a second voice from the same instance buffer",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.15,
+          "loop": false
+        },
+        {
+          "startAt": 0.35,
+          "stopAt": 0.45,
+          "loop": false
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.15,
+          "loop": false
+        },
+        {
+          "startAt": 0.35,
+          "stopAt": 0.45,
+          "loop": false
+        }
+      ]
+    },
+    {
+      "name": "same-instant: timeline start then connection stop at 0.2 s makes a zero-length voice",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0.2,
+          "stopAt": 0.2,
+          "loop": false
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0.2,
+          "stopAt": 0.2,
+          "loop": false
+        }
+      ]
+    },
+    {
+      "name": "autoplay-020: no start source falls back to the 0.1.0 window-start behaviour",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0,
+          "stopAt": 0.25,
+          "loop": false
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0,
+          "stopAt": 0.25,
+          "loop": false
+        }
+      ]
+    },
+    {
+      "name": "legacy-010: the untouched 0.1.0 render-window schedule",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0,
+          "stopAt": 0.25,
+          "loop": false
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0,
+          "stopAt": 0.25,
+          "loop": false
+        }
+      ]
+    },
+    {
+      "name": "wrapped-independent: 0.3.0 event/parameter mapping gives both calls the flat transport schedule",
+      "ok": true,
+      "expected": [
+        {
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wrapped-independent: the public loop parameter reaches each internal instance independently",
+      "ok": true,
+      "expected": {
+        "a": [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.22,
+            "loop": true
+          }
+        ],
+        "b": [
+          {
+            "startAt": 0.02,
+            "stopAt": 0.5,
+            "loop": true
+          }
+        ]
+      },
+      "actual": [
+        {
+          "order": 0,
+          "nodeLabel": "a",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "order": 1,
+          "nodeLabel": "b",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "duration flat-independent follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "continuous"
+      },
+      "actual": {
+        "kind": "continuous"
+      }
+    },
+    {
+      "name": "duration flat-loop follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "finite",
+        "seconds": 0.45
+      },
+      "actual": {
+        "kind": "finite",
+        "seconds": 0.45
+      }
+    },
+    {
+      "name": "duration flat-replay follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "finite",
+        "seconds": 0.45
+      },
+      "actual": {
+        "kind": "finite",
+        "seconds": 0.45
+      }
+    },
+    {
+      "name": "duration same-instant follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "finite",
+        "seconds": 0.2
+      },
+      "actual": {
+        "kind": "finite",
+        "seconds": 0.2
+      }
+    },
+    {
+      "name": "duration autoplay-020 follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "finite",
+        "seconds": 0.25
+      },
+      "actual": {
+        "kind": "finite",
+        "seconds": 0.25
+      }
+    },
+    {
+      "name": "duration wrapped-independent follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "continuous"
+      },
+      "actual": {
+        "kind": "continuous"
+      }
+    },
+    {
+      "name": "duration legacy-010 follows the transport events",
+      "ok": true,
+      "expected": {
+        "kind": "finite",
+        "seconds": 0.25
+      },
+      "actual": {
+        "kind": "finite",
+        "seconds": 0.25
+      }
+    },
+    {
+      "name": "loop without stop is continuous in both duration analyses",
+      "ok": true,
+      "expected": {
+        "graph": "continuous",
+        "export": "continuous"
+      },
+      "actual": {
+        "graph": {
+          "kind": "continuous"
+        },
+        "export": {
+          "kind": "continuous"
+        }
+      }
+    },
+    {
+      "name": "loop must be exactly 0 or 1",
+      "ok": true,
+      "expected": "INVALID_GRAPH",
+      "actual": {
+        "code": "INVALID_GRAPH",
+        "message": "Sample player hit loop must be 0 or 1."
+      }
+    },
+    {
+      "name": "a missing sample is reported",
+      "ok": true,
+      "expected": "UNSUPPORTED_CAPABILITY",
+      "actual": {
+        "code": "UNSUPPORTED_CAPABILITY",
+        "message": "Sample 999 is missing from this session."
+      }
+    },
+    {
+      "name": "a non-event start producer is located",
+      "ok": true,
+      "expected": "UNSUPPORTED_CAPABILITY",
+      "actual": {
+        "code": "UNSUPPORTED_CAPABILITY",
+        "message": "Event input hit.start is driven by osc, which is not an event producer."
+      }
+    },
+    {
+      "name": "an unknown sample-player timeline port is located",
+      "ok": true,
+      "expected": "UNSUPPORTED_CAPABILITY",
+      "actual": {
+        "code": "UNSUPPORTED_CAPABILITY",
+        "message": "Timeline event odd targets unknown sample-player input open."
+      }
+    },
+    {
+      "name": "legacy renderer schedules the same transport voices as the plan path",
+      "ok": true,
+      "expected": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.45,
+          "loop": true
+        }
+      ],
+      "actual": [
+        {
+          "startAt": 0.05,
+          "stopAt": 0.45,
+          "loop": true
+        }
+      ]
+    }
+  ],
+  "failed": [],
+  "assets": {
+    "primary": {
+      "assetId": "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6",
+      "handle": 1,
+      "frames": 4800,
+      "seconds": 0.1
+    },
+    "legacy": {
+      "assetId": "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+      "handle": 2,
+      "frames": 12000,
+      "seconds": 0.25
+    }
+  },
+  "durations": {
+    "flat-independent": {
+      "kind": "continuous"
+    },
+    "flat-loop": {
+      "kind": "finite",
+      "seconds": 0.45
+    },
+    "flat-replay": {
+      "kind": "finite",
+      "seconds": 0.45
+    },
+    "same-instant": {
+      "kind": "finite",
+      "seconds": 0.2
+    },
+    "autoplay-020": {
+      "kind": "finite",
+      "seconds": 0.25
+    },
+    "wrapped-independent": {
+      "kind": "continuous"
+    },
+    "legacy-010": {
+      "kind": "finite",
+      "seconds": 0.25
+    }
+  },
+  "traces": {
+    "flat-independent": {
+      "graphId": "m2r13b-flat-independent",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "a",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "order": 1,
+          "nodeLabel": "b",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    "flat-independent-a": {
+      "graphId": "m2r13b-flat-independent-a",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "a",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    "flat-independent-b": {
+      "graphId": "m2r13b-flat-independent-b",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "b",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    "flat-loop": {
+      "graphId": "m2r13b-flat-loop",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "hit",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.05,
+              "stopAt": 0.45,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    },
+    "flat-replay": {
+      "graphId": "m2r13b-flat-replay",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "hit",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": false,
+          "voices": [
+            {
+              "startAt": 0.05,
+              "stopAt": 0.15,
+              "loop": false
+            },
+            {
+              "startAt": 0.35,
+              "stopAt": 0.45,
+              "loop": false
+            }
+          ]
+        }
+      ]
+    },
+    "same-instant": {
+      "graphId": "m2r13b-same-instant",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "hit",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": false,
+          "voices": [
+            {
+              "startAt": 0.2,
+              "stopAt": 0.2,
+              "loop": false
+            }
+          ]
+        }
+      ]
+    },
+    "autoplay-020": {
+      "graphId": "m2r13b-autoplay-020",
+      "renderPath": "plan",
+      "durationSeconds": 0.25,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "hit",
+          "bufferFrames": 12000,
+          "bufferChannels": 1,
+          "loop": false,
+          "voices": [
+            {
+              "startAt": 0,
+              "stopAt": 0.25,
+              "loop": false
+            }
+          ]
+        }
+      ]
+    },
+    "legacy-010": {
+      "graphId": "m2r13-legacy-v4-top-level",
+      "renderPath": "plan",
+      "durationSeconds": 0.25,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "hit",
+          "bufferFrames": 12000,
+          "bufferChannels": 1,
+          "loop": false,
+          "voices": [
+            {
+              "startAt": 0,
+              "stopAt": 0.25,
+              "loop": false
+            }
+          ]
+        }
+      ]
+    },
+    "wrapped-independent": {
+      "graphId": "m2r13b-wrapped-independent",
+      "renderPath": "plan",
+      "durationSeconds": 0.5,
+      "instances": [
+        {
+          "order": 0,
+          "nodeLabel": "a",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.22,
+              "loop": true
+            }
+          ]
+        },
+        {
+          "order": 1,
+          "nodeLabel": "b",
+          "bufferFrames": 4800,
+          "bufferChannels": 1,
+          "loop": true,
+          "voices": [
+            {
+              "startAt": 0.02,
+              "stopAt": 0.5,
+              "loop": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "notes": [
+    "The fake OfflineAudioContext records scheduling only; audio is verified by analyze-m2r13b.mts on the Chrome WAV renders.",
+    "Instance order is buffer-creation order, which follows the mixer input order of the fixture projects."
+  ]
+}

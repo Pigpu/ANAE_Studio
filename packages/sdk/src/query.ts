@@ -490,5 +490,13 @@ export function executionCapabilities(): ExecutionCapabilities {
         diagnostic: "Timeline parameter.set is not executable in this version; use an envelope or trigger events.",
       },
     },
+    nodeEvents: {
+      status: "supported",
+      diagnostic: "Event outputs can drive event inputs through graph connections, including across subgraph boundaries. Event payload data is not executable in this version.",
+      eventData: {
+        status: "unsupported",
+        diagnostic: "Event payload data is not executable in this version; triggers carry only a relative time and a per-source sequence.",
+      },
+    },
   };
 }

@@ -33,6 +33,7 @@ import {
   type GraphQueryConditions,
 } from '../../packages/sdk/src/index.ts';
 import { baseNodeDefinitions } from '../../apps/anae-editor/src/engine.ts';
+import { waveformPlugin } from '../../apps/anae-editor/src/oscillator-plugin.ts';
 
 const backendId = 'webaudio';
 const planBackendId = 'webaudio-plan';
@@ -46,13 +47,13 @@ const artifacts = new Map<string, unknown>();
 
 /** Modules with at least one numeric artifact: the two reviewed noise sources and the six baseline cases. */
 const measuredModuleIds = [
-  'anae.delay', 'anae.gate', 'anae.gain', 'anae.lfo', 'anae.mixer', 'anae.noise-burst',
-  'anae.sine', 'anae.white-noise',
+  'anae.delay', 'anae.event-source', 'anae.gate', 'anae.gain', 'anae.lfo', 'anae.mixer',
+  'anae.noise-burst', 'anae.sample-player', 'anae.sine', 'anae.white-noise',
 ].sort();
 
 /** Every module the Studio registration entry exposes at M2-R-09. */
 const registeredModuleIds = [
-  'anae.bandpass', 'anae.compressor', 'anae.delay', 'anae.distortion', 'anae.fm', 'anae.gain',
+  'anae.bandpass', 'anae.compressor', 'anae.delay', 'anae.distortion', 'anae.event-source', 'anae.fm', 'anae.gain',
   'anae.gate', 'anae.highpass', 'anae.limiter', 'anae.lfo', 'anae.lowpass', 'anae.mixer',
   'anae.modal-resonator', 'anae.noise-burst', 'anae.notch', 'anae.pan', 'anae.parametric-eq',
   'anae.pink-noise', 'anae.reverb', 'anae.sample-player', 'anae.saturation', 'anae.sawtooth',
@@ -82,11 +83,59 @@ function emptyGraph(): SoundGraph {
   };
 }
 
-test('the registry exposes exactly the 26 expected modules on backend webaudio', () => {
+test('the registry exposes the 27 expected module ids on backend webaudio', () => {
   const listed = definitions.map((definition) => `${definition.id}@${definition.version}`).sort();
-  assert.equal(definitions.length, 26);
-  assert.deepEqual(listed, registeredModuleIds.map((id) => `${id}@0.1.0`));
-  assert.equal(new Set(definitions.map((definition) => definition.id)).size, 26);
+  assert.equal(definitions.length, 28);
+  assert.deepEqual(listed, [
+    ...registeredModuleIds.filter((id) => id !== 'anae.sample-player').map((id) => `${id}@0.1.0`),
+    'anae.sample-player@0.1.0',
+    'anae.sample-player@0.2.0',
+  ].sort());
+  assert.equal(new Set(definitions.map((definition) => definition.id)).size, 27);
+});
+
+test('the registry enumeration groups every module by its actual registration source', () => {
+  // M1-06 correction: the enumeration JSON is the committed evidence behind the
+  // matrix; it must derive the builtin/plugin split from the real registration
+  // entry instead of a hardcoded threshold, and event-source must be builtin.
+  const enumeration = artifactJson('work/m2-r-09/registry-enumeration.json') as {
+    registry: { builtinCount: number; bundledPluginCount: number; totalModules: number; builtinDefinitionCount: number; totalDefinitions: number };
+    groups: { source: string; count: number; modules: string[] }[];
+    reconciliation: Record<string, boolean | number>;
+    modules: { id: string; version: string; source: string }[];
+  };
+  const pluginModules = waveformPlugin.manifest.modules;
+  const pluginGroup = enumeration.groups.find((group) => group.source.includes('oscillator-plugin'));
+  const builtinGroup = enumeration.groups.find((group) => group.source.includes('engine.ts'));
+  assert.ok(pluginGroup, 'enumeration must carry the bundled plugin group');
+  assert.ok(builtinGroup, 'enumeration must carry the baseDefinitions group');
+  assert.deepEqual(
+    [...pluginGroup!.modules].sort(),
+    pluginModules.map((module) => `${module.id}@${module.version}`).sort(),
+  );
+  assert.equal(pluginGroup!.count, pluginModules.length);
+  assert.equal(enumeration.registry.bundledPluginCount, pluginModules.length);
+  const builtinIds = new Set(definitions.filter((definition) => !pluginModules.some((module) => module.id === definition.id))
+    .map((definition) => definition.id));
+  assert.equal(enumeration.registry.builtinCount, builtinIds.size);
+  assert.equal(enumeration.registry.builtinDefinitionCount, definitions.length - pluginModules.length);
+  assert.equal(enumeration.registry.totalModules, new Set(definitions.map((definition) => definition.id)).size);
+  assert.equal(enumeration.registry.totalDefinitions, definitions.length);
+  assert.deepEqual(
+    enumeration.groups.flatMap((group) => group.modules).sort(),
+    definitions.map((definition) => `${definition.id}@${definition.version}`).sort(),
+  );
+  assert.equal(enumeration.groups.reduce((total, group) => total + group.count, 0), new Set(definitions.map((definition) => definition.id)).size);
+  assert.ok(!pluginGroup!.modules.some((entry) => entry.startsWith('anae.event-source@')));
+  assert.ok(builtinGroup!.modules.includes('anae.event-source@0.1.0'));
+  assert.equal(enumeration.modules.find((module) => module.id === 'anae.event-source')?.source,
+    'apps/anae-editor/src/engine.ts#baseDefinitions');
+  for (const key of [
+    'groupCountsAddUp', 'pluginGroupMatchesManifest', 'everyModuleHasExactlyOneSource',
+    'eventSourceIsBuiltin', 'moduleIdsDistinctWithinDefinitions', 'groupDefinitionsAddUp',
+  ]) {
+    assert.equal(enumeration.reconciliation[key], true, `reconciliation ${key}`);
+  }
 });
 
 test('the behavior catalog covers the registry one-to-one by id, version and backend family', () => {
@@ -114,9 +163,13 @@ test('the behavior catalog covers the registry one-to-one by id, version and bac
   }
 
   const catalog = listModuleCatalog(definitions, backendId, measuredConditions);
-  assert.equal(catalog.entries.length, 26);
+  assert.equal(catalog.entries.length, 28);
   assert.deepEqual(catalog.entries.map((entry) => `${entry.moduleId}@${entry.moduleVersion}`).sort(),
-    [...registeredModuleIds.map((id) => `${id}@0.1.0`)].sort());
+    [
+      ...registeredModuleIds.filter((id) => id !== 'anae.sample-player').map((id) => `${id}@0.1.0`),
+      'anae.sample-player@0.1.0',
+      'anae.sample-player@0.2.0',
+    ].sort());
   assert.ok(catalog.entries.every((entry) => entry.backendId === backendId));
 });
 
@@ -209,9 +262,7 @@ test('a module without a numeric artifact is never verified', () => {
     .filter((entry) => entry.measuredEvidenceCount > 0)
     .map((entry) => `${entry.moduleId}:${entry.status}`)
     .sort();
-  assert.deepEqual(measuredStatuses, measuredModuleIds.map((id) => (
-    id === 'anae.gate' ? `${id}:limited` : `${id}:verified`
-  )).sort());
+  assert.deepEqual(measuredStatuses, measuredModuleIds.map((id) => `${id}:${id === 'anae.sample-player' ? 'limited' : 'verified'}`).sort());
 });
 
 test('execution paths are distinguished and evidence is never borrowed across paths', () => {
@@ -262,10 +313,10 @@ test('execution paths are distinguished and evidence is never borrowed across pa
   const planSummary = catalog.summary.paths.find((path) => path.id === planPathId);
   const legacySummary = catalog.summary.paths.find((path) => path.id === legacyPathId);
   assert.deepEqual(planSummary, {
-    id: planPathId, backendId: 'webaudio-plan', verified: 7, limited: 1, unverified: 18,
+    id: planPathId, backendId: 'webaudio-plan', verified: 9, limited: 1, unverified: 18,
   });
   assert.deepEqual(legacySummary, {
-    id: legacyPathId, backendId: 'webaudio', verified: 0, limited: 0, unverified: 26,
+    id: legacyPathId, backendId: 'webaudio', verified: 0, limited: 0, unverified: 28,
   });
 });
 
@@ -355,16 +406,23 @@ test('a runtime backend id and an explicit path must select the same execution p
 });
 
 test('a limited answer needs matching evidence and reports its scope and limitations', () => {
-  // Positive: the gate is measured on the plan path, but event-port wiring is
-  // not executed yet, so the path is limited rather than fully verified.
-  const gate = queryModuleBehavior(builtinModuleBehaviors, definitions, 'anae.gate', '0.1.0', planBackendId, measuredConditions);
+  // Positive: an injected record that has matching plan-path measurements but
+  // declares the backend limited still answers with evidence, scope and the
+  // declared limitations.
+  const gateRecord = builtinModuleBehaviors.find((record) => record.moduleId === 'anae.gate');
+  assert.ok(gateRecord !== undefined);
+  const limitedRecord: ModuleBehavior = {
+    ...gateRecord!,
+    backends: [{ id: backendId, status: 'limited', limitations: ['fixture limitation: event payload data is unsupported'] }],
+  };
+  const gate = queryModuleBehavior([limitedRecord], definitions, 'anae.gate', '0.1.0', planBackendId, measuredConditions);
   assert.equal(gate.status, 'limited');
   if (gate.status !== 'limited') return;
   assert.equal(gate.path, planPathId);
   assert.ok(gate.evidenceIds.length > 0);
   assert.ok(gate.scope.length > 0);
   assert.ok(gate.scope.every((scope) => scope.path === planPathId));
-  assert.ok(gate.limitations.some((line) => line.includes('M1-06') || line.includes('Event-port wiring')));
+  assert.ok(gate.limitations.some((line) => line.includes('fixture limitation')));
 
   // Negative: a limited backend without a matching measurement stays
   // unverified; limitations alone never promote a module to limited.
@@ -376,7 +434,7 @@ test('a limited answer needs matching evidence and reports its scope and limitat
 
   // Conditions still scope a limited answer; realtime is not covered.
   const realtime = queryModuleBehavior(
-    builtinModuleBehaviors, definitions, 'anae.gate', '0.1.0', planBackendId,
+    [limitedRecord], definitions, 'anae.gate', '0.1.0', planBackendId,
     { mode: 'realtime', sampleRateHz: 48000, channels: 1 },
   );
   assert.equal(realtime.status, 'unverified');
@@ -505,7 +563,7 @@ test('an external consumer reaches the same catalog through the public SDK listM
   const listed = await engine.listModules();
   assert.ok(listed.ok, JSON.stringify(listed.ok ? undefined : listed.error));
   if (!listed.ok) return;
-  assert.equal(listed.value.length, 26);
+  assert.equal(listed.value.length, 28);
   assert.deepEqual(listModuleCatalog(listed.value, backendId, measuredConditions),
     listModuleCatalog(definitions, backendId, measuredConditions));
 });
@@ -522,10 +580,11 @@ test('the M3-first-batch and M2-R key modules are present with the documented st
     'anae.reverb': { status: 'unverified', role: 'processor' },
     'anae.gain': { status: 'verified', role: 'processor' },
     'anae.lfo': { status: 'verified', role: 'modulator' },
-    'anae.gate': { status: 'limited', role: 'processor' },
+    'anae.gate': { status: 'verified', role: 'processor' },
+    'anae.event-source': { status: 'verified', role: 'source' },
     'anae.mixer': { status: 'verified', role: 'router' },
     'anae.pan': { status: 'unverified', role: 'processor' },
-    'anae.sample-player': { status: 'unverified', role: 'source' },
+    'anae.sample-player': { status: 'limited', role: 'source' },
     'anae.delay': { status: 'verified', role: 'processor' },
     'anae.fm': { status: 'unverified', role: 'source' },
     'anae.pink-noise': { status: 'unverified', role: 'source' },

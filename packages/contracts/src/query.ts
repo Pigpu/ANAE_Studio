@@ -70,7 +70,7 @@ export interface ModuleBehavior {
   readonly moduleVersion: Version;
   readonly role: "source" | "processor" | "modulator" | "router";
   readonly output: {
-    readonly signal: "audio" | "control";
+    readonly signal: "audio" | "control" | "event";
     readonly channels: "mono" | "stereo" | "input";
     readonly unit: "linear";
     readonly range: readonly [number, number];
@@ -246,4 +246,18 @@ export interface ExecutionCapabilities {
     readonly status: "supported" | "unsupported";
     readonly diagnostic?: string;
   }>>;
+  /**
+   * M1-06 candidate: node-to-node event connections. Events carry a relative
+   * time and a per-source sequence; payload data is not executable in this
+   * slice. The same scheduling applies to offline render, duration analysis and
+   * realtime preview.
+   */
+  readonly nodeEvents: {
+    readonly status: "supported" | "unsupported";
+    readonly diagnostic?: string;
+    readonly eventData: {
+      readonly status: "supported" | "unsupported";
+      readonly diagnostic?: string;
+    };
+  };
 }
