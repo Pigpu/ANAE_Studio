@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-**M2-R-14d、14e 技术复验通过。** 696 项 Node、11 项 Python 契约、类型检查、构建和前两批回归通过。Developer A 已批准第三批公共契约。M2-R-06 正式验收待完成。 [收尾独立复验](development/m2-r-third-batch-closeout-review.md)
+**M2-R-06 工程验收通过。** 第三批已获 Developer A 批准并推送 `soundgraph`。干净副本的 A–L 矩阵、全量回归和实时试听通过。待项目负责人确认 M3 交接。 [正式验收](development/m2-r-06-final-acceptance.md)
 
 ## 第三批返修结果
 
@@ -27,6 +27,6 @@
 
 ## 下一份交付
 
-Tech Leader 从第三批提交的干净副本按 A–L 矩阵完成 M2-R-06。正式通过后恢复 M3。
+项目负责人确认 M2-R-06 交接后，从 M3-08 公共工具接入与默认路径开始。
 
 [证据和历史变更](PROGRESS.md) · [任务索引](development/tasks/README.md)

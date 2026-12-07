@@ -1,3 +1,7 @@
+## 2026-12-07 · M2-R-06 正式工程验收
+
+- 第三批已获 Developer A 批准。Tech Leader 从已推送提交 26e61be 的干净副本验收，A–L 全部通过。696 项 Node、11 项 Python 契约、7 组 DSP 参考、首批 21 组等价 WAV、SDK 180 项、画布 82 项和实时试听 6 项通过。待项目负责人确认 M3 交接。 [正式验收](development/m2-r-06-final-acceptance.md)
+
 ## M2-R 第三批公共契约批准
 
 - Developer A 批准公共 SDK、嵌套版本和撤销语义、默认保留 v4 旧定义格式，以及可选的子图内部布局字段。接受旧版 Studio 另存会丢失内部布局的兼容边界。 [评审记录](development/m2-r-third-batch-closeout-review.md)

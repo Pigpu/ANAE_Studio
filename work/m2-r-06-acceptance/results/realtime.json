@@ -1,0 +1,39 @@
+{
+  "checks": {
+    "noAudioOnOpen": true,
+    "realAudioOnClick": true,
+    "stopDisconnectsOutput": true,
+    "restartProducesAudio": true,
+    "naturalEndDisconnectsOutput": true,
+    "reopenClosesContext": true
+  },
+  "readings": {
+    "started": {
+      "peak": 0.04392653703689575,
+      "contextState": "running",
+      "disconnected": false,
+      "sampleRate": 48000
+    },
+    "restarted": {
+      "peak": 0.005353018641471863,
+      "contextState": "running",
+      "disconnected": false,
+      "sampleRate": 48000
+    },
+    "closed": [
+      {
+        "peak": 0,
+        "contextState": "closed",
+        "disconnected": true,
+        "sampleRate": 48000
+      },
+      {
+        "peak": 0.009599902667105198,
+        "contextState": "closed",
+        "disconnected": true,
+        "sampleRate": 48000
+      }
+    ]
+  },
+  "allPassed": true
+}

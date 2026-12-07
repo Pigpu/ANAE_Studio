@@ -68,7 +68,7 @@ A 负责引擎和 Agent，Tech Leader 独立验收，B 从 M5 负责正式前端
 | [M2-R-10a 子图内部布局的 v4 往返](plan/m2-r-soundgraph.md#m2-r-10a-子图内部布局的-v4-往返) | 普通画布另存重开后保留内部节点坐标。 | M2-R-10 | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
 | [M2-R-14d 跨入口的图命令作废](plan/m2-r-soundgraph.md#m2-r-14d-跨入口的图命令作废) | 两个入口撤销后均拒绝旧命令 ID | M2-R-14b | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
 | [M2-R-14e Studio 普通另存保留未迁移定义格式](plan/m2-r-soundgraph.md#m2-r-14e-studio-普通另存保留未迁移定义格式) | 固定旧读者仍能打开普通另存后的旧工程 | M2-R-14c | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
-| [M2-R-06 独立验收与 M3 交接](plan/m2-r-soundgraph.md#m2-r-06-独立验收与-m3-交接) | 独立复验音频、事件、SDK、普通界面、工程格式和迁移。 | M1-06、M2-R-01 至 05、07 至 14、评审 | Programmer 交付，Tech Leader 验收 | 待前置 |
+| [M2-R-06 独立验收与 M3 交接](plan/m2-r-soundgraph.md#m2-r-06-独立验收与-m3-交接) | 独立复验音频、事件、SDK、普通界面、工程格式和迁移。 | M1-06、M2-R-01 至 05、07 至 14、评审 | Programmer 交付，Tech Leader 验收 | 工程验收通过，待确认交接 |
 | **M3 · Text Agent** |  |  |  |  |
 | [M3-01 真实文本接口](plan/m3-text-agent.md#m3-01--真实文本接口与模型设置) · [明细](task-details.md#m3-01) | Qwen 和 DeepSeek 可接收文本并生成结果，面板显示来源和用量。 | M1-03、M2-01 | A | 真实请求已验 |
 | [M3-02 计划与受限建图](plan/m3-text-agent.md#m3-02--设计计划进入受限建图) · [明细](task-details.md#m3-02) | 先显示计划，再搭可编辑的图。非法参数或接线会被拒绝。 | M3-01 | A | 正常流程已验 |

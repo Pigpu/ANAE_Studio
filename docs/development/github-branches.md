@@ -19,7 +19,7 @@
 
 | 顺序 | 从哪里继续 |
 | --- | --- |
-| M2-R 最终验收 | 在 `soundgraph` 逐卡记录公共 SDK、普通画布和最终验收。M2-R-06 通过时记录该次验收的完整 SHA 和证据链接。 |
+| M2-R 最终验收 | 在 `soundgraph` 逐卡记录公共 SDK、普通画布和最终验收。工程验收基线为 `26e61be8834be46704d2d88c702a81e20d2d9e99`。 [M2-R-06 验收记录](m2-r-06-final-acceptance.md) |
 | M3 文本 Agent | 从已验收的 M2-R 提交开始新分支。建议命名 `text-agent`，在 M3 开工时建立。 |
 | M4 多模态 Agent | 从已验收的 M3 提交开始。建议命名 `multimodal-agent`，保留现有试验证据供对照。 |
 | M5 Studio | 从开发者确认的交接提交开始。建议命名 `studio`，在 M5 开工时建立。 |
