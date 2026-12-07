@@ -41,20 +41,53 @@ const display: Record<string, ModuleDisplay> = {
   "anae.mixer": { name: "混音器", hint: "合并多路声音", category: "路由与混音", idPrefix: "mix" },
 };
 
-export function moduleDisplayFor(id: string): ModuleDisplay {
-  return display[id] ?? { name: id, hint: "未分类模块", category: "其他", idPrefix: "node" };
+/**
+ * M2-R-10: one module ID may have several registered versions with different
+ * behaviour (anae.sample-player 0.1.0 is render-start material, 0.2.0 adds
+ * start/stop events and looping). The palette keys displays by `id@version` for
+ * those cases only; every unlisted version keeps the module-level display.
+ */
+const versionDisplay: Record<string, Partial<ModuleDisplay>> = {
+  "anae.sample-player@0.2.0": {
+    name: "采样播放器（事件起停）",
+    hint: "用 start/stop 事件控制播放，可循环",
+  },
+};
+
+const fallbackDisplay: ModuleDisplay = { name: "", hint: "未分类模块", category: "其他", idPrefix: "node" };
+
+export function moduleDisplayFor(id: string, version?: string): ModuleDisplay {
+  const base = display[id];
+  if (base === undefined) return { ...fallbackDisplay, name: id };
+  if (version === undefined) return base;
+  const override = versionDisplay[`${id}@${version}`];
+  return override === undefined ? base : { ...base, ...override };
 }
 
 export function moduleName(id: string): string {
   return moduleDisplayFor(id).name;
 }
 
-export function moduleHint(id: string): string {
-  return moduleDisplayFor(id).hint;
+export function moduleHint(id: string, version?: string): string {
+  return moduleDisplayFor(id, version).hint;
 }
 
 export function moduleIdPrefix(id: string): string {
   return moduleDisplayFor(id).idPrefix;
+}
+
+/**
+ * Display name of one registered definition. Two versions of the same module
+ * can carry different names, so list entries and node titles must pass the
+ * definition's version rather than only its ID.
+ */
+export function moduleLabel(module: Pick<NodeDefinition, "id" | "version">): string {
+  return moduleDisplayFor(module.id, module.version).name;
+}
+
+/** Version marker for tooltips and probe assertions. */
+export function moduleVersionLabel(module: Pick<NodeDefinition, "id" | "version">): string {
+  return `${module.id}@${module.version}`;
 }
 
 export interface ModuleGroup {
@@ -65,7 +98,7 @@ export interface ModuleGroup {
 export function groupModules(modules: readonly NodeDefinition[]): ModuleGroup[] {
   const groups = new Map<ModuleCategory, NodeDefinition[]>();
   for (const definition of modules) {
-    const category = moduleDisplayFor(definition.id).category;
+    const category = moduleDisplayFor(definition.id, definition.version).category;
     const group = groups.get(category);
     if (group) group.push(definition);
     else groups.set(category, [definition]);

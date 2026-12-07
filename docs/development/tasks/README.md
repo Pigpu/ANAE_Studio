@@ -60,8 +60,14 @@ A 负责引擎和 Agent，Tech Leader 独立验收，B 从 M5 负责正式前端
 | [M2-R-13c 采样依赖与会话一致性](plan/m2-r-soundgraph.md#m2-r-13c-采样依赖与会话一致性) | 缺素材冷/热会话一致，多层素材随工程转移。 | M2-R-13a | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
 | [M2-R-13d 内嵌素材旧标识重映射](plan/m2-r-soundgraph.md#m2-r-13d-内嵌素材旧标识重映射) | 旧声明标识经文件素材归一后仍可解析与发声。 | M2-R-13c | Programmer，A 评审，Tech Leader 验收 | 技术复验与契约评审通过 |
 | [M2-R-13e 文件内别名与内容标识重叠](plan/m2-r-soundgraph.md#m2-r-13e-文件内别名与内容标识重叠) | 两份素材的别名与内容标识重叠时仍可正确发声。 | M2-R-13d | Programmer，Tech Leader 复验 | 技术复验与契约评审通过 |
-| [M2-R-14 公共子图 SDK 与能力目录](plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录) | 公开调用方能发现、创建、修改和重建子图。 | M2-R-07 至 09、11 至 13 | Programmer，A 评审，Tech Leader 验收 | 下一张，从 soundgraph 开始 |
-| [M2-R-10 Studio 普通画布使用子图](plan/m2-r-soundgraph.md#m2-r-10-studio-普通画布使用子图) | 普通画布可编辑内部结构、端口、嵌套和素材，并能试听和重开。 | M2-R-14，素材回归可先做 | Programmer，Tech Leader 验收 | 待实施 |
+| [M2-R-14 公共子图 SDK 与能力目录](plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录) | 公开调用方能发现、创建、修改和重建子图。 | M2-R-07 至 09、11 至 13 | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-14a v4 旧定义形状兼容](plan/m2-r-soundgraph.md#m2-r-14a-v4-旧定义形状兼容) | 公共 v4 读取/写出兼容已批准的 0.1.0–0.3.0 定义。 | M2-R-14 | Programmer，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-14b 嵌套版本保护与撤销后的重放](plan/m2-r-soundgraph.md#m2-r-14b-嵌套版本保护与撤销后的重放) | 精确版本保护覆盖嵌套引用；撤销后的旧请求无法重新写入。 | M2-R-14 | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-14c v4 普通另存保留旧定义格式](plan/m2-r-soundgraph.md#m2-r-14c-v4-普通另存保留旧定义格式) | 默认另存后已发布读者还能重新打开原本支持的工程。 | M2-R-14a | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-10 Studio 普通画布使用子图](plan/m2-r-soundgraph.md#m2-r-10-studio-普通画布使用子图) | 普通画布可编辑内部结构、端口、嵌套和素材，并能试听和重开。 | M2-R-14，素材回归可先做 | Programmer，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-10a 子图内部布局的 v4 往返](plan/m2-r-soundgraph.md#m2-r-10a-子图内部布局的-v4-往返) | 普通画布另存重开后保留内部节点坐标。 | M2-R-10 | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-14d 跨入口的图命令作废](plan/m2-r-soundgraph.md#m2-r-14d-跨入口的图命令作废) | 两个入口撤销后均拒绝旧命令 ID | M2-R-14b | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
+| [M2-R-14e Studio 普通另存保留未迁移定义格式](plan/m2-r-soundgraph.md#m2-r-14e-studio-普通另存保留未迁移定义格式) | 固定旧读者仍能打开普通另存后的旧工程 | M2-R-14c | Programmer，A 评审，Tech Leader 验收 | 技术复验与第三批契约评审通过 |
 | [M2-R-06 独立验收与 M3 交接](plan/m2-r-soundgraph.md#m2-r-06-独立验收与-m3-交接) | 独立复验音频、事件、SDK、普通界面、工程格式和迁移。 | M1-06、M2-R-01 至 05、07 至 14、评审 | Programmer 交付，Tech Leader 验收 | 待前置 |
 | **M3 · Text Agent** |  |  |  |  |
 | [M3-01 真实文本接口](plan/m3-text-agent.md#m3-01--真实文本接口与模型设置) · [明细](task-details.md#m3-01) | Qwen 和 DeepSeek 可接收文本并生成结果，面板显示来源和用量。 | M1-03、M2-01 | A | 真实请求已验 |

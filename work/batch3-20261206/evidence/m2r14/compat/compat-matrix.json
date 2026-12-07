@@ -1,0 +1,495 @@
+{
+  "schema": "anae-m2r-14a-v4-compat/v2",
+  "generatedBy": "work/batch3-20261206/tools/m2r14a-compat.mts",
+  "publicRead": "packages/sdk parseV4Project (no app import)",
+  "appReader": "apps/anae-editor parseFormalProject + baseNodeDefinitions",
+  "writeShape": {
+    "legacy": "M2-R-14c: unmigrated 0.1.0 definitions keep schemaVersion 0.1.0 and the legacy file shape (top-level output, no outputs[].source); the runtime view stays normalized. migrateDocumentDefinitions() is the explicit migration to 0.2.0.",
+    "current": "0.2.0 definitions written unchanged; 0.3.0 definitions keep schemaVersion 0.3.0 and samples[]",
+    "targets": "inputs[].targets are the approved endpoint {nodeId,portId} objects"
+  },
+  "fixtures": [
+    {
+      "id": "v4-pilot",
+      "file": "tests/fixtures/handoff/v4-pilot.soundgraph.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.1.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.energy-pulse",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        }
+      ],
+      "legacyNormalized": 1,
+      "legacyStillPresent": false,
+      "legacyExpected": true,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.1.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 4,
+      "ok": true
+    },
+    {
+      "id": "chain-project",
+      "file": "work/m2-r-07-09/cases/chain-project.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.2.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.m2r07-chain",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 0
+        }
+      ],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.2.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 3,
+      "ok": true
+    },
+    {
+      "id": "empty-mixer-project",
+      "file": "work/m2-r-07-09/cases/empty-mixer-project.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.2.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.m2r07b-empty-mixer",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1,
+            1
+          ],
+          "samples": 0
+        }
+      ],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.2.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 1,
+      "ok": true
+    },
+    {
+      "id": "mixed-definitions",
+      "file": "work/batch2-20261206/evidence/m2r13/inputs/mixed-definitions-v4.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.2.0",
+        "0.3.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.m2r13-passthrough",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.m2r13-impact",
+          "version": "0.3.0",
+          "schemaVersion": "0.3.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 1
+        }
+      ],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.2.0",
+        "0.3.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 3,
+      "ok": true
+    },
+    {
+      "id": "wrapped-independent",
+      "file": "work/batch2-20261206/evidence/m2r13b/inputs/wrapped-independent-v4.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.3.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.m2r13b-transport",
+          "version": "0.1.0",
+          "schemaVersion": "0.3.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1,
+            1
+          ],
+          "samples": 1
+        }
+      ],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.3.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 4,
+      "ok": true
+    },
+    {
+      "id": "m2r10-editor-revision-13",
+      "file": "work/batch3-20261206/evidence/m2r10/saved/anae-editor-revision-13-v4.soundgraph.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.3.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.user-56ca65f01be556a9",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.user-56ca65f01be556a9",
+          "version": "0.1.1",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.user-56ca65f01be556a9",
+          "version": "0.1.2",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.user-56ca65f01be556a9",
+          "version": "0.1.3",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.user-86dc013f7da2ac52",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 0
+        },
+        {
+          "id": "anae.subgraph.user-86dc013f7da2ac52",
+          "version": "0.1.1",
+          "schemaVersion": "0.3.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [
+            1
+          ],
+          "samples": 1
+        }
+      ],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.2.0",
+        "0.3.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 5,
+      "ok": true
+    },
+    {
+      "id": "m2r10-plan-mix",
+      "file": "tests/fixtures/handoff/m2r10-plan-mix-v4.soundgraph.json",
+      "exists": true,
+      "originalDefinitionVersions": [
+        "0.1.0"
+      ],
+      "readOk": true,
+      "definitionsAfterRead": [
+        {
+          "id": "anae.subgraph.energy-pulse",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        }
+      ],
+      "legacyNormalized": 1,
+      "legacyStillPresent": false,
+      "legacyExpected": true,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [
+        "0.1.0"
+      ],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 4,
+      "ok": true
+    },
+    {
+      "id": "m2r10-minimal-host-sample",
+      "file": "work/batch3-20261206/evidence/m2r10/inputs/minimal-host-sample-v4.json",
+      "exists": true,
+      "originalDefinitionVersions": [],
+      "readOk": true,
+      "definitionsAfterRead": [],
+      "legacyNormalized": 0,
+      "legacyStillPresent": false,
+      "legacyExpected": false,
+      "samplesPreserved": true,
+      "warnings": [],
+      "writeMode": "modules",
+      "writtenDefinitionVersions": [],
+      "writtenSchemaVersionsMatchOriginal": true,
+      "writtenLegacyPreserved": true,
+      "writtenTargetsAreEndpoints": true,
+      "reparseDefinitionsEqual": true,
+      "reparseGraphEqual": true,
+      "reparseAssetsEqual": true,
+      "reparseLayoutEqual": true,
+      "reparseNamesEqual": true,
+      "reparseBindingsEqual": true,
+      "reparseProvenanceEqual": true,
+      "appReadOriginalOk": true,
+      "appReadWrittenOk": true,
+      "appExpandedGraphEqual": true,
+      "publicExpansionOk": true,
+      "publicExpansionSources": 0,
+      "ok": true
+    }
+  ],
+  "renderPairs": [
+    {
+      "name": "v4-pilot",
+      "originalFile": "inputs/v4-pilot-original.json",
+      "roundtripFile": "inputs/v4-pilot-roundtrip.json",
+      "definitionsBefore": [
+        {
+          "id": "anae.subgraph.energy-pulse",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        }
+      ],
+      "writeMode": "modules"
+    },
+    {
+      "name": "m2r10-plan-mix",
+      "originalFile": "inputs/m2r10-plan-mix-original.json",
+      "roundtripFile": "inputs/m2r10-plan-mix-roundtrip.json",
+      "definitionsBefore": [
+        {
+          "id": "anae.subgraph.energy-pulse",
+          "version": "0.1.0",
+          "schemaVersion": "0.2.0",
+          "outputSources": [
+            true
+          ],
+          "inputTargetCounts": [],
+          "samples": 0
+        }
+      ],
+      "writeMode": "modules"
+    }
+  ],
+  "allOk": true
+}

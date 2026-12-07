@@ -404,6 +404,25 @@ export function openTrialEngine(
   engine = next.value;
   return next;
 }
+
+/**
+ * M2-R-10: the single trial-engine rebuild path. It always carries the session's
+ * current host sample bindings and definition-internal sample assets, which is
+ * exactly the pair the historical import defect dropped (import rebuilt with the
+ * graph and catalog only, so the previously audible host sample went silent).
+ * New code must call this instead of `openTrialEngine` directly whenever the
+ * graph or the definition catalog changes.
+ */
+export function reopenTrialEngine(
+  graph: SoundGraph, catalog: readonly SubgraphDefinition[],
+): Result<EditorEngine> {
+  return openTrialEngine(
+    JSON.parse(JSON.stringify(graph)) as SoundGraph,
+    catalog,
+    currentBindings,
+    trialSampleAssets,
+  );
+}
 export function closePreviewContext(): void {
   const context = previewContextHost.context;
   delete previewContextHost.context;

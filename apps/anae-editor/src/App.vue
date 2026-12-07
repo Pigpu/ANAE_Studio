@@ -3,8 +3,8 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch 
 import type { Endpoint, Envelope, GraphOperation, Layer, NodeDefinition, NodeInstance, PreviewSession, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
 import {
   analyzeDuration, analyzeExport, baseNodeDefinitions, bindSampleNode, closePreviewContext, currentSampleBindings,
-  currentTrialSampleAssets, engine, openEngine, openTrialEngine, previewEngineFor, replaceSampleBindings, sampleForNode,
-  takePreviewObservation, takeWav, unbindSampleNodes,
+  currentTrialSampleAssets, engine, openEngine, openTrialEngine, previewEngineFor, replaceSampleBindings, reopenTrialEngine,
+  sampleForNode, takePreviewObservation, takeWav, unbindSampleNodes,
 } from "./engine.ts";
 import {
   isCandidateProjectText, parseCandidateProject, serializeCandidateProject,
@@ -14,8 +14,18 @@ import {
   generateVariants, variantAdoptionBlocker, variantGraph, variantOperations, type VariantCandidate,
 } from "./variants.ts";
 import { definitionFromSelection, validateImportedDefinition } from "./subgraph-author.ts";
+import {
+  applyDefinitionEdits, catalogFacts, cycleBlocker, definitionDeleteBlocker, definitionKey,
+  definitionSampleAssetIds, definitionSampleBindings, definitionSampleSlots, definitionToGraph, graphToDefinition,
+  gridLayout, importDefinitionValue, installEditorStateAccessors, instanceViews, missingDefinitionSampleAssets,
+  nextDefinitionVersion, openV4ProjectObject, openV4ProjectText, rebuildDefinitionEditorEngine, rebuildEditorEngine,
+  saveEditedDefinition, serializeProjectForSave, wrapSelectionForEditor, type OpenableProject, type OpenedProjectState,
+} from "./subgraph-adapter.ts";
+import {
+  layoutForDefinition, pruneDefinitionLayouts, sanitizeDefinitionLayouts, withDefinitionLayout, type DefinitionLayouts,
+} from "./definition-layouts.ts";
 import { applyDraftRepair, DRAFT_INSTRUCTION, buildDraft, buildDraftFromProposal, draftStaleReason, mockToolCallsFor, repairDraftInstruction, type DraftToolCall, type DraftLayerResult } from "./agent-draft.ts";
-import { definitionSampleAssetIds, isFormalProjectText, parseFormalProject, remapDefinitionSampleAssets, resolveFormalProjectSampleUsage, serializeFormalProject } from "./formal-project.ts";
+import { isFormalProjectText, migrateTrialToFormal } from "./formal-project.ts";
 import { requestPlan, type SoundPlan } from "./plan-client.ts";
 import { checkLayers, describeCheck, measureSamples, repairForClipping, type DraftRenderCheck } from "./draft-check.ts";
 import { coverageText, planCoverage, type LayerCoverage } from "./plan-coverage.ts";
@@ -41,7 +51,11 @@ import {
 } from "./level-compare.ts";
 import { panAt, screenToWorld, zoomAt, type Point, type ViewState } from "./canvas-interaction.ts";
 import { hiddenMixerPortIds, mixerInputCount, mixerMaxInputs, nextMixerInputCount } from "./mixer-inputs.ts";
-import { groupModules, moduleHint, moduleIdPrefix, moduleName } from "./module-palette.ts";
+import { groupModules, moduleHint, moduleIdPrefix, moduleLabel, moduleName, moduleVersionLabel } from "./module-palette.ts";
+import {
+  callNodeCardHeight, parameterOffsetFor, PARAMETER_BASE_TOP, portBlockTopFor, portLayoutOf, portRowCenter,
+  type PortLayout,
+} from "./subgraph-workspace.ts";
 import { diffGraphs, type HistoryEntry, type LayoutSnapshot } from "./history.ts";
 import { effectiveInputPorts } from "../../../packages/soundgraph/src/index.ts";
 import {
@@ -52,6 +66,7 @@ import { nodesInRect, placeNodeCards, rectFromPoints, type NodeBox, type Rect } 
 import { shortcutAction } from "./shortcuts.ts";
 import AudioMonitor from "./AudioMonitor.vue";
 import LocalModelSettings from "./LocalModelSettings.vue";
+import SubgraphPanel from "./SubgraphPanel.vue";
 import { localAgentPath, localModelSettingsPath } from "../../../packages/agent-client/src/local-model-settings.ts";
 import {
   dominantFrequency, downsampleWaveform, FFT_SIZE, peakDb, type MonitorFrame,
@@ -65,6 +80,28 @@ import {
 
 type WireDrag = { from: Endpoint; point: Point };
 type NodeDrag = { id: string; offset: Point; beforePositions: LayoutSnapshot };
+/** M2-R-10: everything the main canvas needs back after internal definition editing. */
+interface MainSnapshot {
+  readonly graphId: string;
+  readonly graph: SoundGraph;
+  readonly positions: LayoutSnapshot;
+  readonly nodeNames: NodeNames;
+  readonly sampleBindings: Record<string, SampleBinding>;
+  readonly activeLayerId: string;
+  readonly soloLayerId: string | undefined;
+  readonly undoStack: HistoryEntry[];
+  readonly redoStack: HistoryEntry[];
+  readonly explicitExportDuration: number | undefined;
+  readonly catalog: readonly SubgraphDefinition[];
+  readonly formalMode: boolean;
+  readonly trialEntryRequested: boolean;
+}
+interface EditingDefinitionState {
+  readonly id: string;
+  readonly version: string;
+  /** Declaration being edited in the panel (ports/parameters/samples). */
+  readonly draft: SubgraphDefinition;
+}
 const graph = ref<SoundGraph>();
 const graphId = ref('anae-editor');
 const trialMode = ref(false);
@@ -75,6 +112,18 @@ const trialEntryRequested = ref(
 );
 const definitionOpen = ref(false);
 const definitionText = ref('');
+const subgraphPanelOpen = ref(false);
+const subgraphPanelTab = ref<'definitions' | 'instances' | 'edit'>('definitions');
+const editingDefinition = ref<EditingDefinitionState>();
+const mainSnapshot = ref<MainSnapshot>();
+const definitionLayouts = ref<DefinitionLayouts>({});
+const definitionFormats = ref<OpenedProjectState['definitionFormats']>();
+const catalogRevision = ref(0);
+const panelMessage = ref('');
+const portDraft = ref({ kind: 'audio' as 'audio' | 'control' | 'event', direction: 'input' as 'input' | 'output', target: '', name: '' });
+const parameterDraft = ref({ target: '', id: '' });
+const pendingSlotNodeId = ref<string>();
+const slotInput = ref<HTMLInputElement>();
 const variantsOpen = ref(false);
 const variantSeed = ref(12345);
 const variantCandidates = ref<readonly VariantCandidate[]>([]);
@@ -248,7 +297,7 @@ const renaming = ref<{ nodeId: string; name: string }>();
 const clearConfirmOpen = ref(false);
 const clipboard = ref<ClipboardSnapshot>();
 let suppressContextMenu = false;
-const pendingModule = ref<string>();
+const pendingModule = ref<{ id: string; version: string }>();
 const message = ref("从模块列表拖到画布，或点击模块后点击画布放置。");
 const canvas = ref<HTMLElement>();
 const viewport = ref<HTMLElement>();
@@ -521,6 +570,30 @@ function nodeInputs(node: NodeInstance) {
   const ports = effectiveInputPorts(node, def);
   return ports.ok ? ports.value : def.inputs;
 }
+function nodeOutputs(node: NodeInstance) {
+  return defFor(node.moduleId, node.moduleVersion)?.outputs ?? [];
+}
+/** Shared port-row geometry: the card template and `coords` both use it. */
+function nodePortLayout(node: NodeInstance): PortLayout {
+  return portLayoutOf(nodeInputs(node), nodeOutputs(node));
+}
+function portRowOffset(node: NodeInstance): number {
+  return parameterOffsetFor(nodePortLayout(node));
+}
+function inputPortRows(node: NodeInstance) {
+  return nodePortLayout(node).inputs;
+}
+function outputPortRows(node: NodeInstance) {
+  return nodePortLayout(node).outputs;
+}
+function firstParameterStyle(node: NodeInstance, index: number): Record<string, string> | undefined {
+  if (index !== 0) return undefined;
+  const offset = portRowOffset(node);
+  return offset > 0 ? { marginTop: `${PARAMETER_BASE_TOP + offset}px` } : undefined;
+}
+function nodeModuleName(node: NodeInstance) {
+  return moduleLabel({ id: node.moduleId, version: node.moduleVersion });
+}
 function nodeParameters(node: NodeInstance) {
   const def = defFor(node.moduleId, node.moduleVersion);
   return def ? def.parameters.filter(parameter => (
@@ -569,16 +642,12 @@ function parameterStep(node: NodeInstance, parameter: NodeDefinition['parameters
   if (parameter.id === 'frequency' || parameter.id === 'pitchHz' || (node.moduleId === 'anae.delay' && parameter.id === 'timeMs')) return 1;
   return 0.01;
 }
-const moduleGroups = computed(() => groupModules(
-  trialMode.value
-    ? modules.value.filter(module => module.id !== 'anae.sample-player')
-    : modules.value.filter(module => !module.id.startsWith('anae.subgraph.')),
-));
+const moduleGroups = computed(() => groupModules(modules.value));
 function defaultLabel(id: string) {
   if (id === '$output') return '输出';
   const node = graph.value?.nodes.find(n => n.id === id); if (!node) return id;
   const siblings = graph.value!.nodes.filter(n => n.moduleId === node.moduleId);
-  const base = moduleName(node.moduleId);
+  const base = nodeModuleName(node);
   return `${base} ${siblings.findIndex(n => n.id === id) + 1}`;
 }
 function label(id: string) {
@@ -587,8 +656,15 @@ function label(id: string) {
 }
 function nodeCardHeight(node: NodeInstance) {
   if (node.moduleId === 'anae.mixer') return mixerCardHeight(node);
-  // The gain card carries the envelope strip under its parameters.
-  return node.moduleId === 'anae.gain' ? 232 : 155;
+  const layout = nodePortLayout(node);
+  // M2-R-10: call nodes stack one row per external port; their card must grow
+  // with the port rows and public parameter rows instead of the fixed height.
+  if (node.moduleId.startsWith('anae.subgraph.')) {
+    return callNodeCardHeight(layout.rowCount, nodeParameters(node).length);
+  }
+  const base = node.moduleId === 'anae.gain' ? 232 : 155;
+  // Multi-row cards push the parameters below the last port row.
+  return base + parameterOffsetFor(layout);
 }
 const selectedSet = computed(() => new Set(selectedIds.value));
 const nodeBoxes = computed<NodeBox[]>(() => (graph.value?.nodes ?? []).map(node => ({
@@ -620,11 +696,20 @@ function selectNode(event: PointerEvent, id: string) {
 }
 const coords = (id: string, side: 'in' | 'out', portId?: string): Point => {
   const p = positions.value[id] ?? { x: 20, y: 20 };
-  if (side === 'out') return { x: p.x + 220, y: p.y + 80 };
+  if (side === 'out') {
+    const node = graph.value?.nodes.find(n => n.id === id);
+    const y = node
+      ? portRowCenter(nodePortLayout(node), 'out', portId ?? '', portBlockTopFor(node.moduleId))
+      : 80;
+    return { x: p.x + 220, y: p.y + y };
+  }
   const node = graph.value?.nodes.find(n => n.id === id);
-  const def = node ? defFor(node.moduleId, node.moduleVersion) : undefined;
-  const index = node?.moduleId === 'anae.mixer' ? Math.max(0, def?.inputs.findIndex(port => port.id === portId) ?? 0) : 0;
-  return { x: p.x, y: p.y + 80 + index * 22 };
+  if (!node) return { x: p.x, y: p.y + 80 };
+  // The $output card keeps its single fixed input row.
+  const y = id === '$output'
+    ? 80
+    : portRowCenter(nodePortLayout(node), 'in', portId ?? '', portBlockTopFor(node.moduleId));
+  return { x: p.x, y: p.y + y };
 };
 const path = (a: Point, b: Point) => { const dx = Math.max(50, Math.abs(b.x - a.x) * 0.45); return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`; };
 const connections = computed(() => graph.value?.connections ?? []);
@@ -653,6 +738,7 @@ async function apply(current: SoundGraph, operations: [GraphOperation, ...GraphO
 function commit(
   operations: [GraphOperation, ...GraphOperation[]], label: string, afterApply?: () => void,
   guard?: (current: SoundGraph) => string | null,
+  catalog?: { readonly before: readonly SubgraphDefinition[]; readonly after: readonly SubgraphDefinition[] },
 ): Promise<boolean> {
   return queueEdit(async current => {
     const blocked = guard?.(current);
@@ -671,11 +757,15 @@ function commit(
     const namesAfter = snapshotNames();
     const bindingsAfter = snapshotBindings();
     const durationAfter = explicitExportDuration.value;
+    const catalogChanged = catalog !== undefined
+      && JSON.stringify(catalog.before) !== JSON.stringify(catalog.after);
     if (diff.undo.length === 0 && diff.redo.length === 0 && samePositions(positionsBefore, positionsAfter)
       && JSON.stringify(namesBefore) === JSON.stringify(namesAfter)
-      && sameSampleBindings(bindingsBefore, bindingsAfter) && durationBefore === durationAfter) return true;
+      && sameSampleBindings(bindingsBefore, bindingsAfter) && durationBefore === durationAfter
+      && !catalogChanged) return true;
     undoStack.value.push({
       ...diff, positionsBefore, positionsAfter, namesBefore, namesAfter, bindingsBefore, bindingsAfter, label,
+      ...(catalogChanged ? { catalog: { before: catalog!.before, after: catalog!.after } } : {}),
       ...(durationBefore === durationAfter ? {} : { explicitDuration: { before: durationBefore, after: durationAfter } }),
     });
     redoStack.value = [];
@@ -1653,8 +1743,57 @@ function restoreHistory(direction: 'undo' | 'redo') {
       return false;
     }
 
-    const [operation, ...remaining] = entry[direction];
-    if (operation && !await apply(current, [operation, ...remaining])) return false;
+    // M2-R-10: a catalog-changing action restores the exact-version catalog and
+    // the graph together. The order depends on the direction: undo first removes
+    // the graph references while the current (larger) catalog still resolves
+    // them, then rebuilds with the older catalog; redo rebuilds with the larger
+    // catalog first, then re-adds the references. Any failure refuses the whole
+    // entry and keeps the current project untouched.
+    let active = current;
+    const operations = entry[direction];
+    const targetCatalog = entry.catalog === undefined ? undefined : (undoing ? entry.catalog.before : entry.catalog.after);
+    const applyOperations = async (graphSnapshot: SoundGraph): Promise<boolean> => {
+      const [operation, ...remaining] = operations;
+      if (!operation) return true;
+      return apply(graphSnapshot, [operation, ...remaining]);
+    };
+    if (targetCatalog !== undefined) {
+      if (undoing) {
+        if (!await applyOperations(active)) return false;
+        const graphAfterOperations = graph.value ?? current;
+        const rebuilt = rebuildEditorEngine({
+          graph: graphAfterOperations, catalog: targetCatalog,
+          bindings: currentSampleBindings(), sampleAssets: currentTrialSampleAssets(),
+        });
+        if (!rebuilt.ok) {
+          message.value = `无法${action}：目录重建失败（${rebuilt.error.code} · ${rebuilt.error.message}），工程保持当前状态。`;
+          return false;
+        }
+        trialDefinitions.value = targetCatalog;
+        catalogRevision.value += 1;
+        const listed = await engine.listModules();
+        if (listed.ok) modules.value = listed.value;
+        await refresh();
+      } else {
+        const rebuilt = rebuildEditorEngine({
+          graph: active, catalog: targetCatalog,
+          bindings: currentSampleBindings(), sampleAssets: currentTrialSampleAssets(),
+        });
+        if (!rebuilt.ok) {
+          message.value = `无法${action}：目录重建失败（${rebuilt.error.code} · ${rebuilt.error.message}），工程保持当前状态。`;
+          return false;
+        }
+        trialDefinitions.value = targetCatalog;
+        catalogRevision.value += 1;
+        const listed = await engine.listModules();
+        if (listed.ok) modules.value = listed.value;
+        await refresh();
+        active = graph.value ?? active;
+        if (!await applyOperations(active)) return false;
+      }
+    } else if (!await applyOperations(active)) {
+      return false;
+    }
     restorePositions(undoing ? entry.positionsBefore : entry.positionsAfter);
     restoreNames(undoing ? entry.namesBefore : entry.namesAfter);
     restoreBindings(bindings);
@@ -1684,13 +1823,6 @@ function copySelection() {
 async function pasteSelection() {
   const snapshot = clipboard.value;
   if (!snapshot || !graph.value) return;
-  if (trialMode.value) {
-    const blocker = trialPasteBlocker(snapshot);
-    if (blocker !== null) {
-      message.value = `${blocker}。`;
-      return;
-    }
-  }
   const lockedLayers = new Set(graph.value.layers.filter(layer => layer.locked).map(layer => layer.id));
   if (snapshot.nodes.some(node => node.layerId !== undefined && lockedLayers.has(node.layerId))) {
     message.value = '粘贴已取消：选区包含锁定声层中的节点。';
@@ -1828,10 +1960,6 @@ function startRenameFromMenu() {
   const id = contextMenu.value?.nodeId;
   closeContextMenu();
   if (id === undefined) return;
-  if (trialMode.value) {
-    message.value = '试用格式不保存节点名称，暂不支持重命名。';
-    return;
-  }
   renaming.value = { nodeId: id, name: nodeNames.value[id] ?? '' };
 }
 function copyFromMenu() {
@@ -1855,10 +1983,6 @@ function applyRename() {
   const current = renaming.value;
   if (!current) return;
   renaming.value = undefined;
-  if (trialMode.value) {
-    message.value = '试用格式不保存节点名称，未改名。';
-    return;
-  }
   if (!graph.value?.nodes.some(node => node.id === current.nodeId)) return;
   const name = current.name.trim();
   const before = snapshotNames();
@@ -1926,15 +2050,21 @@ function onWheel(event: WheelEvent) {
   pan.value = next.pan;
   zoom.value = next.zoom;
 }
-async function addModule(moduleId: string, point: Point) {
-  const def = modules.value.find(m => m.id === moduleId); if (!def) return;
-  if (trialMode.value && moduleId === 'anae.sample-player') {
-    message.value = '试用格式不支持素材节点，未添加采样播放器。';
-    return;
+async function addModule(moduleId: string, version: string, point: Point) {
+  const def = defFor(moduleId, version) ?? modules.value.find(m => m.id === moduleId); if (!def) return;
+  // M2-R-10: nested creation is blocked when it would make the catalog recursive.
+  const editing = editingDefinition.value;
+  if (editing !== undefined && def.id.startsWith('anae.subgraph.')) {
+    const blocker = cycleBlocker(
+      trialDefinitions.value,
+      { id: editing.id, version: editing.version },
+      { id: def.id, version: def.version },
+    );
+    if (blocker !== null) { message.value = blocker; return; }
   }
   const id = `${moduleIdPrefix(def.id)}-${crypto.randomUUID()}`;
   positions.value[id] = { x: point.x - 110, y: point.y - 40 };
-  const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: activeLayerId.value, parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleName(def.id)}`);
+  const ok = await commit([{ type: 'node.add', node: { id, moduleId: def.id, moduleVersion: def.version, layerId: activeLayerId.value, parameters: Object.fromEntries(def.parameters.map(p => [p.id, p.default])) } }], `添加${moduleLabel(def)}`);
   if (ok) message.value = `${label(id)} 已添加，拖动标题可移动节点。`;
   else delete positions.value[id];
 }
@@ -1972,8 +2102,39 @@ async function removeMixerInput(id: string) {
   const ok = await commit(operations, `缩减${label(id)}输入数`);
   if (ok) message.value = `${label(id)} 现在有 ${next} 路输入${removals.length > 0 ? `，已移除 ${removals.length} 条连线` : ''}。`;
 }
-function dropModule(event: DragEvent) { event.preventDefault(); const id = event.dataTransfer?.getData('text/plain'); if (id && isBlankCanvasTarget(event.target)) void addModule(id, canvasPoint(event)); pendingModule.value = undefined; }
-function placeModule(event: MouseEvent) { if (!pendingModule.value || !isBlankCanvasTarget(event.target)) return; const id = pendingModule.value; pendingModule.value = undefined; void addModule(id, canvasPoint(event)); }
+/**
+ * M2-R-10: the palette drag carries the definition version as well as the ID.
+ * Older drags sent the bare module ID; they still fall back to the first
+ * registered definition of that module.
+ */
+function draggedModule(raw: string | undefined) {
+  if (raw === undefined || raw.length === 0) return undefined;
+  try {
+    const value = JSON.parse(raw) as { id?: unknown; version?: unknown };
+    if (typeof value.id === 'string' && typeof value.version === 'string') {
+      return { id: value.id, version: value.version };
+    }
+  } catch {
+    // Not JSON: a legacy bare module ID.
+  }
+  const separator = raw.lastIndexOf('@');
+  if (separator > 0) {
+    return { id: raw.slice(0, separator), version: raw.slice(separator + 1) };
+  }
+  return { id: raw, version: modules.value.find(module => module.id === raw)?.version ?? '0.1.0' };
+}
+function dropModule(event: DragEvent) {
+  event.preventDefault();
+  const picked = draggedModule(event.dataTransfer?.getData('text/plain'));
+  if (picked && isBlankCanvasTarget(event.target)) void addModule(picked.id, picked.version, canvasPoint(event));
+  pendingModule.value = undefined;
+}
+function placeModule(event: MouseEvent) {
+  if (!pendingModule.value || !isBlankCanvasTarget(event.target)) return;
+  const picked = pendingModule.value;
+  pendingModule.value = undefined;
+  void addModule(picked.id, picked.version, canvasPoint(event));
+}
 function beginNode(event: PointerEvent, id: string) {
   if (event.button !== 0) return;
   event.preventDefault();
@@ -2263,95 +2424,48 @@ function downloadBlob(blob: Blob, name: string) {
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+function saveStateForProject(): Parameters<typeof serializeProjectForSave>[0] {
+  const current = graph.value!;
+  const nodeIds = new Set(current.nodes.map(node => node.id));
+  nodeIds.add('$output');
+  const layout = Object.fromEntries(Object.entries(positions.value).filter(([nodeId]) => nodeIds.has(nodeId)));
+  const names = Object.fromEntries(Object.entries(nodeNames.value).filter(([nodeId]) => nodeIds.has(nodeId)));
+  return {
+    graph: current,
+    definitions: editingDefinition.value === undefined ? trialDefinitions.value : (mainSnapshot.value?.catalog ?? trialDefinitions.value),
+    layout,
+    nodeNames: names,
+    sampleBindings: { ...sampleBindings.value },
+    definitionLayouts: pruneDefinitionLayouts(definitionLayouts.value, trialDefinitions.value),
+    ...(definitionFormats.value === undefined ? {} : { definitionFormats: definitionFormats.value }),
+    lookupAsset: assetId => findSampleByAssetId(assetId),
+  };
+}
+
+/** Every project that carries definitions, sample material or a v4 origin saves as v4. */
 function saveProject() {
   if (!graph.value) return;
-  if (formalMode.value) {
-    // M2-R-05d: carry the loaded assets and the bindings into the saved file,
-    // the same way the normal save builds them.
-    // M2-R-13: subgraph definitions may reference internal sample slots, so the
-    // asset ids they name must be embedded too or the saved project would lose
-    // material. Missing bytes fail the save instead of writing a broken file.
-    type SavedAsset = { assetId: string; name: string; mimeType: string; bytes: string };
-    const assets: SavedAsset[] = [];
-    const seen = new Set<string>();
-    const missing: string[] = [];
-    let total = 0;
-    let overLimit = false;
-    const addAsset = (assetId: string, description: string): void => {
-      if (seen.has(assetId)) return;
-      const asset = findSampleByAssetId(assetId);
-      if (asset === undefined) {
-        missing.push(description);
-        return;
-      }
-      total += asset.bytes.byteLength;
-      if (total > MAX_PROJECT_ASSET_BYTES) {
-        overLimit = true;
-        return;
-      }
-      seen.add(asset.assetId);
-      assets.push({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: encodeBase64(asset.bytes) });
-    };
-    const nodeIds = new Set(graph.value.nodes.map(node => node.id));
-    for (const [nodeId, binding] of Object.entries(sampleBindings.value)) {
-      if (!nodeIds.has(nodeId)) continue;
-      addAsset(binding.assetId, `节点 ${nodeId} 绑定的素材`);
-    }
-    for (const assetId of definitionSampleAssetIds(trialDefinitions.value)) {
-      addAsset(assetId, `子图定义内部素材 ${assetId.slice(0, 12)}…`);
-    }
-    if (missing.length > 0) {
-      message.value = `无法保存：${missing[0]} 不在当前会话；当前工程与文件保持不变。`;
-      return;
-    }
-    if (overLimit) {
-      message.value = '工程素材超过 16 MB 上限，未保存。';
-      return;
-    }
-    const serialized = serializeFormalProject({
-      format: "anae-project",
-      fileVersion: 4,
-      graph: graph.value,
-      layout: positions.value,
-      nodeNames: nodeNames.value,
-      sampleBindings: { ...sampleBindings.value },
-      assets,
-      subgraphDefinitions: trialDefinitions.value,
-    });
-    const name = `${graph.value.graphId}-revision-${graph.value.revision}-v4.soundgraph.json`;
-    downloadBlob(new Blob([serialized], { type: "application/json" }), name);
-    exportOpen.value = false;
-    message.value = assets.length > 0
-      ? `已另存为 v4 工程 ${name}，内含 ${assets.length} 个素材。`
-      : `已另存为 v4 工程 ${name}，重开时会恢复作者图、布局和定义。`;
+  if (editingDefinition.value !== undefined) {
+    message.value = '正在内部编辑定义：请先「退出并保存」或「放弃修改」，再保存工程。';
     return;
   }
-  if (trialMode.value) {
-    const blocker = trialSaveBlocker({
-      graph: graph.value,
-      sampleBindings: sampleBindings.value,
-      nodeNames: nodeNames.value,
-    });
-    if (blocker !== null) {
-      message.value = `未保存：${blocker}。画布和未保存的编辑仍保留。`;
-      return;
-    }
-    const serialized = serializeCandidateProject(graph.value, positions.value, trialDefinitions.value);
+  const mustSaveV4 = formalMode.value || trialMode.value || trialDefinitions.value.length > 0
+    || Object.keys(sampleBindings.value).length > 0;
+  if (mustSaveV4) {
+    const serialized = serializeProjectForSave(saveStateForProject(), modules.value);
     if (!serialized.ok) {
-      message.value = `试用工程保存失败：${serialized.error.code} · ${serialized.error.message}`;
+      message.value = `无法保存 v4：${serialized.error.code} · ${serialized.error.message}；当前工程与文件保持不变。`;
       return;
     }
-    const blob = new Blob([serialized.value], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${graph.value.graphId}-revision-${graph.value.revision}-subgraph-trial.soundgraph.json`;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const name = `${graph.value.graphId}-revision-${graph.value.revision}-v4.soundgraph.json`;
+    downloadBlob(new Blob([serialized.value], { type: "application/json" }), name);
     exportOpen.value = false;
-    message.value = `已保存试用工程 ${anchor.download}，重开时会从调用图展开。`;
+    const definitionCount = trialDefinitions.value.length;
+    const assetCount = Object.keys(sampleBindings.value).length;
+    message.value = `已另存为 v4 工程 ${name}（${definitionCount} 份定义、${assetCount} 个宿主素材绑定，素材字节随文件内嵌）。`;
     return;
   }
+  // Plain v1/v2 functionality projects keep the historical 0.2.0 .soundgraph format.
   const assets: ProjectAsset[] = [];
   const seen = new Set<string>();
   const nodeIds = new Set(graph.value.nodes.map(node => node.id));
@@ -2387,7 +2501,37 @@ function saveProject() {
     ? `已保存 ${anchor.download}，内含 ${assets.length} 个素材。`
     : `已保存 ${anchor.download}。`;
 }
-function chooseFile() { fileInput.value?.click(); }
+
+/**
+ * Explicit legacy v3 candidate export. It stays available only for old-format
+ * regression evidence; projects with definitions/material save as v4.
+ */
+function saveTrialCandidate() {
+  if (!graph.value) return;
+  const blocker = trialSaveBlocker({
+    graph: graph.value,
+    sampleBindings: sampleBindings.value,
+    nodeNames: nodeNames.value,
+  });
+  if (blocker !== null) {
+    message.value = `未导出 v3 候选：${blocker}。画布和未保存的编辑仍保留。`;
+    return;
+  }
+  const serialized = serializeCandidateProject(graph.value, positions.value, trialDefinitions.value);
+  if (!serialized.ok) {
+    message.value = `v3 候选导出失败：${serialized.error.code} · ${serialized.error.message}`;
+    return;
+  }
+  const blob = new Blob([serialized.value], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${graph.value.graphId}-revision-${graph.value.revision}-subgraph-trial.soundgraph.json`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  exportOpen.value = false;
+  message.value = `已导出旧格式 v3 候选 ${anchor.download}（不含素材字节，只用于旧格式回归）。`;
+}function chooseFile() { fileInput.value?.click(); }
 function chooseTrialFile() {
   trialEntryRequested.value = true;
   message.value = '打开 v3 子图试用工程。';
@@ -2400,31 +2544,145 @@ function clearVariantState() {
   variantParentSession.value = undefined;
   variantAdoptionInFlight.value = false;
 }
-function exportSelectedSubgraph() {
-  if (!trialMode.value || !graph.value) {
-    message.value = '子图封装先在试用入口提供。';
+// ------------------------------------------------- M2-R-10 subgraph entry ----
+// The ordinary canvas has one catalog state; buttons are always visible. Every
+// wrap/import/edit installs the new catalog through the adapter's four-argument
+// rebuild entry and records a catalog snapshot with the graph operation.
+
+function bindingsFromRecord(record: Record<string, SampleBinding>): Map<string, SampleAsset> {
+  const map = new Map<string, SampleAsset>();
+  for (const [nodeId, binding] of Object.entries(record)) {
+    const asset = findSampleByAssetId(binding.assetId);
+    if (asset !== undefined) map.set(nodeId, asset);
+  }
+  return map;
+}
+
+function definitionAssetsWith(assets: Iterable<SampleAsset | undefined>): ReadonlyMap<string, SampleAsset> {
+  const map = new Map<string, SampleAsset>(currentTrialSampleAssets());
+  for (const asset of assets) if (asset !== undefined) map.set(asset.assetId, asset);
+  return map;
+}
+
+function samplePlayerAssetOf(nodeId: string): SampleAsset | undefined {
+  return sampleForNode(nodeId) ?? (sampleBindings.value[nodeId] === undefined
+    ? undefined
+    : findSampleByAssetId(sampleBindings.value[nodeId]!.assetId));
+}
+
+/** Install an exact-version catalog and rebuild the engine atomically. */
+async function installCatalog(catalog: readonly SubgraphDefinition[], sampleAssets?: ReadonlyMap<string, SampleAsset>): Promise<boolean> {
+  const rebuilt = rebuildEditorEngine({
+    catalog,
+    bindings: currentSampleBindings(),
+    sampleAssets: sampleAssets ?? currentTrialSampleAssets(),
+  });
+  if (!rebuilt.ok) {
+    message.value = `无法重建子图目录：${rebuilt.error.code} · ${rebuilt.error.message}；当前工程保留。`;
+    return false;
+  }
+  trialDefinitions.value = catalog;
+  catalogRevision.value += 1;
+  const listed = await engine.listModules();
+  if (listed.ok) modules.value = listed.value;
+  await refresh();
+  return true;
+}
+
+/**
+ * Record a catalog-only change (for example deleting an unused definition) as
+ * one undo step. The rebuild happens first; on failure nothing is recorded.
+ */
+async function recordCatalogOnly(
+  before: readonly SubgraphDefinition[], after: readonly SubgraphDefinition[], label: string,
+): Promise<boolean> {
+  if (!await installCatalog(after)) return false;
+  const snapshot = snapshotPositions();
+  undoStack.value.push({
+    undo: [], redo: [], positionsBefore: snapshot, positionsAfter: snapshot,
+    namesBefore: snapshotNames(), namesAfter: snapshotNames(),
+    bindingsBefore: snapshotBindings(), bindingsAfter: snapshotBindings(),
+    catalog: { before, after }, label,
+  });
+  redoStack.value = [];
+  message.value = `已${label}，按 Ctrl+Z 可连同目录一起撤销。`;
+  return true;
+}
+
+async function wrapSelectedSubgraph() {
+  if (!graph.value) return;
+  if (editingDefinition.value !== undefined) {
+    message.value = '正在内部编辑定义；请先退出内部视图，再在主图封装。';
     return;
   }
   if (selectedIds.value.length === 0) {
     message.value = '请先在画布上框选要封装的节点。';
     return;
   }
-  const result = definitionFromSelection(graph.value, selectedIds.value, modules.value, {
-    version: '0.1.0', existingDefinitions: trialDefinitions.value,
+  stop();
+  const selected = [...selectedIds.value];
+  const sampleBindingsForWrap: Record<string, string> = {};
+  for (const nodeId of selected) {
+    const asset = samplePlayerAssetOf(nodeId);
+    if (asset !== undefined) sampleBindingsForWrap[nodeId] = asset.assetId;
+  }
+  const wrapped = wrapSelectionForEditor({
+    graph: graph.value, selectedIds: selected, modules: modules.value,
+    definitions: trialDefinitions.value, sampleBindings: sampleBindingsForWrap,
   });
-  if (!result.ok) {
-    message.value = `无法封装：${result.error.message}`;
+  if (!wrapped.ok) {
+    message.value = `无法封装：${wrapped.error.code} · ${wrapped.error.message}；工程没有改变。`;
     return;
   }
-  const { id } = result.value;
-  downloadBlob(new Blob([JSON.stringify(result.value, null, 2)], { type: 'application/json' }), `${id}@0.1.0.subgraph.json`);
-  message.value = `已导出子图定义 ${id}@0.1.0，原画布未修改。`;
+  const definition = wrapped.value.definition;
+  const before = trialDefinitions.value;
+  const next = [...before, definition];
+  const sampleAssets = definitionAssetsWith(selected.map(nodeId => samplePlayerAssetOf(nodeId)));
+  const rebuilt = rebuildEditorEngine({ catalog: next, bindings: currentSampleBindings(), sampleAssets });
+  if (!rebuilt.ok) {
+    message.value = `无法封装：${rebuilt.error.code} · ${rebuilt.error.message}；工程没有改变。`;
+    return;
+  }
+  trialDefinitions.value = next;
+  catalogRevision.value += 1;
+  const listed = await engine.listModules();
+  if (listed.ok) modules.value = listed.value;
+  await refresh();
+  const callNodeId = wrapped.value.callNodeId;
+  const selectedPositions = selected.map(nodeId => positions.value[nodeId] ?? { x: 20, y: 20 });
+  const left = Math.min(...selectedPositions.map(point => point.x));
+  const top = Math.min(...selectedPositions.map(point => point.y));
+  const ok = await commit(
+    wrapped.value.operations as [GraphOperation, ...GraphOperation[]],
+    `封装子图 ${definition.id}@${definition.version}`,
+    () => {
+      forgetSampleBindings(selected);
+      positions.value[callNodeId] = { x: left, y: top };
+      setSelection([callNodeId]);
+    },
+    undefined,
+    { before, after: next },
+  );
+  if (!ok) {
+    const rolledBack = rebuildEditorEngine({ catalog: before, bindings: currentSampleBindings(), sampleAssets: currentTrialSampleAssets() });
+    if (rolledBack.ok) {
+      trialDefinitions.value = before;
+      catalogRevision.value += 1;
+      const modulesAfterRollback = await engine.listModules();
+      if (modulesAfterRollback.ok) modules.value = modulesAfterRollback.value;
+      await refresh();
+    }
+    message.value = '封装失败：目录已回退，原工程保留。';
+    return;
+  }
+  trialMode.value = true;
+  subgraphPanelOpen.value = true;
+  subgraphPanelTab.value = 'definitions';
+  const callLabel = label(callNodeId);
+  message.value = `已封装 ${selected.length} 个节点为 ${definition.id}@${definition.version}，放置实例「${callLabel}」。按 Ctrl+Z 可连同目录一起撤销。`;
 }
+
 function openDefinitionDialog() {
-  if (!trialMode.value) {
-    message.value = '子图定义导入先在试用入口提供。';
-    return;
-  }
   definitionText.value = '';
   definitionOpen.value = true;
 }
@@ -2456,59 +2714,469 @@ async function importDefinitionText(text: string, source = '子图定义') {
       message.value = `无法导入子图：${source} 不是有效的 JSON，当前工程保留。`;
       return;
     }
-    const valid = validateImportedDefinition(parsed, trialDefinitions.value, modules.value);
+    const valid = importDefinitionValue(parsed, {
+      graph: graph.value, existing: trialDefinitions.value, modules: modules.value,
+    });
     if (!valid.ok) {
-      message.value = `无法导入子图：${valid.error.message}`;
+      message.value = `无法导入子图：${valid.error.code} · ${valid.error.message}（当前工程保留）`;
       return;
     }
+    const candidate = valid.value;
+    const catalogWithCandidate = [...trialDefinitions.value, candidate];
+    const neededAssetIds = definitionSampleAssetIds(catalogWithCandidate, { id: candidate.id, version: candidate.version });
+    const missing = neededAssetIds.filter(assetId => findSampleByAssetId(assetId) === undefined);
+    if (missing.length > 0) {
+      message.value = `无法导入子图：定义内部素材不在当前会话（${missing.map(assetId => `${assetId.slice(0, 12)}…`).join('、')}），导入会丢失声音；当前工程保留。`;
+      return;
+    }
+    const sampleAssets = definitionAssetsWith(neededAssetIds.map(assetId => findSampleByAssetId(assetId)));
     const previousCatalog = trialDefinitions.value;
-    const nextCatalog = [...previousCatalog, valid.value];
-    const plain = JSON.parse(JSON.stringify(graph.value)) as SoundGraph;
-    const reopened = openTrialEngine(plain, nextCatalog, currentSampleBindings(), currentTrialSampleAssets());
-    if (!reopened.ok) {
-      message.value = `无法导入子图：${reopened.error.code} · ${reopened.error.message}`;
-      return;
-    }
-    trialDefinitions.value = nextCatalog;
-    const listed = await engine.listModules();
-    if (listed.ok) modules.value = listed.value;
-    await refresh();
+    const nextCatalog = [...previousCatalog, candidate];
+    if (!await installCatalog(nextCatalog, sampleAssets)) return;
     const center = visibleWorldCenter();
     const existingCalls = graph.value?.nodes.filter(node => node.moduleId.startsWith('anae.subgraph.')).length ?? 0;
     const rowOffset = Math.min(existingCalls, 6) * 170;
-    const parameters = Object.fromEntries(valid.value.parameters.map(parameter => [parameter.id, parameter.default]));
+    const parameters = Object.fromEntries(candidate.parameters.map(parameter => [parameter.id, parameter.default]));
     const ids = [0, 1].map(() => `call-${crypto.randomUUID()}`);
-    const operations = ids.map((id, index) => ({
+    const operations = ids.map(id => ({
       type: 'node.add' as const,
       node: {
-        id, moduleId: valid.value.id, moduleVersion: valid.value.version,
+        id, moduleId: candidate.id, moduleVersion: candidate.version,
         layerId: activeLayerId.value, parameters,
       },
     }));
-    const placed = await commit(operations as [GraphOperation, ...GraphOperation[]], `放置用户子图 ${valid.value.id}`, () => {
+    const placed = await commit(operations as [GraphOperation, ...GraphOperation[]], `放置用户子图 ${candidate.id}`, () => {
       ids.forEach((id, index) => { positions.value[id] = { x: center.x - 130 + index * 300, y: center.y - 80 + rowOffset }; });
       setSelection(ids);
-    });
+    }, undefined, { before: previousCatalog, after: nextCatalog });
     if (!placed) {
-      const rolledBack = openTrialEngine(
-        JSON.parse(JSON.stringify(graph.value)) as SoundGraph, previousCatalog,
-        currentSampleBindings(), currentTrialSampleAssets(),
-      );
-      if (rolledBack.ok) {
-        trialDefinitions.value = previousCatalog;
-        await refresh();
-        const modulesResult = await engine.listModules();
-        if (modulesResult.ok) modules.value = modulesResult.value;
-      }
-      message.value = '无法放置子图实例：导入已回退，原工程保留。';
+      if (await installCatalog(previousCatalog)) message.value = '无法放置子图实例：导入已回退，原工程保留。';
       return;
     }
     definitionOpen.value = false;
     definitionText.value = '';
-    message.value = `已导入 ${valid.value.id}@${valid.value.version} 并放置两份实例。`;
+    trialMode.value = true;
+    subgraphPanelOpen.value = true;
+    subgraphPanelTab.value = 'definitions';
+    message.value = `已导入 ${candidate.id}@${candidate.version} 并放置两份实例。按 Ctrl+Z 可连同目录一起撤销。`;
   } catch (error) {
     message.value = `无法导入子图：处理 ${source} 时出错（${error instanceof Error ? error.message : String(error)}），当前工程保留。`;
   }
+}
+
+// --------------------------------------------- definition panel and editing ----
+
+const panelFacts = computed(() => catalogFacts(trialDefinitions.value).facts);
+const panelInstances = computed(() => (graph.value === undefined || editingDefinition.value !== undefined
+  ? []
+  : instanceViews(graph.value, trialDefinitions.value, modules.value)));
+const visibleDefinition = computed<SubgraphDefinition | undefined>(() => {
+  const editing = editingDefinition.value;
+  if (editing !== undefined) return editing.draft;
+  return trialDefinitions.value.at(-1);
+});
+const panelTargets = computed(() => (graph.value?.nodes ?? []).flatMap(node => {
+  const definition = defFor(node.moduleId, node.moduleVersion);
+  if (definition === undefined) return [];
+  return definition.inputs.map(port => ({
+    value: `${node.id}:${port.id}`,
+    label: `${label(node.id)} · 输入 ${port.id}（${port.kind}）`,
+    kind: port.kind,
+  }));
+}));
+const panelOutputTargets = computed(() => (graph.value?.nodes ?? []).flatMap(node => {
+  const definition = defFor(node.moduleId, node.moduleVersion);
+  if (definition === undefined) return [];
+  return definition.outputs.map(port => ({
+    value: `${node.id}:${port.id}`,
+    label: `${label(node.id)} · 输出 ${port.id}（${port.kind}）`,
+    kind: port.kind,
+  }));
+}));
+const panelParameterTargets = computed(() => (graph.value?.nodes ?? []).flatMap(node => {
+  const definition = defFor(node.moduleId, node.moduleVersion);
+  if (definition === undefined) return [];
+  return definition.parameters
+    .filter(parameter => parameter.id !== 'sampleId' && parameter.id !== 'inputs')
+    .map(parameter => ({
+      value: `${node.id}:${parameter.id}`,
+      label: `${label(node.id)} · ${parameter.id}`,
+      parameter,
+    }));
+}));
+const internalSampleNodes = computed(() => (graph.value?.nodes ?? []).filter(node => node.moduleId === 'anae.sample-player'));
+
+function openSubgraphPanel(tab: 'definitions' | 'instances' | 'edit' = 'definitions') {
+  subgraphPanelOpen.value = true;
+  subgraphPanelTab.value = tab;
+}
+function selectInstance(nodeId: string) {
+  setSelection([nodeId]);
+  detailsNodeId.value = nodeId;
+  detailsOpen.value = true;
+  message.value = `已选中实例 ${label(nodeId)}。`;
+}
+function exportDefinitionFile(definition: SubgraphDefinition) {
+  downloadBlob(
+    new Blob([JSON.stringify(definition, null, 2)], { type: 'application/json' }),
+    `${definition.id}@${definition.version}.subgraph.json`,
+  );
+  message.value = `已导出定义文件 ${definition.id}@${definition.version}.subgraph.json。`;
+}
+async function deleteDefinition(id: string, version: string) {
+  if (!graph.value) return;
+  const blocker = definitionDeleteBlocker(graph.value, trialDefinitions.value, modules.value, id, version);
+  if (blocker !== null) { panelMessage.value = blocker; message.value = `无法删除定义：${blocker}`; return; }
+  const before = trialDefinitions.value;
+  const after = before.filter(definition => !(definition.id === id && definition.version === version));
+  if (await recordCatalogOnly(before, after, `删除定义 ${id}@${version}`)) {
+    panelMessage.value = `已删除定义 ${id}@${version}；没有实例或嵌套引用。`;
+  }
+}
+
+function mainSnapshotBindings(snapshot: MainSnapshot): Map<string, SampleAsset> {
+  return bindingsFromRecord(snapshot.sampleBindings);
+}
+
+function enterSubgraph(id: string, version: string) {
+  if (editingDefinition.value !== undefined) { panelMessage.value = '已经在内部编辑中。'; return; }
+  const definition = trialDefinitions.value.find(item => item.id === id && item.version === version);
+  if (definition === undefined || graph.value === undefined) { panelMessage.value = `找不到定义 ${id}@${version}。`; return; }
+  stop();
+  cancel();
+  mainSnapshot.value = {
+    graphId: graphId.value,
+    graph: JSON.parse(JSON.stringify(graph.value)) as SoundGraph,
+    positions: snapshotPositions(),
+    nodeNames: snapshotNames(),
+    sampleBindings: JSON.parse(JSON.stringify(sampleBindings.value)) as Record<string, SampleBinding>,
+    activeLayerId: activeLayerId.value,
+    soloLayerId: soloLayerId.value,
+    undoStack: [...undoStack.value],
+    redoStack: [...redoStack.value],
+    explicitExportDuration: explicitExportDuration.value,
+    catalog: trialDefinitions.value,
+    formalMode: formalMode.value,
+    trialEntryRequested: trialEntryRequested.value,
+  };
+  const internalGraph = definitionToGraph(definition);
+  const internalBindings = definitionSampleBindings(definition, currentTrialSampleAssets());
+  const opened = rebuildDefinitionEditorEngine({
+    graph: internalGraph,
+    catalog: trialDefinitions.value,
+    definitionBindings: internalBindings,
+    definitionAssets: currentTrialSampleAssets(),
+  });
+  if (!opened.ok) {
+    mainSnapshot.value = undefined;
+    panelMessage.value = `无法进入内部编辑：${opened.error.code} · ${opened.error.message}`;
+    return;
+  }
+  void engine.listModules().then(listed => { if (listed.ok) modules.value = listed.value; });
+  graphId.value = internalGraph.graphId;
+  // A definition layout stores only internal local nodes; merge the deterministic
+  // grid for nodes a hand-edited/partial map does not mention, and always provide
+  // the $output card position the template requires.
+  const savedLayout = layoutForDefinition(definitionLayouts.value, definition);
+  const fallbackGrid = gridLayout(internalGraph);
+  positions.value = savedLayout === undefined
+    ? fallbackGrid
+    : { ...fallbackGrid, ...savedLayout, $output: savedLayout.$output ?? fallbackGrid.$output ?? { x: 1010, y: 110 } };
+  nodeNames.value = {};
+  sampleBindings.value = Object.fromEntries([...internalBindings].map(([nodeId, asset]) => [nodeId, bindingFor(asset)]));
+  activeLayerId.value = internalGraph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  undoStack.value = [];
+  redoStack.value = [];
+  selectedIds.value = [];
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  exportOpen.value = false;
+  projectSession.value += 1;
+  trialMode.value = true;
+  editingDefinition.value = {
+    id: definition.id,
+    version: definition.version,
+    draft: JSON.parse(JSON.stringify(definition)) as SubgraphDefinition,
+  };
+  subgraphPanelOpen.value = true;
+  subgraphPanelTab.value = 'edit';
+  pendingModule.value = undefined;
+  void refresh();
+  panelMessage.value = `正在编辑 ${definition.id}@${definition.version}；画布是定义内部图，退出保存会生成新版本并显式升级实例。`;
+  message.value = panelMessage.value;
+}
+
+async function restoreMainFromSnapshot(
+  snapshot: MainSnapshot, keepCatalog: readonly SubgraphDefinition[],
+  definitionAssets: ReadonlyMap<string, SampleAsset> = currentTrialSampleAssets(),
+): Promise<boolean> {
+  const rebuilt = rebuildEditorEngine({
+    graph: snapshot.graph,
+    catalog: keepCatalog,
+    bindings: mainSnapshotBindings(snapshot),
+    sampleAssets: definitionAssets,
+  });
+  if (!rebuilt.ok) {
+    panelMessage.value = `无法返回主图：${rebuilt.error.code} · ${rebuilt.error.message}；仍停留在内部视图。`;
+    return false;
+  }
+  const listed = await engine.listModules();
+  if (listed.ok) modules.value = listed.value;
+  graphId.value = snapshot.graphId;
+  await refresh();
+  positions.value = snapshot.positions;
+  nodeNames.value = snapshot.nodeNames;
+  sampleBindings.value = snapshot.sampleBindings;
+  activeLayerId.value = snapshot.activeLayerId;
+  soloLayerId.value = snapshot.soloLayerId;
+  explicitExportDuration.value = snapshot.explicitExportDuration;
+  undoStack.value = snapshot.undoStack;
+  redoStack.value = snapshot.redoStack;
+  projectSession.value += 1;
+  trialDefinitions.value = keepCatalog;
+  catalogRevision.value += 1;
+  formalMode.value = snapshot.formalMode;
+  trialEntryRequested.value = snapshot.trialEntryRequested;
+  trialMode.value = true;
+  editingDefinition.value = undefined;
+  mainSnapshot.value = undefined;
+  selectedIds.value = [];
+  detailsOpen.value = false;
+  pendingModule.value = undefined;
+  return true;
+}
+
+async function exitSubgraph(save: boolean): Promise<boolean> {
+  const editing = editingDefinition.value;
+  const snapshot = mainSnapshot.value;
+  if (editing === undefined || snapshot === undefined) return false;
+  if (!save) {
+    if (await restoreMainFromSnapshot(snapshot, snapshot.catalog)) {
+      panelMessage.value = '已放弃定义修改；主图与目录保持不变。';
+      message.value = panelMessage.value;
+      subgraphPanelTab.value = 'definitions';
+      return true;
+    }
+    return false;
+  }
+  if (graph.value === undefined) return false;
+  const slots = definitionSampleSlots(graph.value, nodeId => sampleForNode(nodeId));
+  const internalAssets = new Map<string, SampleAsset>(currentTrialSampleAssets());
+  for (const nodeId of Object.keys(slots)) {
+    const asset = sampleForNode(nodeId);
+    if (asset !== undefined) internalAssets.set(asset.assetId, asset);
+  }
+  const saved = saveEditedDefinition({
+    base: editing.draft,
+    internalGraph: graph.value,
+    sampleSlots: slots,
+    mainGraph: snapshot.graph,
+    catalog: snapshot.catalog,
+    modules: modules.value,
+  });
+  if (!saved.ok) {
+    panelMessage.value = `无法保存定义：${saved.error.code} · ${saved.error.message}；仍停留在内部视图，可修正后重试或放弃修改。`;
+    message.value = panelMessage.value;
+    return false;
+  }
+  const breaking = saved.value.plan.impact.breaking;
+  if (breaking.length > 0) {
+    panelMessage.value = `无法升级主图实例：${breaking.slice(0, 2).map(problem => problem.message).join('；')}${breaking.length > 2 ? ` 等 ${breaking.length} 项` : ''}。仍停留在内部视图。`;
+    message.value = panelMessage.value;
+    return false;
+  }
+  const savedInternalLayout = snapshotPositions();
+  const next = saved.value.nextDefinition;
+  const upgradedIds = saved.value.plan.impact.affectedCallNodeIds;
+  const operations = saved.value.plan.operations as [GraphOperation, ...GraphOperation[]];
+  if (operations.length > 0) {
+    if (!await restoreMainFromSnapshot(snapshot, saved.value.nextCatalog, internalAssets)) return false;
+    const labelText = `保存定义 ${editing.id}@${editing.version} 为 @${next.version}`;
+    const committed = await commit(operations, labelText, () => {
+      setSelection(upgradedIds);
+    }, undefined, { before: snapshot.catalog, after: saved.value.nextCatalog });
+    if (!committed) {
+      panelMessage.value = '实例升级失败：目录与实例已回退到保存前状态。';
+      await restoreMainFromSnapshot(snapshot, snapshot.catalog, internalAssets);
+      return false;
+    }
+    definitionLayouts.value = withDefinitionLayout(definitionLayouts.value, next, savedInternalLayout);
+    subgraphPanelTab.value = 'definitions';
+    panelMessage.value = `已保存为 ${next.id}@${next.version}，并升级 ${upgradedIds.length} 个实例；定义内部布局已保存到新版本；Ctrl+Z 可连同目录一起撤销。`;
+  } else {
+    if (!await restoreMainFromSnapshot(snapshot, saved.value.nextCatalog, internalAssets)) return false;
+    await recordCatalogOnly(snapshot.catalog, saved.value.nextCatalog, `保存定义 ${editing.id}@${editing.version} 为 @${next.version}`);
+    definitionLayouts.value = withDefinitionLayout(definitionLayouts.value, next, savedInternalLayout);
+    panelMessage.value = `已保存为 ${next.id}@${next.version}；主图没有该定义的实例，目录变更可撤销；定义内部布局已保存到新版本。`;
+  }
+  message.value = panelMessage.value;
+  return true;
+}
+
+function definitionEditCatalog(editing: EditingDefinitionState): readonly SubgraphDefinition[] {
+  // The definition being edited is not part of its own validation catalog.
+  return trialDefinitions.value.filter(definition => !(definition.id === editing.id && definition.version === editing.version));
+}
+/**
+ * The panel's declaration draft can lag behind the internal canvas while the
+ * author adds nodes or wires. Structural edits (ports/parameters/samples) must
+ * validate against the current internal graph, so synchronize the body first.
+ */
+function syncedEditingDraft(editing: EditingDefinitionState): SubgraphDefinition {
+  if (graph.value === undefined) return editing.draft;
+  const slots = definitionSampleSlots(graph.value, nodeId => sampleForNode(nodeId));
+  const synced = graphToDefinition(editing.draft, graph.value, slots);
+  return synced.ok ? synced.value : editing.draft;
+}
+function addInputPort() {
+  const editing = editingDefinition.value;
+  if (editing === undefined) { panelMessage.value = '只在内部编辑视图中可编辑端口。'; return; }
+  const [nodeId, portId] = portDraft.value.target.split(':');
+  if (!nodeId || !portId) { panelMessage.value = '请选择内部目标输入端口。'; return; }
+  const target = panelTargets.value.find(item => item.value === portDraft.value.target);
+  if (target === undefined || target.kind !== portDraft.value.kind) { panelMessage.value = '内部目标端口的类型与所选类型不一致。'; return; }
+  const existing = new Set(editing.draft.inputs.map(port => port.id));
+  let index = 1;
+  while (existing.has(`${portDraft.value.kind}In${index}`)) index += 1;
+  const port = {
+    id: `${portDraft.value.kind}In${index}`,
+    kind: portDraft.value.kind,
+    displayName: portDraft.value.name.trim().length > 0 ? portDraft.value.name.trim() : `${label(nodeId)}.${portId}`,
+    ...(portDraft.value.kind === 'audio' ? {} : { required: false }),
+    targets: [{ nodeId, portId }],
+  };
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'port.add', direction: 'input', port }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法新增输入端口：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已新增输入端口 ${port.id}（${portDraft.value.kind}）→ ${target.label}；退出保存后生效。`;
+}
+function addOutputPort() {
+  const editing = editingDefinition.value;
+  if (editing === undefined) { panelMessage.value = '只在内部编辑视图中可编辑端口。'; return; }
+  const [nodeId, portId] = portDraft.value.target.split(':');
+  if (!nodeId || !portId) { panelMessage.value = '请选择内部来源输出端口。'; return; }
+  const target = panelOutputTargets.value.find(item => item.value === portDraft.value.target);
+  if (target === undefined || target.kind !== portDraft.value.kind) { panelMessage.value = '内部来源端口的类型与所选类型不一致。'; return; }
+  const existing = new Set(editing.draft.outputs.map(port => port.id));
+  let index = 1;
+  while (existing.has(`${portDraft.value.kind}Out${index}`)) index += 1;
+  const port = {
+    id: `${portDraft.value.kind}Out${index}`,
+    kind: portDraft.value.kind,
+    displayName: portDraft.value.name.trim().length > 0 ? portDraft.value.name.trim() : `${label(nodeId)}.${portId}`,
+    source: { nodeId, portId },
+  };
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'port.add', direction: 'output', port }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法新增输出端口：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已新增输出端口 ${port.id}（${portDraft.value.kind}）← ${target.label}；退出保存后生效。`;
+}
+function removeDefinitionPort(direction: 'input' | 'output', portId: string) {
+  const editing = editingDefinition.value;
+  if (editing === undefined) return;
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'port.remove', direction, portId }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法删除端口：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已删除${direction === 'input' ? '输入' : '输出'}端口 ${portId}；退出保存会作为新版本并显式升级实例。`;
+}
+function addPublicParameter() {
+  const editing = editingDefinition.value;
+  if (editing === undefined) { panelMessage.value = '只在内部编辑视图中可编辑公开参数。'; return; }
+  const target = panelParameterTargets.value.find(item => item.value === parameterDraft.value.target);
+  if (target === undefined) { panelMessage.value = '请选择内部节点参数作为公开参数目标。'; return; }
+  const [nodeId] = parameterDraft.value.target.split(':');
+  if (!nodeId) { panelMessage.value = '目标参数路径无效。'; return; }
+  const parameter = target.parameter;
+  const existing = new Set(editing.draft.parameters.map(item => item.id));
+  let id = parameterDraft.value.id.trim().length > 0 ? parameterDraft.value.id.trim() : parameter.id;
+  if (existing.has(id)) id = `${nodeId.slice(0, 8)}_${parameter.id}`;
+  if (existing.has(id)) { panelMessage.value = `公开参数 ${id} 已存在。`; return; }
+  const publicParameter = {
+    id,
+    description: `${nodeId}.${parameter.id}`,
+    unit: parameter.unit,
+    minimum: parameter.minimum,
+    maximum: parameter.maximum,
+    default: parameter.default,
+    automatable: true,
+    targets: [{ nodeId, parameterId: parameter.id, kind: 'parameter' as const, offset: 0, scale: 1 }],
+  };
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'parameter.add', parameter: publicParameter }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法新增公开参数：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已新增公开参数 ${id} → ${target.label}；退出保存后生效。`;
+}
+function removePublicParameter(parameterId: string) {
+  const editing = editingDefinition.value;
+  if (editing === undefined) return;
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'parameter.remove', parameterId }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法删除公开参数：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已删除公开参数 ${parameterId}；退出保存会作为新版本并显式升级实例。`;
+}
+function chooseDefinitionSample(localNodeId: string) {
+  if (editingDefinition.value === undefined) { panelMessage.value = '只在内部编辑视图中可绑定素材。'; return; }
+  pendingSlotNodeId.value = localNodeId;
+  slotInput.value?.click();
+}
+async function definitionSampleFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  const localNodeId = pendingSlotNodeId.value;
+  pendingSlotNodeId.value = undefined;
+  const editing = editingDefinition.value;
+  if (!file || localNodeId === undefined || editing === undefined) return;
+  const result = await importSample(file);
+  if (!result.ok) { panelMessage.value = `无法导入素材：${result.error}`; return; }
+  const asset = result.asset;
+  const node = graph.value?.nodes.find(item => item.id === localNodeId);
+  if (node !== undefined) {
+    const ok = await commit(
+      [{ type: 'parameter.set', nodeId: localNodeId, parameterId: 'sampleId', value: asset.handle }],
+      `绑定内部素材 ${asset.name}`,
+      () => rememberSampleBinding(localNodeId, asset),
+    );
+    if (!ok) return;
+  } else {
+    rememberSampleBinding(localNodeId, asset);
+  }
+  let draft = syncedEditingDraft(editing);
+  if (draft.schemaVersion !== '0.3.0') draft = { ...draft, schemaVersion: '0.3.0' } as SubgraphDefinition;
+  const edited = applyDefinitionEdits(
+    draft, [{ type: 'sample.set', sample: { localNodeId, assetId: asset.assetId, name: asset.name } }],
+    modules.value, definitionEditCatalog(editing),
+  );
+  if (!edited.ok) { panelMessage.value = `素材已导入但绑定失败：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已把 ${asset.name} 绑定到内部节点 ${localNodeId}；定义保存为 0.3.0 并写入 samples 槽位。`;
+}
+function clearDefinitionSample(localNodeId: string) {
+  const editing = editingDefinition.value;
+  if (editing === undefined) return;
+  forgetSampleBindings([localNodeId]);
+  const edited = applyDefinitionEdits(syncedEditingDraft(editing), [{ type: 'sample.remove', localNodeId }], modules.value, definitionEditCatalog(editing));
+  if (!edited.ok) { panelMessage.value = `无法移除素材槽位：${edited.error.message}`; return; }
+  editingDefinition.value = { ...editing, draft: edited.value };
+  panelMessage.value = `已移除内部节点 ${localNodeId} 的素材槽位。`;
+}
+function internalModuleLabel(nodeId: string): string {
+  return label(nodeId);
+}
+const panelSampleRows = computed(() => internalSampleNodes.value.map(node => ({
+  localNodeId: node.id,
+  nodeLabel: label(node.id),
+  boundName: sampleForNode(node.id)?.name,
+})));
+function handlePanelPort(payload: { kind: 'audio' | 'control' | 'event'; direction: 'input' | 'output'; target: string; name: string }) {
+  portDraft.value = { kind: payload.kind, direction: payload.direction, target: payload.target, name: payload.name };
+  if (payload.direction === 'input') addInputPort();
+  else addOutputPort();
+}
+function handlePanelParameter(payload: { target: string; id: string }) {
+  parameterDraft.value = { target: payload.target, id: payload.id };
+  addPublicParameter();
 }
 function openVariants() {
   if (!trialMode.value) {
@@ -2589,10 +3257,6 @@ function closeVariants() {
   message.value = '已关闭声音变体；原工程未修改。';
 }
 function chooseSample() {
-  if (trialMode.value) {
-    message.value = '试用格式不支持素材，未打开导入。';
-    return;
-  }
   sampleInput.value?.click();
 }
 function rememberSampleBinding(nodeId: string, asset: SampleAsset) {
@@ -2611,10 +3275,6 @@ async function importSampleFile(event: Event) {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-  if (trialMode.value) {
-    message.value = '试用格式不支持素材，未导入；可继续使用子图参数并保存候选。';
-    return;
-  }
   const result = await importSample(file);
   if (!result.ok) {
     message.value = `无法导入素材：${result.error}`;
@@ -2635,10 +3295,6 @@ async function importSampleFile(event: Event) {
   message.value = `已导入 ${asset.name}：${asset.durationSeconds.toFixed(2)} 秒、${asset.sampleRate / 1000} kHz、${asset.channels.length} 声道。`;
 }
 function chooseRebind(nodeId: string) {
-  if (trialMode.value) {
-    message.value = '试用格式不支持素材绑定，未打开重绑。';
-    return;
-  }
   pendingRebindId.value = nodeId;
   rebindInput.value?.click();
 }
@@ -2649,10 +3305,6 @@ async function rebindSampleFile(event: Event) {
   const nodeId = pendingRebindId.value;
   pendingRebindId.value = undefined;
   if (!file || nodeId === undefined) return;
-  if (trialMode.value) {
-    message.value = '试用格式不支持素材绑定，未重绑。';
-    return;
-  }
   if (!graph.value?.nodes.some(node => node.id === nodeId)) {
     message.value = '无法绑定素材：节点已不存在。';
     return;
@@ -2680,6 +3332,75 @@ function sampleLabel(node: NodeInstance) {
   return `素材 ${handle}（未绑定）`;
 }
 
+﻿/** Shared tail of every project open: install the engine, then the editor state. */
+async function applyOpenedProject(
+  state: OpenedProjectState,
+  fileName: string,
+  mode: 'v4' | 'v3',
+  note: string,
+): Promise<boolean> {
+  const opened = rebuildEditorEngine({
+    graph: state.graph,
+    catalog: state.definitions,
+    bindings: state.bindings,
+    sampleAssets: state.definitionAssets,
+  });
+  if (!opened.ok) {
+    message.value = `无法打开 ${fileName}：${opened.error.code} · ${opened.error.message}。当前工程保持不变。`;
+    return false;
+  }
+  const modulesResult = await engine.listModules();
+  if (modulesResult.ok) modules.value = modulesResult.value;
+  explicitExportDuration.value = undefined;
+  stop();
+  closePreviewContext();
+  graphId.value = state.graph.graphId;
+  await refresh();
+  positions.value = layoutForGraph(state.graph, state.layout as Record<string, { x: number; y: number }>);
+  nodeNames.value = { ...state.nodeNames };
+  activeLayerId.value = state.graph.layers[0]?.id ?? 'main';
+  soloLayerId.value = undefined;
+  newLayerName.value = '';
+  sampleBindings.value = { ...state.resolvedBindings };
+  undoStack.value = [];
+  redoStack.value = [];
+  pendingModule.value = undefined;
+  selectedIds.value = [];
+  clipboard.value = undefined;
+  marquee.value = undefined;
+  contextMenu.value = undefined;
+  renaming.value = undefined;
+  clearConfirmOpen.value = false;
+  detailsOpen.value = false;
+  detailsNodeId.value = undefined;
+  editingDefinition.value = undefined;
+  mainSnapshot.value = undefined;
+  definitionLayouts.value = sanitizeDefinitionLayouts(state.definitionLayouts);
+  definitionFormats.value = state.definitionFormats;
+  cancel();
+  exportOpen.value = false;
+  projectSession.value += 1;
+  trialMode.value = true;
+  formalMode.value = mode === 'v4';
+  trialDefinitions.value = state.definitions;
+  catalogRevision.value += 1;
+  clearVariantState();
+  clearAgentDraft();
+  const missingSampleNote = state.missingInternalSamples.length > 0
+    ? ` 注意：${state.missingInternalSamples.length} 个定义内部素材不在文件中，播放会给出缺素材诊断。`
+    : '';
+  const remappedNote = state.remapped.length > 0
+    ? ` 素材按内容重新登记：${state.remapped.map(entry => `${entry.name} → ${entry.to.slice(0, 12)}…`).join("、")}。`
+    : '';
+  message.value = `${note} 修订 ${graph.value?.revision ?? '—'}。${remappedNote}${missingSampleNote}`;
+  return true;
+}
+
+/**
+ * v3 trial project: parse with the app's legacy reader, reject lossy files with
+ * the existing located messages, then migrate to an in-memory v4 project (the
+ * migration never writes the source file). From then on the session saves v4.
+ */
 async function openTrialFile(fileName: string, text: string): Promise<boolean> {
   const parsed = parseCandidateProject(text, baseNodeDefinitions());
   if (!parsed.ok) {
@@ -2694,135 +3415,28 @@ async function openTrialFile(fileName: string, text: string): Promise<boolean> {
     message.value = '无法打开试用工程：v3 试用格式不携带素材字节，定义内的采样节点会静默丢失；请改用 v4 工程格式。';
     return false;
   }
-  const opened = openTrialEngine(parsed.value.source.graph, parsed.value.definitions);
+  const migrated = migrateTrialToFormal(parsed.value.source);
+  if (!migrated.ok) {
+    message.value = `无法打开试用工程：${migrated.error.message} 当前工程保持不变。`;
+    return false;
+  }
+  const opened = await openV4ProjectObject(migrated.value as unknown as OpenableProject, baseNodeDefinitions());
   if (!opened.ok) {
     message.value = `无法打开试用工程：${opened.error.code} · ${opened.error.message}`;
     return false;
   }
-  const modulesResult = await engine.listModules();
-  if (modulesResult.ok) modules.value = modulesResult.value;
-  explicitExportDuration.value = undefined;
-  stop();
-  closePreviewContext();
-  graphId.value = parsed.value.source.graph.graphId;
-  await refresh();
-  positions.value = layoutForGraph(parsed.value.source.graph, parsed.value.layout);
-  nodeNames.value = {};
-  activeLayerId.value = parsed.value.source.graph.layers[0]?.id ?? 'main';
-  soloLayerId.value = undefined;
-  newLayerName.value = '';
-  sampleBindings.value = {};
-  undoStack.value = [];
-  redoStack.value = [];
-  pendingModule.value = undefined;
-  selectedIds.value = [];
-  clipboard.value = undefined;
-  marquee.value = undefined;
-  contextMenu.value = undefined;
-  renaming.value = undefined;
-  clearConfirmOpen.value = false;
-  detailsOpen.value = false;
-  detailsNodeId.value = undefined;
-  cancel();
-  exportOpen.value = false;
-  projectSession.value += 1;
-  trialMode.value = true;
-  formalMode.value = false;
-  trialDefinitions.value = parsed.value.definitions;
-  clearVariantState();
-  clearAgentDraft();
-  message.value = `已在子图试用入口打开 ${fileName}，修订 ${graph.value?.revision ?? '—'}。`;
-  return true;
+  trialEntryRequested.value = true;
+  return applyOpenedProject(opened.value, fileName, 'v3', `已打开 ${fileName} 并迁移为 v4 内存工程（原文件未改写，保存时写 v4）`);
 }
 
-/**
- * Keep the v4 author graph, layout and embedded definitions editable and
- * export the project in the same format.
- */
+/** v4 project: the public SDK reader resolves structure and sample usage. */
 async function openFormalFile(fileName: string, text: string): Promise<boolean> {
-  const parsed = parseFormalProject(text, baseNodeDefinitions());
-  if (!parsed.ok) {
-    message.value = `无法打开 v4 工程：${parsed.error.code} · ${parsed.error.message}`;
-    return false;
-  }
-  const project = parsed.value.project;
-  // M2-R-05d: load the embedded assets and rebuild the sample bindings exactly
-  // as the normal entry does, so a v4 file with material opens and renders.
-  type FormalAsset = { assetId: string; name: string; mimeType: string; bytes: string };
-  type FormalBinding = { assetId: string; name: string; sampleRate: number; durationSeconds: number; channels: number };
-  const embedded = (project.assets as readonly FormalAsset[]).map((asset) => ({
-    assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType, bytes: decodeBase64(asset.bytes),
-  }));
-  let resolvedAssets = new Map<string, SampleAsset>();
-  const remapped: string[] = [];
-  if (embedded.length > 0) {
-    const loaded = await loadProjectAssets(embedded, { verifyAssetId: false });
-    if (!loaded.ok) {
-      message.value = `无法打开 v4 工程：素材无法读取（${loaded.error}）。当前工程保持不变。`;
-      return false;
-    }
-    resolvedAssets = new Map(loaded.resolved);
-    remapped.push(...loaded.remapped.map((entry) => `${entry.name} → ${entry.to.slice(0, 12)}…`));
-  }
-  // M2-R-13c: resolve this file's sample usage from its own embedded bytes only.
-  // A missing asset must not be filled from material left in the session by a
-  // previously opened project.
-  const usage = resolveFormalProjectSampleUsage(project, resolvedAssets);
-  if (usage.missingBinding !== undefined) {
-    message.value = `无法打开 v4 工程：${usage.missingBinding} 不在文件中。当前工程保持不变。`;
-    return false;
-  }
-  const nodes = usage.nodes;
-  const bindings = usage.bindings;
-  const resolvedBindings = usage.resolvedBindings;
-  const remappedDefinitions = usage.remappedDefinitions;
-  const trialSampleAssets = usage.trialSampleAssets;
-  const missingInternalSamples = [...usage.missingInternalSamples];
-  const openedGraph = { ...project.graph, nodes };
-  const opened = openTrialEngine(openedGraph, remappedDefinitions, bindings, trialSampleAssets);
+  const opened = await openV4ProjectText(text, baseNodeDefinitions());
   if (!opened.ok) {
-    message.value = `无法打开 v4 工程：${opened.error.code} · ${opened.error.message}`;
+    message.value = `无法打开 v4 工程：${opened.error.code} · ${opened.error.message}。当前工程保持不变。`;
     return false;
   }
-  const modulesResult = await engine.listModules();
-  if (modulesResult.ok) modules.value = modulesResult.value;
-  explicitExportDuration.value = undefined;
-  stop();
-  closePreviewContext();
-  graphId.value = openedGraph.graphId;
-  await refresh();
-  positions.value = layoutForGraph(openedGraph, project.layout);
-  nodeNames.value = { ...project.nodeNames };
-  activeLayerId.value = openedGraph.layers[0]?.id ?? 'main';
-  soloLayerId.value = undefined;
-  newLayerName.value = '';
-  sampleBindings.value = resolvedBindings;
-  undoStack.value = [];
-  redoStack.value = [];
-  pendingModule.value = undefined;
-  selectedIds.value = [];
-  clipboard.value = undefined;
-  marquee.value = undefined;
-  contextMenu.value = undefined;
-  renaming.value = undefined;
-  clearConfirmOpen.value = false;
-  detailsOpen.value = false;
-  detailsNodeId.value = undefined;
-  cancel();
-  exportOpen.value = false;
-  projectSession.value += 1;
-  trialMode.value = true;
-  formalMode.value = true;
-  trialDefinitions.value = remappedDefinitions;
-  clearVariantState();
-  clearAgentDraft();
-  const missingSampleNote = missingInternalSamples.length > 0
-    ? ` 注意：${missingInternalSamples.length} 个定义内部素材不在文件中，播放会给出缺素材诊断。`
-    : '';
-  message.value = remapped.length > 0
-    ? `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。素材按内容重新登记：${remapped.join("、")}。${missingSampleNote}`
-    : `已打开 v4 工程 ${fileName}，修订 ${graph.value?.revision ?? '—'}。${missingSampleNote}`;
-  return true;
+  return applyOpenedProject(opened.value, fileName, 'v4', `已打开 v4 工程 ${fileName}。`);
 }
 
 async function openFile(event: Event) {
@@ -2889,6 +3503,10 @@ async function openFile(event: Event) {
   formalMode.value = false;
   trialDefinitions.value = [];
   trialEntryRequested.value = false;
+  editingDefinition.value = undefined;
+  mainSnapshot.value = undefined;
+  definitionLayouts.value = {};
+  definitionFormats.value = undefined;
   clearVariantState();
   explicitExportDuration.value = undefined;
   stop();
@@ -2918,6 +3536,7 @@ async function openFile(event: Event) {
   clearAgentDraft();
   message.value = `已打开 ${file.name}，修订 ${graph.value?.revision ?? '—'}。`;
 }
+
 function closeExport(event: PointerEvent) {
   const target = event.target as Element | null;
   if (exportOpen.value && !target?.closest('.export-menu')) exportOpen.value = false;
@@ -2930,18 +3549,23 @@ watch(() => graph.value?.revision, () => {
   if (audioExportOpen.value) refreshAudioAnalysis(false);
 });
 watch(() => graph.value, () => pruneSelection());
+installEditorStateAccessors({
+  currentBindings: () => currentSampleBindings(),
+  currentDefinitionAssets: () => currentTrialSampleAssets(),
+  currentGraph: () => graph.value,
+});
 onMounted(async () => { const list = await engine.listModules(); if (list.ok) modules.value = list.value; await refresh(); void loadThinkingPreference(); window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', onKeydown); window.addEventListener('pointerdown', onWindowPointerdown); });
 onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', onKeydown); window.removeEventListener('pointerdown', onWindowPointerdown); });
 </script>
 <template>
 <div class="app">
-  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="formalMode" class="badge trial-badge">v4 工程</span><span v-else-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode" class="variant-open" @click="openVariants">声音变体</button><button v-if="trialMode" class="subgraph-export" @click="exportSelectedSubgraph">导出子图</button><button v-if="trialMode" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,.json,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
+  <header><div><div class="eyebrow">ANAE / AUDIO EDITOR</div><h1>声音画布</h1><p>添加模块，拖动节点并连接声音。<span v-if="editingDefinition" class="badge trial-badge editing-badge">正在编辑 {{ editingDefinition.id }}@{{ editingDefinition.version }}</span><span v-else-if="formalMode" class="badge trial-badge">v4 工程</span><span v-else-if="trialDefinitions.length > 0" class="badge trial-badge">子图工程</span><span v-else-if="trialEntryRequested || trialMode" class="badge trial-badge">子图试用入口</span></p></div><div class="actions"><span class="revision">修订 {{ graph?.revision ?? '—' }}</span><button class="play" @click="play()">▶ 试听</button><button @click="stop" :disabled="!playing">停止</button><button class="clear-canvas" :disabled="!graph?.nodes.length" @click="clearConfirmOpen = true">清空画布</button><button class="open-button" @click="chooseFile">打开</button><button class="trial-open" @click="chooseTrialFile">子图试用</button><button v-if="trialMode && !editingDefinition" class="variant-open" @click="openVariants">声音变体</button><button v-if="!editingDefinition" class="subgraph-export" @click="wrapSelectedSubgraph">封装子图</button><button v-if="!editingDefinition" class="subgraph-import" @click="openDefinitionDialog">导入子图</button><button class="subgraph-panel-toggle" :aria-expanded="subgraphPanelOpen" @click="openSubgraphPanel()">子图</button><button v-if="editingDefinition" class="exit-subgraph" @click="exitSubgraph(true)">退出并保存</button><button v-if="editingDefinition" class="exit-subgraph-discard" @click="exitSubgraph(false)">放弃修改</button><button class="sample-button" @click="chooseSample">导入素材</button><LocalModelSettings :disabled="agentBusy" @connect="connectLocalModel" /><div class="export-menu"><button class="export-toggle" :aria-expanded="exportOpen" aria-haspopup="menu" @click="exportOpen = !exportOpen">导出</button><div v-if="exportOpen" class="export-popover" role="menu"><button type="button" role="menuitem" @click="saveProject">导出 SoundGraph</button><button v-if="trialDefinitions.length > 0 || trialMode" type="button" role="menuitem" class="export-v3" @click="saveTrialCandidate">导出 v3 候选（旧格式，不含素材）</button><button type="button" role="menuitem" @click="openAudioExport">导出音频文件</button><button type="button" role="menuitem" disabled>导出 DAW · FL Studio（待实现）</button></div></div><input ref="fileInput" class="open-input" type="file" accept=".soundgraph,.json,application/json" @change="openFile"><input ref="sampleInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="importSampleFile"><input ref="rebindInput" class="open-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="rebindSampleFile"><input ref="slotInput" class="slot-input" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" @change="definitionSampleFile"><input ref="definitionInput" class="definition-input" type="file" accept=".json,application/json" @change="importDefinitionFile"></div></header>
   <main class="editor-workbench">
   <aside class="node-library">
     <h2 id="node-library-title">添加模块</h2>
     <p>拖到画布，或点击模块后点击空白处。</p>
     <div class="node-library-list" role="region" aria-labelledby="node-library-title" tabindex="0">
-      <div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="m.id" class="module" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', m.id)" @click="pendingModule = m.id; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleName(m.id) }}</strong><small>{{ moduleHint(m.id) }}</small></span></button></div>
+      <div v-for="group in moduleGroups" :key="group.title" class="module-group"><h3>{{ group.title }}</h3><button v-for="m in group.modules" :key="`${m.id}@${m.version}`" class="module" :data-module-id="m.id" :data-module-version="m.version" :title="moduleVersionLabel(m)" draggable="true" @dragstart="e => e.dataTransfer?.setData('text/plain', JSON.stringify({ id: m.id, version: m.version }))" @click="pendingModule = { id: m.id, version: m.version }; message = '点击画布空白处放置模块。'"><span class="module-icon">＋</span><span><strong>{{ moduleLabel(m) }}</strong><small>{{ moduleHint(m.id, m.version) }} · {{ m.version }}</small></span></button></div>
     </div>
     <div class="node-library-tools" role="region" aria-label="声层与操作提示" tabindex="0">
       <div class="layer-panel"><div class="section-label">声层</div><p class="layer-hint">新节点放入「{{ activeLayerLabel }}」。</p><ul class="layer-list"><li v-for="layer in layers" :key="layer.id" :data-layer-id="layer.id" :data-layer-locked="layer.locked" :class="{ active: layer.id === activeLayerId, solo: layer.id === soloLayerId }"><button type="button" class="layer-pick" :aria-pressed="layer.id === activeLayerId" @click="activeLayerId = layer.id"><strong>{{ layer.name }}</strong><small>{{ layerNodeCount(layer.id) }} 个节点</small></button><button type="button" class="layer-solo" :class="{ active: layer.id === soloLayerId }" :aria-pressed="layer.id === soloLayerId" @click="toggleSolo(layer.id)">{{ layer.id === soloLayerId ? '独奏中' : '独奏' }}</button><button type="button" class="layer-lock" :class="{ active: layer.locked }" :aria-pressed="layer.locked" @click="toggleLayerLock(layer)">{{ layer.locked ? '解锁' : '锁定' }}</button></li></ul><div class="layer-add"><input v-model="newLayerName" type="text" maxlength="40" placeholder="新声层名称" aria-label="新声层名称" @keydown.enter.prevent="addLayer"><button type="button" @click="addLayer">添加声层</button></div><p class="layer-note">独奏只改变试听，不修改工程、修订或导出。</p></div><div class="tip"><b>操作提示</b><p>按住右键拖动画布；滚轮以鼠标位置为中心缩放。左键点节点选中，空白处拖动框选。右键节点打开菜单；Ctrl+C 复制、Ctrl+V 粘贴、Del 删除选区。拖动标题移动节点，拖动圆点连接端口。Ctrl+Z 撤销，Ctrl+Y 重做；焦点在输入框时使用系统撤销。</p></div>
@@ -2949,11 +3573,11 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
   </aside>
   <section class="workspace"><div class="workspace-head"><div><div class="section-label">PATCH / 01</div><h2>声音路径</h2></div><span class="badge" :class="{ warning: !graph?.output }">{{ graph?.output ? '输出已选择' : '输出未连接' }} · {{ zoomLabel }}</span></div>
   <div ref="viewport" class="canvas-scroll" :class="{ panning }" :style="canvasBackground" @pointerdown="onViewportPointerDown" @contextmenu.prevent @wheel.prevent="onWheel" @lostpointercapture="stopPan" @dragover.prevent @drop="dropModule" @click="placeModule"><div ref="canvas" class="canvas" :style="{ transform: canvasTransform }"><svg class="wires" width="100%" height="100%"><g v-for="c in connections" :key="c.id"><path :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))"/><path class="wire-hit" :d="path(coords(c.from.nodeId, 'out', c.from.portId), coords(c.to.nodeId, 'in', c.to.portId))" @click.stop="disconnect(c.id)"/></g><g v-if="graph?.output"><path :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))"/><path class="wire-hit" :d="path(coords(graph.output.nodeId, 'out', graph.output.portId), coords('$output', 'in', 'audioIn'))" @click.stop="disconnect('$output')"/></g><g v-if="agentDraft" class="draft-wires"><path v-for="c in agentDraftConnections" :key="`draft-${c.id}`" class="draft-wire" :class="{ 'replay-active': agentReplayActive?.connectionId === c.id }" :d="path(draftCoords(c.from.nodeId, 'out'), draftCoords(c.to.nodeId, 'in'))"/><path v-if="agentDraft.draft.output" class="draft-wire draft-output" :class="{ 'replay-active': agentReplayActive?.kind === 'output' }" :d="path(draftCoords(agentDraft.draft.output.nodeId, 'out'), draftCoords('$output', 'in'))"/></g><path v-if="wireDrag" class="drag-wire" :d="path(coords(wireDrag.from.nodeId, 'out', wireDrag.from.portId), wireDrag.point)"/><rect v-if="marqueeRect" class="marquee" :x="marqueeRect.x" :y="marqueeRect.y" :width="marqueeRect.width" :height="marqueeRect.height"/></svg>
-    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), selected: selectedSet.has(node.id), 'draft-changed': agentDraftChangedNodeIds.has(node.id), 'replay-parameter': agentReplayActive?.kind === 'parameter' && agentReplayActive.nodeId === node.id }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: node.moduleId === 'anae.mixer' ? `${mixerCardHeight(node)}px` : node.moduleId === 'anae.gain' ? '232px' : '155px' }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
+    <article v-for="node in graph?.nodes" :key="node.id" class="node" :data-node-id="node.id" :data-module-id="node.moduleId" :data-module-version="node.moduleVersion" :data-layer-id="node.layerId" :class="{ locked: node.locked === true, 'layer-locked': layerLocked(node), 'call-node': node.moduleId.startsWith('anae.subgraph.'), selected: selectedSet.has(node.id), 'draft-changed': agentDraftChangedNodeIds.has(node.id), 'replay-parameter': agentReplayActive?.kind === 'parameter' && agentReplayActive.nodeId === node.id }" :style="{ left: `${positions[node.id]?.x ?? 20}px`, top: `${positions[node.id]?.y ?? 20}px`, minHeight: `${nodeCardHeight(node)}px` }" @pointerdown="selectNode($event, node.id)" @contextmenu="openNodeMenu($event, node.id)">
       <div class="node-top" @pointerdown="beginNode($event, node.id)"><span>{{ label(node.id) }}</span><span v-if="agentDraftChangedNodeIds.has(node.id)" class="draft-change-badge" title="草稿会修改此节点的参数">草稿改参</span><span class="node-tools"><button class="node-lock" type="button" :class="{ active: node.locked === true }" :disabled="layerLocked(node)" :aria-label="`${node.locked === true ? '解锁' : '锁定'} ${label(node.id)}`" :aria-pressed="node.locked === true" :title="layerLocked(node) ? '声层已锁定' : ''" @pointerdown.stop @click.stop="toggleNodeLock(node)">{{ node.locked === true ? '解锁' : '锁定' }}</button><button class="node-delete" type="button" :aria-label="`删除 ${label(node.id)}`" @pointerdown.stop @click.stop="removeNode(node.id)">删除</button><span>⋮⋮</span></span></div>
-      <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ moduleName(node.moduleId) }} · {{ node.id }} · {{ nodeLayerLabel(node) }}声层{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
+      <small v-if="node.moduleId === 'anae.sample-player'" class="sample-label">{{ sampleLabel(node) }} <button type="button" class="sample-rebind" :disabled="node.locked === true || layerLocked(node)" @pointerdown.stop @click.stop="chooseRebind(node.id)">绑定素材</button></small><small class="node-id">{{ nodeModuleName(node) }} · {{ node.id }} · {{ nodeLayerLabel(node) }}声层{{ node.locked === true ? ' · 已锁定' : '' }}{{ layerLocked(node) ? ' · 声层锁定' : '' }}</small>
       <template v-if="defFor(node.moduleId, node.moduleVersion)">
-        <div class="ports" :class="{ mixer: node.moduleId === 'anae.mixer' }">
+        <div class="ports" :style="{ top: `${portBlockTopFor(node.moduleId)}px` }" :class="{ mixer: node.moduleId === 'anae.mixer', rows: node.moduleId !== 'anae.mixer' }">
           <template v-if="node.moduleId === 'anae.mixer'">
             <span v-for="(port, index) in nodeInputs(node)" :key="port.id" class="mixer-port" :style="{ top: `${index * 22}px` }"><button class="port in" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 输入 ${port.id}`"></button><span class="port-text">{{ port.id }}</span></span>
             <span class="mixer-control" :style="{ top: `${inputCount(node) * 22}px` }">
@@ -2961,15 +3585,22 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
               <button v-if="inputCount(node) > 1" type="button" class="mixer-button remove" :aria-label="`减少${label(node.id)}的输入`" @pointerdown.stop @click.stop="removeMixerInput(node.id)">− 减少输入</button>
               <span class="mixer-count">{{ inputCount(node) }}/{{ mixerMaxInputs }}</span>
             </span>
+            <span v-for="row in outputPortRows(node)" :key="`out-${row.port.id}`" class="out-label">输出<button class="port out" :aria-label="`${label(node.id)} 输出 ${row.port.id}`" @pointerdown="beginWire($event, node.id, row.port.id)"></button></span>
           </template>
           <template v-else>
-            <span v-for="port in nodeInputs(node).filter(item => item.kind === 'audio')" :key="port.id"><button class="port in" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 输入 ${port.id}`"></button>输入</span>
-            <span v-for="(port, index) in nodeInputs(node).filter(item => item.kind === 'control')" :key="port.id" class="control-port" :style="{ top: `${96 + index * 20}px` }"><button class="port in control" :data-input-node="node.id" :data-input-port="port.id" :aria-label="`${label(node.id)} 控制输入 ${port.id}`"></button><span class="control-text">{{ controlPortLabel(port.id) }}</span></span>
-            <span v-for="(port, index) in nodeInputs(node).filter(item => item.kind === 'event')" :key="port.id" class="event-port" :style="{ top: `${96 + index * 20}px` }" :data-event-node="node.id" :data-event-port="port.id">{{ eventAction(port.id) }}</span>
+            <span v-for="row in inputPortRows(node)" :key="`in-${row.port.id}`" class="port-row" :class="`port-row-${row.port.kind}`" :style="{ top: `${row.row * 22}px` }">
+              <button class="port in" :class="{ control: row.port.kind === 'control', event: row.port.kind === 'event' }" :data-input-node="node.id" :data-input-port="row.port.id" :aria-label="`${label(node.id)} ${row.port.kind === 'audio' ? '输入' : row.port.kind === 'control' ? '控制输入' : '事件输入'} ${row.port.id}`"></button>
+              <span v-if="row.port.kind === 'audio'" class="port-text">输入</span>
+              <span v-else-if="row.port.kind === 'control'" class="control-text">{{ controlPortLabel(row.port.id) }}</span>
+              <span v-else class="event-port" :data-event-node="node.id" :data-event-port="row.port.id">{{ eventAction(row.port.id) }}</span>
+            </span>
+            <span v-for="row in outputPortRows(node)" :key="`out-${row.port.id}`" class="port-row out-row" :style="{ top: `${row.row * 22}px` }">
+              <span class="out-text">输出</span>
+              <button class="port out" :aria-label="`${label(node.id)} 输出 ${row.port.id}`" @pointerdown="beginWire($event, node.id, row.port.id)"></button>
+            </span>
           </template>
-          <span v-for="port in defFor(node.moduleId, node.moduleVersion)!.outputs" :key="port.id" class="out-label">输出<button class="port out" :aria-label="`${label(node.id)} 输出 ${port.id}`" @pointerdown="beginWire($event, node.id, port.id)"></button></span>
         </div>
-        <label v-for="p in nodeParameters(node)" :key="p.id" class="parameter"><span>{{ parameterLabel(node, p.id) }} <small>{{ parameterUnit(node, p) }}</small></span><div class="param-controls"><input type="range" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}滑杆`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @input="sliderInput($event, node.id, p.id)" @change="parameter($event, node.id, p.id, p)"><input type="number" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}数值`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @change="parameter($event, node.id, p.id, p)"></div><small v-if="errors[`${node.id}:${p.id}`]" class="error">{{ errors[`${node.id}:${p.id}`] }}</small></label>
+        <label v-for="(p, index) in nodeParameters(node)" :key="p.id" class="parameter" :style="firstParameterStyle(node, index)"><span>{{ parameterLabel(node, p.id) }} <small>{{ parameterUnit(node, p) }}</small></span><div class="param-controls"><input type="range" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}滑杆`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @input="sliderInput($event, node.id, p.id)" @change="parameter($event, node.id, p.id, p)"><input type="number" :aria-label="`${label(node.id)} ${parameterLabel(node, p.id)}数值`" :min="p.minimum" :max="p.maximum" :step="parameterStep(node, p)" :value="displayed(node.id, p.id, node.parameters[p.id])" :disabled="node.locked === true || layerLocked(node)" @change="parameter($event, node.id, p.id, p)"></div><small v-if="errors[`${node.id}:${p.id}`]" class="error">{{ errors[`${node.id}:${p.id}`] }}</small></label>
         <div v-if="node.moduleId === 'anae.gain'" class="envelope-editor" :class="{ locked: envelopeLocked(node) }">
           <div class="envelope-head"><span>增益包络 <small>{{ envelopeSummary(node) }}</small></span>
             <button v-if="gainEnvelope(node) === undefined" type="button" class="envelope-add" :aria-label="`为${label(node.id)}添加增益包络`" :disabled="envelopeLocked(node)" @pointerdown.stop @click.stop="addGainEnvelope(node)">加包络</button>
@@ -3141,6 +3772,7 @@ onBeforeUnmount(() => { stop(); stopAgentPreview(); closePreviewContext(); windo
     </div>
     <p v-if="nodeParameters(detailsNode).length === 0 && detailsNode.moduleId !== 'anae.mixer'" class="details-empty">此模块没有可调参数，声音由模块类型和接线决定。</p>
   </aside>
+  <SubgraphPanel v-if="subgraphPanelOpen" :tab="subgraphPanelTab" :definitions="trialDefinitions" :facts="panelFacts" :instances="panelInstances" :editing="editingDefinition" :input-targets="panelTargets" :output-targets="panelOutputTargets" :parameter-targets="panelParameterTargets" :sample-rows="panelSampleRows" :message="panelMessage" @update:tab="subgraphPanelTab = $event" @close="subgraphPanelOpen = false" @enter="enterSubgraph" @export-definition="exportDefinitionFile" @delete-definition="deleteDefinition" @select-instance="selectInstance" @save-definition="exitSubgraph(true)" @discard-definition="exitSubgraph(false)" @add-port="handlePanelPort" @remove-port="removeDefinitionPort" @add-parameter="handlePanelParameter" @remove-parameter="removePublicParameter" @bind-sample="chooseDefinitionSample" @clear-sample="clearDefinitionSample" />
   <div v-if="contextMenu" class="context-menu" role="menu" :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }" @pointerdown.stop @contextmenu.prevent>
     <div class="context-title">{{ label(contextMenu.nodeId) }}</div>
     <button type="button" role="menuitem" @click="openDetailsFromMenu">节点详情</button>

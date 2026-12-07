@@ -37,3 +37,22 @@ M2-R 让内建节点、第三方插件和子图共用模块发现。子图身份
 保留 0.1.0 波形插件和现有 `createNode` 调用。计划阶段由适配器将原定义与后端绑定解析到精确版本。子图的能力需求从依赖推导，不能仅凭描述字段声明某个后端可运行。通用原生效果工厂和跨语言 ABI 在有实际后端用例后评审。二进制兼容性、资源权限、实时线程及钩子生命周期按宿主测试。
 
 新的清单字段若会被旧版封闭 Schema 拒绝，应发布独立契约版本。签署同一变更时同步 Schema、类型、样例和测试。验证传统波形注册、子图查询、依赖解析失败、兼容性诊断、实际声音及卸载资源。 [SoundGraph 规范草案](soundgraph.md) · [ADR 0004](../adr/0004-soundgraph-ir-and-execution.md)
+
+## 统一目录候选：内建、插件与子图（M2-R-14，2026-12-06）
+
+M2-R-14 增加公共 `listUnifiedModuleCatalog({ modules?, plugins?, subgraphDefinitions?, backendId?, conditions?, behaviors? })`，
+从同一入口按精确 `id@version` 发现三类模块，并保持四层信息分离：
+
+- `structure`：端口、参数、内部结构（子图节点/连线数、精确依赖、采样内容 ID）；
+- `declared`：插件 `PluginManifest` 声明的 backend ID、realtime/offline、category；内建与子图未声明时返回 `null`/空数组，不推断；
+- `measured`：与 `listModuleCatalog`/`queryModuleBehavior` 同一答案（状态、证据 ID、测量范围、限制、diagnostic、behavior）；
+  子图条目固定为 `status: "structural"`，`evidenceIds` 为空、`behavior` 为 `null`，不得伪造或借用实测证据；
+- `labels`：description、behavior role 与主观标签（`builtin`/`plugin`/`subgraph` 及插件 category）。
+
+目录默认内建模块清单是宿主注册表的只读镜像（24 个模块 ID / 25 个版本定义 + 随附波形插件 3 个），插件模块经
+manifest 声明；子图条目从定义推导。评审问题包括镜像归属（建议 M2-R-10 起由应用改为从公共列表注册）与
+`structural` 状态命名。提案见 [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md)。
+
+## 第三批评审结论
+
+Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 [评审记录](../development/m2-r-third-batch-closeout-review.md)

@@ -9,6 +9,18 @@ export {
 } from "./query.ts";
 export { builtinModuleBehaviors } from "./module-behaviors.ts";
 
+// M2-R-14 candidate: public subgraph authoring, document, v4 project, unified
+// catalog and layered query SDK. All additive; the existing preview engine and
+// query entry points keep their approved behavior.
+export * from "./subgraph-types.ts";
+export * from "./subgraph-authoring.ts";
+export * from "./subgraph-document.ts";
+export * from "./project-v4.ts";
+export * from "./subgraph-query.ts";
+export * from "./module-discovery.ts";
+export * from "./wav-decode.ts";
+export * from "./subgraph-workspace.ts";
+
 // M2-R-09: catalog view over the registered NodeDefinition list, backed by the
 // same queryModuleBehavior() call an external consumer can make directly.
 export {

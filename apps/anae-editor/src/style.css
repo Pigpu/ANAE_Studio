@@ -351,3 +351,53 @@
 .agent-rhythm{display:grid;gap:4px;padding:8px;border:1px solid #3c5150;border-radius:6px;background:#16211f}
 .agent-rhythm.complete{color:#b8e0cf}
 .agent-rhythm.missing-control,.agent-rhythm.missing-motion{color:#f3c98b}
+
+/* M2-R-10 canvas port rows: one occupied 22px row per external port, shared by
+   audio, control and event inputs and by stacked call-node outputs. The first
+   row centre stays 80px below the card top, so existing single-row cards keep
+   their wire geometry. */
+.ports.rows{display:block;padding:0}
+.port-row{position:absolute;left:0;right:0;height:22px;display:flex;align-items:center;font-size:10px;color:#b1c5bb;pointer-events:none}
+.port-row .port-text{margin-left:14px}
+.port-row .control-text{margin-left:26px;color:#c8b8e6}
+.port-row .port.in.control{background:#c3aef0;box-shadow:0 0 0 1px #c3aef0}
+.port-row .port.in.event{background:#e0b98a;box-shadow:0 0 0 1px #e0b98a}
+.port-row .event-port{position:static;left:auto;margin-left:26px;font-size:10px;color:#e0b98a;border:1px solid #6a5233;border-radius:4px;padding:1px 6px;background:#2a2118;pointer-events:none}
+.port-row.out-row .out-text{margin-left:auto;margin-right:14px}
+
+/* Hidden file inputs: the open/material inputs use .open-input; the definition
+   input needs the same treatment or the raw chooser shows in the header. */
+.definition-input{display:none}
+
+/* M2-R-10 subgraph panel, editing badge and entry buttons. */
+.editing-badge{background:#3a2f20;border-color:#c9a66b;color:#f2d59a}
+.subgraph-panel{position:fixed;left:248px;top:92px;bottom:18px;z-index:35;width:360px;overflow:auto;padding:16px;border:1px solid #4b6259;border-radius:10px;background:#1a2428f5;box-shadow:0 18px 40px #0009;backdrop-filter:blur(6px);font-size:12px;color:#dce9e3}
+.subgraph-panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.subgraph-panel-head h2{margin:5px 0 0;font-size:16px}
+.subgraph-panel-close{padding:4px 9px;border:1px solid #45545a;border-radius:5px;background:#232e33;color:#dce9e3;font-size:11px}
+.subgraph-tabs{display:flex;gap:6px;margin-top:12px;border-bottom:1px solid #35474b;padding-bottom:8px}
+.subgraph-tab{padding:5px 9px;border:1px solid #45545a;border-radius:5px;background:#223034;color:#cfe0d8;font-size:11px}
+.subgraph-tab.active{background:#a8e3c8;border-color:#a8e3c8;color:#102b20;font-weight:700}
+.subgraph-tab:disabled{opacity:.45;cursor:not-allowed}
+.subgraph-panel-message{margin-top:10px;padding:7px 9px;border:1px solid #48675b;border-radius:5px;background:#1a2a25;color:#bcd6ca;font-size:11px;line-height:1.6}
+.subgraph-section{margin-top:12px}
+.subgraph-empty{color:#8fa39c;line-height:1.7;margin-top:8px}
+.subgraph-definition-row,.subgraph-instance-row{margin-top:8px;padding:8px 9px;border:1px solid #35474b;border-radius:6px;background:#1d292d}
+.subgraph-definition-main strong,.subgraph-instance-main strong{display:block;color:#9ad9c0;font-size:11px;word-break:break-all}
+.subgraph-definition-main small,.subgraph-instance-main small{display:block;color:#93a8a1;font-size:10px;margin-top:3px;line-height:1.5}
+.subgraph-definition-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.subgraph-definition-actions button,.subgraph-instance-row button,.subgraph-editing-actions button,.subgraph-port-form button,.subgraph-parameter-form button,.subgraph-sample-row button{padding:4px 8px;border:1px solid #4d7062;border-radius:4px;background:#223034;color:#bfe9d6;font-size:10px}
+.subgraph-definition-actions .delete-definition{border-color:#7e554b;color:#ffd0c4}
+.subgraph-editing-head strong{display:block;color:#f2d59a;font-size:12px;word-break:break-all}
+.subgraph-editing-head small{display:block;color:#9aada6;margin-top:3px;line-height:1.5}
+.subgraph-block{margin-top:12px;padding-top:9px;border-top:1px solid #2f4044}
+.subgraph-block h3{margin:0 0 6px;font-size:11px;color:#c7dfd3;letter-spacing:.04em}
+.subgraph-port-row,.subgraph-parameter-row,.subgraph-sample-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;color:#c9d8cf;font-size:10px;line-height:1.5;word-break:break-all}
+.subgraph-port-form,.subgraph-parameter-form{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.subgraph-port-form select,.subgraph-parameter-form select,.subgraph-port-form input,.subgraph-parameter-form input{max-width:100%;padding:4px 5px;border:1px solid #4d605f;border-radius:4px;background:#111b1e;color:#e8f2ee;font-size:10px}
+.subgraph-note{display:block;color:#8fa49c;font-size:10px;margin-top:5px;line-height:1.6}
+.subgraph-editing-actions{display:flex;gap:8px;margin-top:14px;padding-top:10px;border-top:1px solid #35474b}
+.subgraph-editing-actions .save-definition{background:#a8e3c8;border-color:#a8e3c8;color:#102b20;font-weight:700}
+
+/* Hidden internal-sample slot chooser (separate class so probes can target it). */
+.slot-input{display:none}

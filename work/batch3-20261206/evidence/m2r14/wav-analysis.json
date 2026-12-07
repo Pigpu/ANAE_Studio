@@ -1,0 +1,1548 @@
+{
+  "schema": "anae-m2r-14-wav-analysis/v1",
+  "device": "Chrome offline 48 kHz mono (work/m2-r-07-09/tools/render.mjs)",
+  "inputs": {
+    "renderResults": "wav/results.json",
+    "cases": "examples/subgraph-sdk/out/cases.json",
+    "eventTrace": "examples/subgraph-sdk/out/event-traces.json",
+    "sdkReport": "examples/subgraph-sdk/out/sdk-report.json"
+  },
+  "allPassed": true,
+  "totals": {
+    "checks": 180,
+    "passed": 180,
+    "failed": 0,
+    "cases": 21
+  },
+  "caseHashes": {
+    "a-source": {
+      "sha256": "eff98a4fb0d65a5e4f720bb4256e7b4d15b2a5b740c61c0dc2ff21119b303856",
+      "frames": 14400,
+      "peak": 0.399993896484375,
+      "rms": 0.27776787827208677
+    },
+    "b-flat": {
+      "sha256": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f",
+      "frames": 24000,
+      "peak": 0.496246337890625,
+      "rms": 0.3464910359288466
+    },
+    "b-wrapped": {
+      "sha256": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f",
+      "frames": 24000,
+      "peak": 0.496246337890625,
+      "rms": 0.3464910359288466
+    },
+    "c-shared-control": {
+      "sha256": "67ed71aad49b03165eae58b98e4fbf056d8c5b96cf7cc01c289e616108c09476",
+      "frames": 24000,
+      "peak": 0.29998779296875,
+      "rms": 0.1724581213126841
+    },
+    "c-independent-control": {
+      "sha256": "67ed71aad49b03165eae58b98e4fbf056d8c5b96cf7cc01c289e616108c09476",
+      "frames": 24000,
+      "peak": 0.29998779296875,
+      "rms": 0.1724581213126841
+    },
+    "d-flat": {
+      "sha256": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6",
+      "frames": 24000,
+      "peak": 0.5,
+      "rms": 0.28743024621075636
+    },
+    "d-wrapped": {
+      "sha256": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6",
+      "frames": 24000,
+      "peak": 0.5,
+      "rms": 0.28743024621075636
+    },
+    "e-in-flat": {
+      "sha256": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.26488947058106765
+    },
+    "e-in-wrapped": {
+      "sha256": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.26488947058106765
+    },
+    "e-out-flat": {
+      "sha256": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.26488947058106765
+    },
+    "e-out-wrapped": {
+      "sha256": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.26488947058106765
+    },
+    "f-flat": {
+      "sha256": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c",
+      "frames": 14400,
+      "peak": 0.399139404296875,
+      "rms": 0.24498360718359893
+    },
+    "f-wrapped": {
+      "sha256": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c",
+      "frames": 14400,
+      "peak": 0.399139404296875,
+      "rms": 0.24498360718359893
+    },
+    "g-nested": {
+      "sha256": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3",
+      "frames": 14400,
+      "peak": 0.399993896484375,
+      "rms": 0.2777566831587857
+    },
+    "g-direct": {
+      "sha256": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3",
+      "frames": 14400,
+      "peak": 0.399993896484375,
+      "rms": 0.2777566831587857
+    },
+    "h-sample-combined": {
+      "sha256": "8cc943fd3388171e6467c2812f4564736c9c38060e5d253299f312266a64b843",
+      "frames": 21600,
+      "peak": 0.3662109375,
+      "rms": 0.20883151421126572
+    },
+    "h-sample-single": {
+      "sha256": "df2bb6c0a51842e331347d63031e3e77ee3dbe7fc54b2b5a4d688fc55b8250e7",
+      "frames": 21600,
+      "peak": 0.18310546875,
+      "rms": 0.10441575739876417
+    },
+    "i-combined": {
+      "sha256": "1e8be1f2558aa1b3c8fcb786ec601cae86f358728793d24ff76c1ae221cb845c",
+      "frames": 21600,
+      "peak": 0.76239013671875,
+      "rms": 0.3952408413375708
+    },
+    "i-a": {
+      "sha256": "c1a84ecc39ab951c418cb01f0e63e710f4e5932873f049ab24f8830051ba980e",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.2794864148899763
+    },
+    "i-b": {
+      "sha256": "6b3e11188a8c7b02ef9cd453778be26a705793ae186188d09160a15b518abb29",
+      "frames": 21600,
+      "peak": 0.399993896484375,
+      "rms": 0.279468350752849
+    },
+    "combined": {
+      "sha256": "abebadfac3953d62820b0eece0eb03821ddd735339daaff1556c00280898a0a8",
+      "frames": 28800,
+      "peak": 0.146484375,
+      "rms": 0.06072264450846326
+    }
+  },
+  "checks": [
+    {
+      "case": "a-source",
+      "check": "rendered",
+      "ok": true,
+      "actual": "eff98a4fb0d65a5e4f720bb4256e7b4d15b2a5b740c61c0dc2ff21119b303856",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "a-source",
+      "check": "frames",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "a-source",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "a-source",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "a-source",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "a-source",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "a-source",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "b-flat",
+      "check": "rendered",
+      "ok": true,
+      "actual": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "b-flat",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "b-flat",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "b-flat",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "b-flat",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.496246337890625,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "b-flat",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.496246337890625,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "b-flat",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "b-wrapped",
+      "check": "rendered",
+      "ok": true,
+      "actual": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "b-wrapped",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "b-wrapped",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "b-wrapped",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "b-wrapped",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.496246337890625,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "b-wrapped",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.496246337890625,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "b-wrapped",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "b-wrapped",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f",
+        "other": "ba8e074df04c357160dee20e7b482e9304fc7b111107133e204f1b88f8f0501f"
+      },
+      "expected": "same sha256 as b-flat"
+    },
+    {
+      "case": "c-shared-control",
+      "check": "rendered",
+      "ok": true,
+      "actual": "67ed71aad49b03165eae58b98e4fbf056d8c5b96cf7cc01c289e616108c09476",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "c-shared-control",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "c-shared-control",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "c-shared-control",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "c-shared-control",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.29998779296875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "c-shared-control",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.29998779296875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "c-shared-control",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "c-shared-control",
+      "check": "modulationRatio",
+      "ok": true,
+      "actual": 1.813,
+      "expected": ">= 1.2"
+    },
+    {
+      "case": "c-independent-control",
+      "check": "rendered",
+      "ok": true,
+      "actual": "67ed71aad49b03165eae58b98e4fbf056d8c5b96cf7cc01c289e616108c09476",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "c-independent-control",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "c-independent-control",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "c-independent-control",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "c-independent-control",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.29998779296875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "c-independent-control",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.29998779296875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "c-independent-control",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "c-independent-control",
+      "check": "modulationRatio",
+      "ok": true,
+      "actual": 1.813,
+      "expected": ">= 1.2"
+    },
+    {
+      "case": "d-flat",
+      "check": "rendered",
+      "ok": true,
+      "actual": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "d-flat",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "d-flat",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "d-flat",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "d-flat",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.5,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "d-flat",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.5,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "d-flat",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "d-flat",
+      "check": "modulationRatio",
+      "ok": true,
+      "actual": 1.813,
+      "expected": ">= 1.2"
+    },
+    {
+      "case": "d-wrapped",
+      "check": "rendered",
+      "ok": true,
+      "actual": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "d-wrapped",
+      "check": "frames",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "d-wrapped",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "d-wrapped",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "d-wrapped",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.5,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "d-wrapped",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.5,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "d-wrapped",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 24000,
+      "expected": 24000
+    },
+    {
+      "case": "d-wrapped",
+      "check": "modulationRatio",
+      "ok": true,
+      "actual": 1.813,
+      "expected": ">= 1.2"
+    },
+    {
+      "case": "d-wrapped",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6",
+        "other": "e2e22edfef2c98cbab97a662300c102d9dbe868dc7188723024f39d436f909f6"
+      },
+      "expected": "same sha256 as d-flat"
+    },
+    {
+      "case": "e-in-flat",
+      "check": "rendered",
+      "ok": true,
+      "actual": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "e-in-flat",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-in-flat",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "e-in-flat",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "e-in-flat",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "e-in-flat",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "e-in-flat",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-in-flat",
+      "check": "silentBeforeEvent",
+      "ok": true,
+      "actual": 0,
+      "expected": "< 0.01 in first 2160 frames"
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "rendered",
+      "ok": true,
+      "actual": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "silentBeforeEvent",
+      "ok": true,
+      "actual": 0,
+      "expected": "< 0.01 in first 2160 frames"
+    },
+    {
+      "case": "e-in-wrapped",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+        "other": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016"
+      },
+      "expected": "same sha256 as e-in-flat"
+    },
+    {
+      "case": "e-out-flat",
+      "check": "rendered",
+      "ok": true,
+      "actual": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "e-out-flat",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-out-flat",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "e-out-flat",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "e-out-flat",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "e-out-flat",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "e-out-flat",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-out-flat",
+      "check": "silentBeforeEvent",
+      "ok": true,
+      "actual": 0,
+      "expected": "< 0.01 in first 2160 frames"
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "rendered",
+      "ok": true,
+      "actual": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "silentBeforeEvent",
+      "ok": true,
+      "actual": 0,
+      "expected": "< 0.01 in first 2160 frames"
+    },
+    {
+      "case": "e-out-wrapped",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016",
+        "other": "a9988298b203e6e6f27bffb7bbdf113d578cf48810e8774edc52b0be652c2016"
+      },
+      "expected": "same sha256 as e-out-flat"
+    },
+    {
+      "case": "f-flat",
+      "check": "rendered",
+      "ok": true,
+      "actual": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "f-flat",
+      "check": "frames",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "f-flat",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "f-flat",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "f-flat",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399139404296875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "f-flat",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399139404296875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "f-flat",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "f-wrapped",
+      "check": "rendered",
+      "ok": true,
+      "actual": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "f-wrapped",
+      "check": "frames",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "f-wrapped",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "f-wrapped",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "f-wrapped",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399139404296875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "f-wrapped",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399139404296875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "f-wrapped",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "f-wrapped",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c",
+        "other": "d9d79eb342ac6a44cf9ba457a4cbf01c1123f02e6faeac8c93d9a110f798166c"
+      },
+      "expected": "same sha256 as f-flat"
+    },
+    {
+      "case": "g-nested",
+      "check": "rendered",
+      "ok": true,
+      "actual": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "g-nested",
+      "check": "frames",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "g-nested",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "g-nested",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "g-nested",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "g-nested",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "g-nested",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "g-nested",
+      "check": "wavIdenticalTo",
+      "ok": true,
+      "actual": {
+        "self": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3",
+        "other": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3"
+      },
+      "expected": "same sha256 as g-direct"
+    },
+    {
+      "case": "g-direct",
+      "check": "rendered",
+      "ok": true,
+      "actual": "222201f397fc73f1fa3d6ce90254b12959ca226851024a725715ba9ee7d6fda3",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "g-direct",
+      "check": "frames",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "g-direct",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "g-direct",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "g-direct",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "g-direct",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "g-direct",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 14400,
+      "expected": 14400
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "rendered",
+      "ok": true,
+      "actual": "8cc943fd3388171e6467c2812f4564736c9c38060e5d253299f312266a64b843",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.3662109375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.3662109375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "h-sample-single",
+      "check": "rendered",
+      "ok": true,
+      "actual": "df2bb6c0a51842e331347d63031e3e77ee3dbe7fc54b2b5a4d688fc55b8250e7",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "h-sample-single",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "h-sample-single",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "h-sample-single",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "h-sample-single",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.18310546875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "h-sample-single",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.18310546875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "h-sample-single",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-combined",
+      "check": "rendered",
+      "ok": true,
+      "actual": "1e8be1f2558aa1b3c8fcb786ec601cae86f358728793d24ff76c1ae221cb845c",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "i-combined",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-combined",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "i-combined",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "i-combined",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.76239013671875,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "i-combined",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.76239013671875,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "i-combined",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-a",
+      "check": "rendered",
+      "ok": true,
+      "actual": "c1a84ecc39ab951c418cb01f0e63e710f4e5932873f049ab24f8830051ba980e",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "i-a",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-a",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "i-a",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "i-a",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "i-a",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "i-a",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-b",
+      "check": "rendered",
+      "ok": true,
+      "actual": "6b3e11188a8c7b02ef9cd453778be26a705793ae186188d09160a15b518abb29",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "i-b",
+      "check": "frames",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "i-b",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "i-b",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "i-b",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "i-b",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.399993896484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "i-b",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 21600,
+      "expected": 21600
+    },
+    {
+      "case": "combined",
+      "check": "rendered",
+      "ok": true,
+      "actual": "abebadfac3953d62820b0eece0eb03821ddd735339daaff1556c00280898a0a8",
+      "expected": "one WAV per case"
+    },
+    {
+      "case": "combined",
+      "check": "frames",
+      "ok": true,
+      "actual": 28800,
+      "expected": 28800
+    },
+    {
+      "case": "combined",
+      "check": "sampleRateHz",
+      "ok": true,
+      "actual": 48000,
+      "expected": 48000
+    },
+    {
+      "case": "combined",
+      "check": "channels",
+      "ok": true,
+      "actual": 1,
+      "expected": 1
+    },
+    {
+      "case": "combined",
+      "check": "notClipped",
+      "ok": true,
+      "actual": 0.146484375,
+      "expected": "< 0.999"
+    },
+    {
+      "case": "combined",
+      "check": "nonSilent",
+      "ok": true,
+      "actual": 0.146484375,
+      "expected": "> 0.001"
+    },
+    {
+      "case": "combined",
+      "check": "decodedFramesMatch",
+      "ok": true,
+      "actual": 28800,
+      "expected": 28800
+    },
+    {
+      "case": "combined",
+      "check": "silentBeforeEvent",
+      "ok": true,
+      "actual": 0,
+      "expected": "< 0.01 in first 2160 frames"
+    },
+    {
+      "case": "h-sample-combined",
+      "check": "peakRatioTo",
+      "ok": true,
+      "actual": 2,
+      "expected": "1.6..2.4 vs h-sample-single"
+    },
+    {
+      "case": "i-combined",
+      "check": "sumOfComponents",
+      "ok": true,
+      "actual": {
+        "maxDeltaLsb": 1,
+        "differing": 6154,
+        "frames": 21600
+      },
+      "expected": "max <= 2 LSB and fewer than half the frames differ by rounding"
+    },
+    {
+      "case": "i-combined",
+      "check": "toneShare:220",
+      "ok": true,
+      "actual": 0.5,
+      "expected": ">= 0.1"
+    },
+    {
+      "case": "i-combined",
+      "check": "toneShare:330",
+      "ok": true,
+      "actual": 0.5,
+      "expected": ">= 0.1"
+    },
+    {
+      "case": "i-a",
+      "check": "singleInstanceTone",
+      "ok": true,
+      "actual": 0.999,
+      "expected": "target share >= 0.95"
+    },
+    {
+      "case": "i-b",
+      "check": "singleInstanceTone",
+      "ok": true,
+      "actual": 0.999,
+      "expected": "target share >= 0.95"
+    },
+    {
+      "case": "event-trace",
+      "check": "allPassed",
+      "ok": true,
+      "actual": true,
+      "expected": true
+    },
+    {
+      "case": "event-trace",
+      "check": "twoScheduledOpensAt0.05",
+      "ok": true,
+      "actual": 2,
+      "expected": 2
+    },
+    {
+      "case": "sdk-report",
+      "check": "aToICoverage",
+      "ok": true,
+      "actual": {
+        "A": [
+          "a-source",
+          "combined"
+        ],
+        "B": [
+          "b-flat",
+          "b-wrapped"
+        ],
+        "C": [
+          "c-shared-control",
+          "c-independent-control",
+          "combined"
+        ],
+        "D": [
+          "d-flat",
+          "d-wrapped",
+          "combined"
+        ],
+        "E": [
+          "e-in-flat",
+          "e-in-wrapped",
+          "e-out-flat",
+          "e-out-wrapped",
+          "combined"
+        ],
+        "F": [
+          "f-flat",
+          "f-wrapped",
+          "combined"
+        ],
+        "G": [
+          "g-nested",
+          "g-direct",
+          "combined"
+        ],
+        "H": [
+          "h-sample-combined",
+          "h-sample-single",
+          "combined"
+        ],
+        "I": [
+          "i-combined",
+          "i-a",
+          "i-b"
+        ]
+      },
+      "expected": "every letter A–I has at least one case"
+    },
+    {
+      "case": "sdk-report",
+      "check": "v4ReadOk",
+      "ok": true,
+      "actual": {
+        "readOk": true,
+        "assets": 1,
+        "definitions": 1,
+        "missingInternalSamples": [],
+        "sampleHandles": [
+          1
+        ],
+        "sampleContentIdentityMatches": true
+      },
+      "expected": "readOk true"
+    },
+    {
+      "case": "sdk-report",
+      "check": "sampleContentIdentity",
+      "ok": true,
+      "actual": true,
+      "expected": true
+    },
+    {
+      "case": "sdk-report",
+      "check": "combinedValidation",
+      "ok": true,
+      "actual": {
+        "combinedOk": true,
+        "error": null
+      },
+      "expected": "ok"
+    },
+    {
+      "case": "sdk-report",
+      "check": "sharedControlSingleSource",
+      "ok": true,
+      "actual": [
+        {
+          "connectionId": "lfo-a",
+          "sourceNodeId": "lfo",
+          "targetCallNodeId": "callA",
+          "parameterIds": [
+            "gain"
+          ]
+        },
+        {
+          "connectionId": "lfo-b",
+          "sourceNodeId": "lfo",
+          "targetCallNodeId": "callB",
+          "parameterIds": [
+            "gain"
+          ]
+        }
+      ],
+      "expected": "two shared links from lfo"
+    },
+    {
+      "case": "sdk-report",
+      "check": "independentControlTwoSources",
+      "ok": true,
+      "actual": [
+        {
+          "connectionId": "lfoA-a",
+          "sourceNodeId": "lfoA",
+          "targetCallNodeId": "callA",
+          "parameterIds": [
+            "gain"
+          ]
+        },
+        {
+          "connectionId": "lfoB-b",
+          "sourceNodeId": "lfoB",
+          "targetCallNodeId": "callB",
+          "parameterIds": [
+            "gain"
+          ]
+        }
+      ],
+      "expected": "two independent source node ids"
+    },
+    {
+      "case": "sdk-report",
+      "check": "definitionUpgradeDoesNotTouchOldCalls",
+      "ok": true,
+      "actual": {
+        "definitionPut": true,
+        "oldCallVersionUnaffected": "0.1.0",
+        "upgradeImpactAffectedCalls": [
+          "call"
+        ],
+        "upgradeBreakingDiagnostics": 0,
+        "upgradedCallVersion": "0.2.0",
+        "graphRevisionAfterUpgrade": 1,
+        "staleEditCode": "REVISION_CONFLICT",
+        "replayedEdit": true,
+        "undoOk": true,
+        "undoRestoredCallVersion": "0.1.0",
+        "undoRestoredRevision": {
+          "graphId": "example-transactions",
+          "graphRevision": 2,
+          "definitionRevision": 3
+        }
+      },
+      "expected": "old call stays 0.1.0 until explicit upgrade"
+    },
+    {
+      "case": "sdk-report",
+      "check": "staleEditRejected",
+      "ok": true,
+      "actual": "REVISION_CONFLICT",
+      "expected": "REVISION_CONFLICT"
+    },
+    {
+      "case": "sdk-report",
+      "check": "editReplayAndUndo",
+      "ok": true,
+      "actual": {
+        "replayed": true,
+        "undoOk": true,
+        "callVersion": "0.1.0",
+        "revision": {
+          "graphId": "example-transactions",
+          "graphRevision": 2,
+          "definitionRevision": 3
+        }
+      },
+      "expected": "replay recognised; undo restored the 0.1.0 call and published a monotonic new revision"
+    },
+    {
+      "case": "sdk-report",
+      "check": "subgraphCatalogStructuralOnly",
+      "ok": true,
+      "actual": "structural",
+      "expected": "structural"
+    }
+  ]
+}

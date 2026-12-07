@@ -1,10 +1,22 @@
 import type { Connection, GraphOperation, NodeDefinition, NodeInstance, SoundGraph, TimelineEvent } from "../../../packages/contracts/src/index.ts";
+import type { SubgraphDefinition } from "../../../packages/soundgraph/src/index.ts";
 import type { Point } from "./canvas-interaction.ts";
 import type { NodeNames } from "./project-file.ts";
 import type { SampleBindingSnapshot } from "./sample-history.ts";
 
 export interface LayoutSnapshot {
   readonly [nodeId: string]: Point;
+}
+
+/**
+ * M2-R-10: one catalog snapshot next to the graph operations. Wrapping,
+ * importing, deleting a definition, or saving an internally edited definition
+ * changes the exact-version catalog together with the graph; Ctrl+Z must undo
+ * both halves or neither.
+ */
+export interface CatalogSnapshot {
+  readonly before: readonly SubgraphDefinition[];
+  readonly after: readonly SubgraphDefinition[];
 }
 
 export interface HistoryEntry {
@@ -17,6 +29,7 @@ export interface HistoryEntry {
   bindingsBefore: SampleBindingSnapshot;
   bindingsAfter: SampleBindingSnapshot;
   explicitDuration?: { before: number | undefined; after: number | undefined };
+  catalog?: CatalogSnapshot;
   label: string;
 }
 

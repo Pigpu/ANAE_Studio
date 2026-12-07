@@ -1,0 +1,209 @@
+{
+  "schema": "anae-batch3-repair-delivery/v1",
+  "recordedAt": "2026-12-06T23:38:46+0800",
+  "repoRoot": "D:\\Intern\\ANAE\\sonic-kiln-starter\\work\\anae-batch3-20261206",
+  "remoteUrl": "https://github.com/cks-aoba/ANAE_Studio.git",
+  "branch": "soundgraph",
+  "baselineCommit": "faf624b9d0ac444f3c67ce5439b4658a795643cd",
+  "baselineCommitShort": "faf624b",
+  "gitHubSoundgraphAtStart": "faf624b9d0ac444f3c67ce5439b4658a795643cd",
+  "gitBinary": "unavailable; refs/status read with dulwich",
+  "notCommitted": true,
+  "notPushed": true,
+  "workingTree": {
+    "modifiedTracked": [
+      "apps/anae-editor/src/App.vue",
+      "apps/anae-editor/src/engine.ts",
+      "apps/anae-editor/src/history.ts",
+      "apps/anae-editor/src/module-palette.ts",
+      "apps/anae-editor/src/style.css",
+      "docs/PROGRESS.md",
+      "docs/STATUS.md",
+      "docs/contracts/core-sdk.md",
+      "docs/contracts/plugin-sdk.md",
+      "docs/contracts/soundgraph.md",
+      "docs/development/tasks/README.md",
+      "docs/development/tasks/plan/m2-r-soundgraph.md",
+      "packages/sdk/src/index.ts",
+      "tests/anae-editor/module-palette.test.ts"
+    ],
+    "modifiedTrackedCount": 14,
+    "newFiles": [
+      "apps/anae-editor/src/SubgraphPanel.vue",
+      "apps/anae-editor/src/definition-layouts.ts",
+      "apps/anae-editor/src/subgraph-adapter.ts",
+      "apps/anae-editor/src/subgraph-workspace.ts",
+      "docs/development/m2-r-third-batch-review.md",
+      "packages/sdk/src/builtin-modules.ts",
+      "packages/sdk/src/module-discovery.ts",
+      "packages/sdk/src/project-v4.ts",
+      "packages/sdk/src/subgraph-authoring.ts",
+      "packages/sdk/src/subgraph-document.ts",
+      "packages/sdk/src/subgraph-query.ts",
+      "packages/sdk/src/subgraph-types.ts",
+      "packages/sdk/src/subgraph-workspace.ts",
+      "packages/sdk/src/wav-decode.ts",
+      "tests/anae-editor/definition-layouts.test.ts",
+      "tests/anae-editor/public-subgraph-sdk.test.ts",
+      "tests/anae-editor/subgraph-adapter.test.ts",
+      "tests/anae-editor/subgraph-import-regression.test.ts",
+      "tests/anae-editor/subgraph-version-guards.test.ts",
+      "tests/anae-editor/subgraph-workspace.test.ts",
+      "tests/fixtures/handoff/m2r10-plan-mix-v4.soundgraph.json"
+    ],
+    "newFilesCount": 21,
+    "untrackedDirectories": [
+      "examples/subgraph-sdk/",
+      "work/batch3-20261206/"
+    ],
+    "batch3FileCount": 315
+  },
+  "cards": {
+    "M2-R-14": {
+      "status": "third-batch review: existing cases passed; 14b/14c repairs candidate complete",
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r14/",
+        "proposals/m2-r-14-public-subgraph-sdk.md"
+      ]
+    },
+    "M2-R-14a": {
+      "status": "current reader passed; old-reader default-save compatibility completed in 14c",
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r14/compat/"
+      ]
+    },
+    "M2-R-14b": {
+      "status": "candidate repair complete; waiting TL re-verification and Developer A review",
+      "source": [
+        "packages/sdk/src/subgraph-workspace.ts"
+      ],
+      "tests": [
+        "tests/anae-editor/subgraph-version-guards.test.ts"
+      ],
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r14b/",
+        "proposals/m2-r-14b-nested-version-guards.md"
+      ]
+    },
+    "M2-R-14c": {
+      "status": "candidate repair complete; waiting TL re-verification and Developer A review",
+      "source": [
+        "packages/sdk/src/project-v4.ts",
+        "packages/sdk/src/subgraph-types.ts",
+        "packages/sdk/src/subgraph-authoring.ts"
+      ],
+      "tests": [
+        "tests/anae-editor/public-subgraph-sdk.test.ts"
+      ],
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r14c/",
+        "proposals/m2-r-14c-preserve-v4-formats.md"
+      ]
+    },
+    "M2-R-10": {
+      "status": "existing 82 click checks passed; 10a layout round-trip repair candidate complete",
+      "source": [
+        "apps/anae-editor/src/App.vue",
+        "apps/anae-editor/src/subgraph-adapter.ts",
+        "apps/anae-editor/src/definition-layouts.ts"
+      ],
+      "tests": [
+        "tests/anae-editor/definition-layouts.test.ts",
+        "tests/anae-editor/subgraph-adapter.test.ts"
+      ],
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r10/"
+      ]
+    },
+    "M2-R-10a": {
+      "status": "candidate repair complete; waiting TL re-verification and Developer A review",
+      "source": [
+        "apps/anae-editor/src/definition-layouts.ts",
+        "apps/anae-editor/src/App.vue",
+        "packages/sdk/src/project-v4.ts"
+      ],
+      "tests": [
+        "tests/anae-editor/definition-layouts.test.ts"
+      ],
+      "evidence": [
+        "work/batch3-20261206/evidence/m2r10a/",
+        "proposals/m2-r-10a-definition-layouts.md"
+      ]
+    }
+  },
+  "docsModified": [
+    "docs/PROGRESS.md",
+    "docs/STATUS.md",
+    "docs/contracts/core-sdk.md",
+    "docs/contracts/plugin-sdk.md",
+    "docs/contracts/soundgraph.md",
+    "docs/development/tasks/README.md",
+    "docs/development/tasks/plan/m2-r-soundgraph.md"
+  ],
+  "verification": {
+    "node": {
+      "tests": 695,
+      "pass": 695,
+      "fail": 0
+    },
+    "pythonContracts": {
+      "tests": 11,
+      "result": "OK"
+    },
+    "contractsTscExit": 0,
+    "vueTscExit": 0,
+    "buildEditorExit": 0,
+    "m2r14b": {
+      "adaptedTlProbeChecks": 11,
+      "specialTests": 4,
+      "allPassed": true
+    },
+    "m2r14c": {
+      "fixedReaderMatrix": "12/12 allOk",
+      "chromePairs": 8,
+      "wavPairsByteIdentical": 8,
+      "allPassed": true
+    },
+    "m2r10a": {
+      "tlLayoutProbe": "82/82 allPassed",
+      "supplementChecks": 12,
+      "oldReadersAccepted": true,
+      "oldReaderSavePreservesLayout": false
+    },
+    "m2r14": {
+      "wavs": 21,
+      "checks": 180,
+      "allPassed": true,
+      "compat14a": "8/8 allOk"
+    },
+    "m2r10": {
+      "clickChecks": 82,
+      "allPassed": true
+    },
+    "firstBatch": {
+      "pairs": 21,
+      "allPassed": true,
+      "diffSamples": 0,
+      "wavs": 45,
+      "rejected": 3
+    },
+    "secondBatchRegression": [
+      "M1-06",
+      "M2-R-11",
+      "12a",
+      "13a",
+      "13b",
+      "13c",
+      "13d",
+      "13e",
+      "legacy-reader matrix"
+    ]
+  },
+  "notes": [
+    "Third-batch repairs are M2-R-14b, M2-R-14c and M2-R-10a, requested by the Tech Leader independent review.",
+    "Generated evidence/results under work/batch2-20261206 and work/m2-r-07-09 were restored to the baseline tree after regression; generated untracked WAV/render directories were removed.",
+    "13a/13b deterministic input WAVs are not committed; rebuild them before 13b analysis (13b depends on 13a render run1/run2 results).",
+    "The TL layout probe preserved=false is expected under multi-version isolation: old version 0.1.0 keeps (220,60), current version 0.1.3 restores (341,147).",
+    "No commit or push was performed; submit/push remains the Tech Leader responsibility after independent verification and Developer A review."
+  ]
+}

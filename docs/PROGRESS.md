@@ -1,3 +1,37 @@
+## M2-R 第三批公共契约批准
+
+- Developer A 批准公共 SDK、嵌套版本和撤销语义、默认保留 v4 旧定义格式，以及可选的子图内部布局字段。接受旧版 Studio 另存会丢失内部布局的兼容边界。 [评审记录](development/m2-r-third-batch-closeout-review.md)
+
+## 2026-12-07 · M2-R 第三批收尾独立复验
+
+- 独立复验四种跨入口撤销重投组合，旧命令均拒绝，声源保持 220 Hz。普通 Studio 直接另存和移动节点后另存均保留 0.1.0 定义，固定旧读者与当前 Studio 重开成功，WAV 一致。M2-R-14d、14e 技术复验通过。
+- Node 696/696、Python 契约 11/11、类型检查、构建、SDK、画布和前两批回归通过。第三批公共契约评审待确认。本批未提交、未推送，正式 M2-R-06 待前置。 [收尾独立复验](development/m2-r-third-batch-closeout-review.md)
+
+## 2026-12-07 · M2-R-14d／14e 进行中
+
+- 14d：文档入口登记图命令并在预检和提交时拒绝撤销过的 ID。`node --test --test-isolation=none tests/anae-editor/subgraph-version-guards.test.ts` 5/5，含四种入口组合、重放、状态不变和新 ID；多步撤销与 redo 未扩展。独立复验及契约评审待完成。
+- 14e：Studio 打开、会话和另存传递原始定义格式信息。真实浏览器无编辑另存后 0.1.0、素材数 1，固定发布读者和 Studio 重开成功，原文件哈希未变；原始与另存 WAV SHA-256 均为 `8c7c4dc9b740975fe93780053b09edca515a294854d007aa341358e3dd4cacb6`。证据 `work/batch3-20261206/evidence/tl-studio-legacy-save/`。无关编辑另存、0.2/0.3、13e 和前两批完整回归尚未复跑，不能视为交付完成。
+- 全量 Node 696/696、Python 契约 11/11、两项类型检查及编辑器构建通过。未提交、未推送。
+
+## 2026-12-06 · M2-R 第三批复验返修 M2-R-14b／14c／10a
+
+- 读取 GitHub `soundgraph` 与本地基线（均为 `faf624b`），保留工作副本既有未提交改动，复制 TL 第三批独立复验记录与两个探针到工作区。返修顺序按 14b → 14c → 10a；未提交未推送。
+- M2-R-14b：复现 Outer@0.1.0→Inner@0.1.0 时 `definition.edit`/`definition.put` 同版改输出成功（220→440 Hz）；改为按主图可达定义闭包保护（直接 + 嵌套递归），两入口均 `LOCKED_SCOPE`、失败状态不变，展示元数据可原地改，显式新版本 + `call.upgrade` 可用。撤销改为恢复内容但 graph/definition 修订单调推进，并作废被撤销 editId/commandId：旧 editId、旧修订请求、旧图命令均拒绝重新写入，新修订新编辑可提交；覆盖图/定义操作、重放、冲突、原子回滚。TL 原探针适配后 11/11 通过，专项 4 项。
+- M2-R-14c：默认 v4 另存保留未迁移定义原 schemaVersion/形状；解析仍返回归一视图，原始形状存 in-memory `definitionFormats`（不落盘、workspace 透传），显式 `migrateDocumentDefinitions()` 才归一。固定旧读者 12/12 矩阵：0.1.0 原文与另存均被 published `50cc31d7`/previous `2a0de26` 接受；0.2/0.3/13e/13c/13d 展开图、素材、采样槽、handle、源文件 sha 保持；Chrome formal 8/8 对 WAV 字节相同；14a 证据按保留规则重生成。
+- M2-R-10a：SDK 新增可选 `definitionLayouts` v4 字段（严格校验、仅非空写出、旧文件不新增、未知字段仍拒）；画布新增 `definition-layouts.ts`，按定义版本保存/恢复内部节点布局，退出保存写新版本 key、旧版本不变、主图 layout 不变；v4 打开恢复。TL 布局探针修复后 82/82，当前版本 0.1.3 重开 (341,147)、旧版本 0.1.0 (220,60)，补充探针 12/12；旧读者接受含字段文件但自身另存丢弃，已写兼容提案。
+- 回归：Node 695/695、Python 11/11、契约 TS/`vue-tsc`/`build:editor` 0；M2-R-14 消费者 21 WAV/180 检查、14a 8/8、14c 12/12 与 8/8 WAV、14b 11/11；M2-R-10 原 82/82 + 10a TL 82/82 + 补充 12/12；首批 21 组 allPassed、差异 0；第二批全部回归 allPassed。任务卡/索引/STATUS/PROGRESS/交付包已回填，待 Tech Leader 复验与 Developer A 评审后统一提交。
+
+
+## 2026-12-06 · M2-R 第三批 M2-R-14／14a／M2-R-10 候选交付
+
+- 从 GitHub `soundgraph` 分支最新引用建立独立副本 `work/anae-batch3-20261206`：基线 `faf624b9d0ac444f3c67ce5439b4658a795643cd`（包含第二批验收与 13e），工作树干净，origin 指向 `cks-aoba/ANAE_Studio`；本机无 git 可执行文件，未提交未推送。开始前复跑基线 Node 622/622、Python 11/11、vue-tsc 0。
+- M2-R-14：`packages/sdk` 加性新增子图创作（`wrapSelection`/定义编辑/复制/版本升级）、`SubgraphWorkspace` 文档事务（图+定义原子提交、修订冲突、幂等、草稿预检、一步撤销）、公共 v4 读写与素材解析、统一目录 `listUnifiedModuleCatalog`、分层查询 `createSubgraphQuery`、公共 plan 渲染/试听注入与 PCM16 WAV 解码；独立消费者 `examples/subgraph-sdk/` 只 import `packages/*` 重建 A–I 代表图。Chrome 158 离线 48 kHz：21/21 WAV、180/180 检查通过（B/D/E/F/G 封装与平铺 sha 相同；H 两实例峰值比 2.000；I 分路相加最大 1 LSB；combined 覆盖音频/控制/事件/嵌套/内部采样）。事件轨迹记录两条 gate 打开均调度在 0.05 s；事务测试覆盖升级不静默改旧实例、`REVISION_CONFLICT`、重放、撤销、锁、原子回滚、草稿预检。专项 30/30；全量 Node 678/678、Python 11/11、类型/构建 0。
+- M2-R-14a：集成复验发现公共 `parseV4Project` 拒绝已批准的旧定义 v4（0.1.0 顶层 `output`、端点 `targets`）。修复为按 soundgraph 归一语义接受 0.1.0/0.2.0/0.3.0 已批准形状、未知字段仍拒绝；写出以归一形状为规范（0.1.0 定义语义等价升级 0.2.0，0.3.0 保留 samples）。8 个真实夹具公共读/读→写→读全等/现有 app reader 接受/展开图逐字段相同全部通过；Chrome formal 原文与往返 WAV sha 相同（`62377316…`、`1f30d35d…`）；21 份 M2-R-14 WAV 重跑后 sha 与修复前一致。
+- M2-R-10：`subgraph-adapter.ts` 作为唯一公共 SDK 接线点，新增 `SubgraphPanel.vue` 与内部编辑状态机；普通画布常显封装/导入/子图面板，支持 0.2.0/0.3.0 封装、导入校验、定义与实例查看、进入/退出内部编辑（新版本+显式升级实例）、端口与内部映射、公开参数、嵌套与递归拒绝、内部采样绑定、三类信号接线、试听、v4 统一另存、v3 迁移与有损拒绝、图+目录撤销、失败保留。历史「导入子图后宿主采样失声」：导入前后/撤销后 WAV 逐字节一致 `8c7c4dc9…4cacb6`，绑定与定义素材表不变，Node 负例证明两参重建会失声；采样播放器 0.1.0/0.2.0 可区分并按版本放置。真实点击探针 `probe-m2r10-canvas.mjs` 82/82 通过（P0–P13），21 份页面 WAV；离线 formal 渲染与页面渲染逐字节一致；全量 Node 676→最终 678/678、vue-tsc 0、build 0。
+- 整批回归：首批 21 组 WAV 对照 allPassed、差异样本 0（48 请求/45 WAV、3 个预期拒绝）；第二批 M1-06、M2-R-11、12a、13a、13b、13c、13d、13e 与固定旧读取器矩阵全部 allPassed（13a/13b 输入 WAV 用既有确定性 builder 重建后复跑）。
+- 交付：`work/batch3-20261206/{README.md,proposals,evidence/m2r14,evidence/m2r10,brief,tools,git-state}`；任务卡、任务索引、STATUS/PROGRESS、契约候选章节已回填；未提交未推送。待 Tech Leader 独立复验与 Developer A 契约评审后由 Tech Leader 提交，随后做 M2-R-06 干净副本正式验收。
+
+
 # 进度
 
 ## 2026-12-06 · M2-R 第二批验收与 SoundGraph 分线

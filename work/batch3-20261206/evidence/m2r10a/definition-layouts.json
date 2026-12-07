@@ -1,0 +1,77 @@
+{
+  "schema": "anae-m2r10a-definition-layouts/v1",
+  "generatedBy": "work/batch3-20261206/tools/m2r10a-definition-layouts.mts",
+  "field": {
+    "path": "V4 project top level: definitionLayouts",
+    "shape": "Record<\"definitionId@version\", Record<localNodeId, {x:number,y:number}>>",
+    "publicApi": [
+      "SubgraphDocument.definitionLayouts?: DefinitionLayouts",
+      "V4Project.definitionLayouts?: DefinitionLayouts",
+      "parseV4Project() validates and preserves it; documentToV4Project()/serializeV4Project() write it only when the map is non-empty",
+      "a file without the field never gains it on the default write path"
+    ]
+  },
+  "fixture": {
+    "source": "tests/fixtures/handoff/v4-pilot.soundgraph.json",
+    "definitionKey": "anae.subgraph.energy-pulse@0.1.0",
+    "localNodeIds": [
+      "osc",
+      "amp"
+    ],
+    "inputWithoutFieldSha256": "b4ce7cc31de77211f1dce5ee7ca46408e07abe248a9692a7924d60b6844202c5",
+    "inputWithFieldSha256": "78e0cd823d2b7796220ce63dfec0a92b91c790ce4c0f286e40819c1e01501a0b"
+  },
+  "publicReaderKeepsField": true,
+  "readers": [
+    {
+      "reader": "published-50cc31d7",
+      "readerFilesSha256": {
+        "subgraph-project.ts": "50cc31d7cb0ef9a72e78fdeb8cf910d6838d74570df48eb9abd02b9c35ed53e9",
+        "formal-project.ts": "e029c8a804ce1f70a3c5323833795ea18bccd2de8b0597d1000ae0410384b454",
+        "project-file.ts": "88fe97af5afe3a10b020a52b7a63b15fee6ebc3fd6203a11ee86d20a2b95099b"
+      },
+      "definitionSchemaVersionInFile": "0.1.0",
+      "parse": {
+        "accepted": true
+      },
+      "ownSavePreservesField": false,
+      "ownSaveSha256": "c6eef3dafb050d73c54a14dca2683bfff2177d4e30f20a374143b9d65c0eacd2"
+    },
+    {
+      "reader": "previous-2a0de26",
+      "readerFilesSha256": {
+        "subgraph-project.ts": "1d13778a089a2dd63bd24f38705f64db93543914a132f50f64020efc1b07d4b5",
+        "formal-project.ts": "e029c8a804ce1f70a3c5323833795ea18bccd2de8b0597d1000ae0410384b454",
+        "project-file.ts": "88fe97af5afe3a10b020a52b7a63b15fee6ebc3fd6203a11ee86d20a2b95099b"
+      },
+      "definitionSchemaVersionInFile": "0.1.0",
+      "parse": {
+        "accepted": true
+      },
+      "ownSavePreservesField": false,
+      "ownSaveSha256": "c6eef3dafb050d73c54a14dca2683bfff2177d4e30f20a374143b9d65c0eacd2"
+    },
+    {
+      "reader": "current-app-reader",
+      "parse": {
+        "accepted": true
+      },
+      "ownProjectShape": [
+        "assets",
+        "fileVersion",
+        "format",
+        "graph",
+        "layout",
+        "nodeNames",
+        "sampleBindings",
+        "subgraphDefinitions"
+      ]
+    }
+  ],
+  "conclusion": [
+    "The pinned historical readers accept the file because the wrapper parser ignores unknown top-level fields; their own save drops definitionLayouts.",
+    "Files carrying the optional field therefore stay readable by old readers, but old readers cannot preserve it: M2-R-10a needs a compatibility note (and should be treated as an additive wrapper field for the current reader).",
+    "The current public SDK reader validates the key/value shape and keeps it for the canvas."
+  ],
+  "allAccepted": true
+}

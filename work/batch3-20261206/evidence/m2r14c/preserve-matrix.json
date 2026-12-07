@@ -1,0 +1,970 @@
+{
+  "schema": "anae-m2r-14c-preserve-v4-formats/v1",
+  "generatedBy": "work/batch3-20261206/tools/m2r14c-preserve.mts",
+  "policy": "default public v4 save preserves the original definition shape/schemaVersion; migrateDocumentDefinitions() is the explicit 0.1.0 -> 0.2.0 migration",
+  "readers": {
+    "published50cc31d7": {
+      "subgraph-project.ts": "50cc31d7cb0ef9a72e78fdeb8cf910d6838d74570df48eb9abd02b9c35ed53e9",
+      "formal-project.ts": "e029c8a804ce1f70a3c5323833795ea18bccd2de8b0597d1000ae0410384b454",
+      "project-file.ts": "88fe97af5afe3a10b020a52b7a63b15fee6ebc3fd6203a11ee86d20a2b95099b"
+    },
+    "previous2a0de26": {
+      "subgraph-project.ts": "1d13778a089a2dd63bd24f38705f64db93543914a132f50f64020efc1b07d4b5",
+      "formal-project.ts": "e029c8a804ce1f70a3c5323833795ea18bccd2de8b0597d1000ae0410384b454",
+      "project-file.ts": "88fe97af5afe3a10b020a52b7a63b15fee6ebc3fd6203a11ee86d20a2b95099b"
+    },
+    "current": "apps/anae-editor parseFormalProject + baseNodeDefinitions"
+  },
+  "fixtures": [
+    {
+      "id": "v4-pilot-0.1.0",
+      "file": "tests/fixtures/handoff/v4-pilot.soundgraph.json",
+      "category": "legacy-0.1.0",
+      "originalSha256": "b4ce7cc31de77211f1dce5ee7ca46408e07abe248a9692a7924d60b6844202c5",
+      "originalDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "originalAssetIds": [
+        "d7e7efcaa17d7e83011137dc81ca4312eb350334adf0c73b777fe81830c9536c"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [
+        "anae.subgraph.energy-pulse@0.1.0"
+      ],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "writtenSha256": "f28eff55fc720ea3d24146a43297f5333309bfd837147fb8f999e5f36574984d",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "m2r10-plan-mix-0.1.0",
+      "file": "tests/fixtures/handoff/m2r10-plan-mix-v4.soundgraph.json",
+      "category": "legacy-0.1.0",
+      "originalSha256": "f24ef7f720a124ecad0e260c7df841c8ff0568381301829856008f0d46795ff0",
+      "originalDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "originalAssetIds": [],
+      "parseModules": "modules",
+      "provenanceKeys": [
+        "anae.subgraph.energy-pulse@0.1.0"
+      ],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "writtenSha256": "436d4ee9073a5b6c7d8a4abec4758b283e5e096cce6569b4f7a85b498a8708e2",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "legacy-project-0.1.0",
+      "file": "work/m2-r-07-09/cases/legacy-project.json",
+      "category": "legacy-0.1.0",
+      "originalSha256": "693d84c854deb838f9d0a01a1da968e0bee53ee98a295184f8b3a5f0271f4976",
+      "originalDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "originalAssetIds": [],
+      "parseModules": "modules",
+      "provenanceKeys": [
+        "anae.subgraph.energy-pulse@0.1.0"
+      ],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.1.0"
+      ],
+      "writtenSha256": "353f08c60afc4eb3285cc744c8040f64882448468bfc3950420cb0a9116cf71d",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "chain-0.2.0",
+      "file": "work/m2-r-07-09/cases/chain-project.json",
+      "category": "0.2.0",
+      "originalSha256": "e32a134c95af40a32512841c11a3b78718c090a75d0a375244a994dd726d2c56",
+      "originalDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "originalAssetIds": [],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writtenSha256": "40682aa9f4227f098c95dfaf1f8ef120ce4907115ad1eda8d571312ecd89c905",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "empty-mixer-0.2.0",
+      "file": "work/m2-r-07-09/cases/empty-mixer-project.json",
+      "category": "0.2.0",
+      "originalSha256": "a478f584f45e6c6914b3fdce861da412ba8e570c8cb52625a54138e83997a31b",
+      "originalDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "originalAssetIds": [],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.2.0"
+      ],
+      "writtenSha256": "1c2456a4f4993e21848c82be29d2e45abcd675dc5246856e51577265dfd69221",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "mixed-0.2.0-0.3.0",
+      "file": "work/batch2-20261206/evidence/m2r13/inputs/mixed-definitions-v4.json",
+      "category": "0.3.0-samples",
+      "originalSha256": "6c3827150e900b3c85231a8e149a6714a30d934be4165410e1f2cce20ceff1c5",
+      "originalDefinitionSchemaVersions": [
+        "0.2.0",
+        "0.3.0"
+      ],
+      "originalAssetIds": [
+        "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.2.0",
+        "0.3.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.2.0",
+        "0.3.0"
+      ],
+      "writtenSha256": "e0d078c6329c7eeaae47f1fc2ee967cfcbce99fdcb8a7a17401e845dd30238d1",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[1].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[1].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "wrapped-independent-0.3.0",
+      "file": "work/batch2-20261206/evidence/m2r13b/inputs/wrapped-independent-v4.json",
+      "category": "0.3.0-samples",
+      "originalSha256": "26896f53131d2385907eedff0991e87ff17a1e7f16dcbdb070e4518e26fc0247",
+      "originalDefinitionSchemaVersions": [
+        "0.3.0"
+      ],
+      "originalAssetIds": [
+        "16041bf0a8c52688c2e4273964c085f71162a629cd31f86fde8f51d55644a5c6"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.3.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.3.0"
+      ],
+      "writtenSha256": "0630ba17fd03de48cfa293c9aeab3a317e67cc8273f0780129fa93672f7cb7b6",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "13e-canonical-two-assets",
+      "file": "work/batch2-20261206/evidence/m2r13e/inputs/canonical-v4.json",
+      "category": "13e-two-assets",
+      "originalSha256": "d2913623cc45e2b80834ed0babd4e3e0880da538f01d2df9db122c646eba4ea4",
+      "originalDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "originalAssetIds": [
+        "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74",
+        "8f12d26bc14b73438f4889ebb4320da1a6ff63c6a7c0fc62bb5a5566728f1537"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writtenSha256": "78730cab32f5b0fe9f2914ac9c5bf9e818850356158088b227bbc01efbf0b6b4",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "13e-overlapping-alias",
+      "file": "work/batch2-20261206/evidence/m2r13e/inputs/overlapping-v4.json",
+      "category": "13e-two-assets",
+      "originalSha256": "e9e7de3c25ed7eb13b89bb0e8e0eb736ac2c7dd3a00aef7cba826c2005d6fc92",
+      "originalDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "originalAssetIds": [
+        "local-1234567890abcdef",
+        "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writtenSha256": "78ce0fe5d4690445f9a15156f728efc7d4e2b211bc450367a40cf6de61159b86",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "13c-nested-multilayer",
+      "file": "work/batch2-20261206/evidence/m2r13c/inputs/nested-multilayer-v4.json",
+      "category": "13c-multilayer",
+      "originalSha256": "dff5fa24e1a11993573b72fae6b1b3e33382f353e9ad8fef92128e70f9f3425e",
+      "originalDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "originalAssetIds": [
+        "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writtenSha256": "adb1857b261840cf89a3f9db526fc6895b2b3445fe65f771729374d1913d951a",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "13c-stereo-multi",
+      "file": "work/batch2-20261206/evidence/m2r13c/inputs/stereo-multi-v4.json",
+      "category": "13c-multilayer",
+      "originalSha256": "e4849b044fae3361bc86e741a991ff92cf9fc26bfa7dd78b2113a74c4bd1998a",
+      "originalDefinitionSchemaVersions": [],
+      "originalAssetIds": [
+        "8f12d26bc14b73438f4889ebb4320da1a6ff63c6a7c0fc62bb5a5566728f1537",
+        "25a241d0191e60980f4ceb1f9166172f05f2f2b42ed4d96bb5394fdd727f4d74"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [],
+      "writtenSha256": "969f0700c07f0caffdeccca7b2c5bc984fc48ba41c7020d3984192475575fbe9",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          },
+          "expected": "accepted",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    },
+    {
+      "id": "13d-embedded-alias",
+      "file": "work/batch3-20261206/evidence/m2r14c/inputs/13d-embedded-alias-original.json",
+      "category": "13e-two-assets",
+      "originalSha256": "cbdae9b1ae671ce370a5a3870e402daa62b1cc8db8129e5eda95408569f87f73",
+      "originalDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "originalAssetIds": [
+        "local-1234567890abcdef",
+        "8f12d26bc14b73438f4889ebb4320da1a6ff63c6a7c0fc62bb5a5566728f1537"
+      ],
+      "parseModules": "modules",
+      "provenanceKeys": [],
+      "runtimeDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writeMode": "modules",
+      "writtenDefinitionSchemaVersions": [
+        "0.3.0",
+        "0.2.0"
+      ],
+      "writtenSha256": "29ab0f8a043ac8f97aa35ba2e7b2f5613c6cef13d8540833d0a65faf46a17b88",
+      "sourceUnchanged": true,
+      "schemaVersionsPreserved": true,
+      "legacyShapePreserved": true,
+      "writtenHasInMemoryFields": false,
+      "assetsPreserved": true,
+      "definitionSampleSlotsPreserved": true,
+      "rereadOk": true,
+      "rereadDefinitionsEqual": true,
+      "rereadProvenanceEqual": true,
+      "readers": {
+        "published": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "previous": {
+          "original": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "written": {
+            "accepted": false,
+            "code": "INVALID_SCHEMA",
+            "message": "subgraphDefinitions[0].schemaVersion must be 0.1.0 or 0.2.0"
+          },
+          "expected": "rejected",
+          "originalMatchesExpectation": true,
+          "writtenMatchesExpectation": true
+        },
+        "current": {
+          "original": {
+            "accepted": true
+          },
+          "written": {
+            "accepted": true
+          }
+        }
+      },
+      "currentAppExpansionEqual": true,
+      "publicExpansionEqual": true,
+      "decodedAssetsEqual": true,
+      "sampleHandlesEqual": true,
+      "missingSamplesEqual": true,
+      "readersMatchExpectations": true,
+      "ok": true
+    }
+  ],
+  "renderPairs": [
+    {
+      "name": "v4-pilot-0.1.0",
+      "originalFile": "inputs/v4-pilot-0.1.0-original.json",
+      "writtenFile": "inputs/v4-pilot-0.1.0-written.json"
+    },
+    {
+      "name": "m2r10-plan-mix-0.1.0",
+      "originalFile": "inputs/m2r10-plan-mix-0.1.0-original.json",
+      "writtenFile": "inputs/m2r10-plan-mix-0.1.0-written.json"
+    },
+    {
+      "name": "legacy-project-0.1.0",
+      "originalFile": "inputs/legacy-project-0.1.0-original.json",
+      "writtenFile": "inputs/legacy-project-0.1.0-written.json"
+    },
+    {
+      "name": "chain-0.2.0",
+      "originalFile": "inputs/chain-0.2.0-original.json",
+      "writtenFile": "inputs/chain-0.2.0-written.json"
+    },
+    {
+      "name": "wrapped-independent-0.3.0",
+      "originalFile": "inputs/wrapped-independent-0.3.0-original.json",
+      "writtenFile": "inputs/wrapped-independent-0.3.0-written.json"
+    },
+    {
+      "name": "13e-canonical-two-assets",
+      "originalFile": "inputs/13e-canonical-two-assets-original.json",
+      "writtenFile": "inputs/13e-canonical-two-assets-written.json"
+    },
+    {
+      "name": "13e-overlapping-alias",
+      "originalFile": "inputs/13e-overlapping-alias-original.json",
+      "writtenFile": "inputs/13e-overlapping-alias-written.json"
+    },
+    {
+      "name": "13c-nested-multilayer",
+      "originalFile": "inputs/13c-nested-multilayer-original.json",
+      "writtenFile": "inputs/13c-nested-multilayer-written.json"
+    }
+  ],
+  "allOk": true
+}

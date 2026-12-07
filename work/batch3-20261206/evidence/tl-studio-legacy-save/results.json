@@ -1,0 +1,26 @@
+{
+  "currentStudioReopens": true,
+  "originalHashUnchanged": true,
+  "files": [
+    {
+      "name": "original",
+      "definitionSchemas": [
+        "0.1.0"
+      ],
+      "hostAssets": 1,
+      "publishedReader": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ordinary-studio-save",
+      "definitionSchemas": [
+        "0.1.0"
+      ],
+      "hostAssets": 1,
+      "publishedReader": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -127,3 +127,50 @@ Web Audio 是首个实际后端。后续 Runtime 以能力报告和后端对照�
 - **M2-R-12a 深度语义**：嵌套深度按实际实例深度 + 定义子树高度判定，与定义目录顺序、缓存复用和兄弟实例共用依赖无关；默认 `maxDepth 8`（含根的 9 层链在边界内，10 层链在两种目录顺序下都拒绝）。展平缓存只保存与实例深度无关的子树结果，使用时重新核对整条子树。
 - **M2-R-13b 采样 transport**：新增 `anae.sample-player@0.2.0`（`start`/`stop` event 输入、`loop` 0/1 参数）。无 start 连线时保持 0.1.0 的自动开始行为；start 触发播放、stop 停止、loop 循环到 stop 或渲染窗口结束、再次 start 复播；同刻顺序沿用 M1-06（时间线先、连线后）。0.1.0 定义与旧 v4 工程保持原行为；同一 PCM 的多个实例状态相互独立。
 - **M2-R-13c 会话素材规则**：打开 v4 工程时，宿主采样绑定与 0.3.0 定义内部 `samples[]` 只从本文件 embedded assets 解析，不读取会话中其他工程留下的素材缓存；缺素材在冷/热会话给出同一诊断（打开提示 + 渲染定位 `INVALID_GRAPH`）。另存 v4 时按全部定义（含多层嵌套）的 `samples[]` 闭包嵌入 assets。候选纯函数 `resolveFormalProjectSampleUsage(project, resolvedAssets)` 位于编辑器工程模块，供打开路径、证据渲染装置和测试共用。M2-R-13d 补充：v4 内嵌素材的**声明 ID 是文件内别名**，解析范围是本文件已核对素材；查找顺序为“本文件声明 ID → 本文件内容 ID”，同一内容被多个声明 ID 引用时只登记一个内容 ID，另存时槽与 binding 归一为内容 ID；不读取会话素材缓存，真正缺素材的冷/热诊断保持一致。
+
+## 第三批候选：公共子图文档、v4 公共读写与统一目录（M2-R-14，2026-12-06）
+
+- **文档模型**：`SubgraphDocument = { graph, subgraphDefinitions, assets?, layout?, nodeNames?, sampleBindings? }`
+  是公共作者文档；`V4Project` 是批准包装 `format: "anae-project"`、`fileVersion: 4`。定义仍是精确 `id@version`，
+  展开图按需生成、不保存为作者数据。
+- **定义版本语义**：实例使用中的定义只允许 description 与端口 displayName/description 原地修改；端口/映射/参数/节点/采样槽
+  等结构变更返回 `LOCKED_SCOPE` 并要求新版本。`planDefinitionUpgrade` 给出受影响 call、不可兼容项（带 `path`）和显式
+  `graph.apply` 操作；`call.upgrade` 把版本切换纳入同一原子文档提交，恢复 output 与 timeline。已有实例不会静默升级。
+- **v4 公共读写**：`parseV4Project` 先按字段白名单拒绝未知字段（避免旧读取器静默丢字段），再按精确版本校验定义、
+  宿主图与 metadata 引用；v1/v2 与 v3 试用格式返回 `UNSUPPORTED_CAPABILITY` 边界诊断，读取/迁移仍归 M2-R-10 宿主。
+  内部 `samples[]` 引用未内嵌素材时给出定位警告但不阻止读（执行准备再定位缺素材），与 13c/13d 规则一致。
+  `serializeV4Project` 要求定义 `samples[]` 的素材闭包已内嵌，否则拒绝保存（避免丢声音）；输出是现有编辑器可读的
+  v4（Chrome `formal` 模式实跑验证）。
+- **素材解析公开形态**：`resolveV4ProjectSamples(project, resolvedAssets)` 只从本文件已核对素材解析，顺序为
+  “本文件声明别名 → 内容标识”，选中素材按内容身份登记；返回注入 handle 的宿主节点、remappedDefinitions、
+  `definitionId@version\0localNodeId` → handle 表、以及 `missingBinding`/`missingInternalSamples`。
+  公共解码器支持 PCM16 WAV；MP3 等容器由宿主通过 `options.decode` 提供解码结果。
+- **统一目录**：`listUnifiedModuleCatalog` 从同一入口发现内建模块、插件清单模块（声明 backend/realtime/offline/category）
+  和子图定义（结构、内部节点/连线、精确依赖、采样内容 ID），分 `structure/declared/measured/labels` 四层。
+  `measured` 与 `listModuleCatalog`/`queryModuleBehavior` 同一答案；子图条目固定 `structural`，不得冒充实测。
+  结果深拷贝 + 深冻结。
+- **执行**：`prepareSubgraphDocumentExecution` 注入定义内采样与顶层绑定的会话 handle，严格展开 required 输入与样本，
+  生成公共 `ExecutionPlan`；`renderSubgraphDocument`/`startSubgraphDocumentPreview` 接受结构化 plan renderer，
+  SDK 不新增对渲染包的依赖。以上均为候选，提案见
+  [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md)。
+
+**M2-R-14a 兼容补充（候选）**：公共 v4 读取接受已批准的 0.1.0 定义冻结形状（顶层 `output:{nodeId,portId}`、`outputs[]` 无 `source`）与端点 `targets:[{nodeId,portId}]`，读取时按 soundgraph 归一语义转成统一 0.2.0 端口视图（0.3.0 保留 `samples[]`/schemaVersion）；公共写出以归一形状为规范，0.1.0 定义语义等价升级为 0.2.0（字节会变），未知字段仍拒绝。展开图与原文逐字段相同，现有 app reader 仍可读写出结果。
+
+## 第三批返修候选：v4 旧定义形状保留与可选布局（M2-R-14c／10a，2026-12-06）
+
+- **默认另存保留旧定义格式**：批准 v4 可包含 0.1.0/0.2.0/0.3.0 定义。公共 reader 返回统一端口运行时视图，同时把
+  原始定义形状作为 in-memory provenance（`definitionFormats`）保留；默认 `serializeV4Project`/`documentToV4Project`
+  对未迁移定义按原 schemaVersion 与字段形状写出（0.1.0 顶层 `output`、`outputs[]` 无 `source`，0.2.0/0.3.0 原样，
+  0.3.0 保留 `samples[]`）。只有显式 `migrateDocumentDefinitions(document)` 才把 0.1.0 归一为语义等价 0.2.0。
+  provenance 不写入文件；定义被原地 presentation 编辑时安全合并回原形状，结构修改要求显式新版本（14b 版本锁）。
+  已发布旧读者 `50cc31d7`/固定读者 `2a0de26` 对 0.1.0 原文与公共另存均接受；当前 reader 展开图/素材/WAV 一致。
+- **可选 `definitionLayouts`（10a）**：v4 顶层可选
+  `definitionLayouts: Record<"definitionId@version", Record<localNodeId, {x, y}>>`，用于保存子图内部节点布局。
+  reader 严格校验并保留，writer 仅在非空时写出，不含该字段的文件默认写回不新增；严格未知字段策略不变。
+  已发布旧读者接受含该字段文件但其自身另存丢弃该字段（additive 兼容；旧版另存丢布局为已知边界）。
+- 以上为候选，待 Developer A 评审默认保留/显式迁移语义、provenance 公共形态与布局字段；提案见
+  [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md) §11/§12。
+
+## 第三批评审结论
+
+Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 [评审记录](../development/m2-r-third-batch-closeout-review.md)
