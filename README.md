@@ -1,6 +1,6 @@
-# SoundGraph Expand
+# ANAE Python SDK
 
-The independently accepted M2-R SoundGraph expansion baseline, including reusable subgraphs, typed ports, events, embedded samples, and project round-trips.
+Reserved for the M2.5 Python authoring migration. Work awaiting review remains in the local migration checkout.
 
 ## Run the browser baseline
 
