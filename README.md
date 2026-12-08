@@ -1,9 +1,18 @@
 # ANAE Python SDK
 
-Reserved for the M2.5 Python authoring migration. Work awaiting review remains in the local migration checkout.
+![ANAE Studio](docs/assets/anae-studio-logo.png)
 
-## Run the browser baseline
+This branch starts from the browser baseline for the Python authoring migration. The Python SDK is planned for this branch.
 
-Use Node.js 24 and run `npm ci`, then `npm run dev` from the repository root.
+## Quick start
 
-[Public contracts](docs/contracts/README.md) · [Architecture](docs/ARCHITECTURE.md)
+Use Node.js 24.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. Run `npm test` for tests and `npm run build` for a production build.
+
+[Architecture](docs/ARCHITECTURE.md) · [Public contracts](docs/contracts/README.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
