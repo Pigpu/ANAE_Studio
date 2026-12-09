@@ -1,146 +1,146 @@
 # ANAE Studio Web 前端交接
 
-> 面向将参与 ANAE Studio Web 开发的前端同学。目标是在不接触内部设计/任务档案的前提下，
-> 让前端能独立完成画布与交互层，并通过稳定的公共接口与 Python/C++ 音频核心协作。
+> 面向将直接开发 **ANAE Studio 早期前端**的同学。目标是让前端从公共仓库独立完成 Studio
+> 的画布、节点、连线、参数、试听与工程交互；声音执行统一走 C++ Native Engine，旧 Web Audio
+> 编辑器不再作为产品入口。Agent 相关界面先预留位置与接口，等 Agent 后端完成后由前端补齐。
 
-## 1. 项目是什么
-
-ANAE 是程序化声音设计工具。SoundGraph（JSON 工程）是声音程序的公共表示；编辑器把节点
-和连线画出来，把用户操作变成命令，交给后端校验、提交、渲染和分析。当前迁移方向是：
+## 1. 项目结构（前端视角）
 
 ```
-Vue Studio（画布/交互）
-        │  TypeScript client（packages/anae-api-client）
+Vue Studio（前端负责）
+  apps/anae-editor/                 页面、组件、样式、画布与交互
+        │  packages/anae-api-client（前端维护的 HTTP client）
         ▼
-FastAPI 服务（services/anae-api，Python）
-        ▼
+FastAPI 服务（后端，services/anae-api）
+  ├─ 工程 session / 编辑 / 保存 / 事件 / 试听 / 渲染 WAV
+  ▼
 Python SDK（packages/anae-core/python/anae_sdk）
-        ▼
-C++ Native Engine（packages/native-engine）—— 离线渲染 WAV
+  ▼
+C++ Native Engine（packages/native-engine）
 ```
 
-浏览器只通过 HTTP 与后端通信；不在浏览器里直接执行未经验证的用户脚本或私接内部实现。
-`/web-audio.html` 是旧的 Web Audio 实现，只保留作迁移对照，不是后续开发入口。
+浏览器只通过 HTTP 与后端通信；Studio 的权威状态在服务端 `ProjectSession`，前端不自行
+递增修订、不伪造回执、不直接调用 Core/native。
 
-## 2. 前端负责的范围
+## 2. 前端直接负责“早期 Studio”
 
-**可以改**（前端 owner）：
+不是只做演示页，也不是继续维护旧 Web Audio 编辑器。前端接手范围：
 
-- `apps/anae-editor/` 的页面、组件、样式与交互（普通首页 `/`）；
-- `packages/anae-api-client/` 的 TypeScript HTTP 客户端及其测试；
-- `tests/anae-editor/` 中与 Studio 前端相关的测试；
-- 新画的节点/连线/面板/弹窗/快捷键/布局/可访问性等 UI。
+- 普通画布：节点、连线、框选、拖拽、缩放、删除、撤销/重做、选中与属性面板；
+- **完整节点目录**：从 `/api/anae/v1/modules` 动态读取 **28 个版本定义 / 27 个模块 ID**
+  （24 个原 Studio 内建 ID + triangle/square/sawtooth 波形插件），不要写死当前演示页的
+  3 个模块；
+- 节点参数表单、端口类型校验、事件/控制连线、子图与公开参数、时间线与嵌入采样；
+- 工程新建/打开/保存/另存/重开，修订冲突提示与刷新；
+- 试听、停止、导出 WAV，页面导出与同一修订的服务端/SDK 渲染一致；
+- Studio 视觉与交互整体设计（早期版本允许逐步完善，不等待 M5 视觉翻新）。
 
-**只读或需要后端评审**：
+**旧 Web Audio 编辑器废弃**：`/web-audio.html` 不再构建、不再作为入口，也不再新增功能。
+旧源码可以暂时作为声音行为参考保留，但前端不投入维护；达到新 Studio 功能覆盖后即可删除。
 
-- `docs/contracts/`（SoundGraph、命令、错误对象、HTTP 契约是公共契约，改动需要评审）；
-- `packages/contracts/`、`packages/soundgraph/`（公共类型和工程校验，修改需 A/Tech Lead 评审）；
-- `services/`、`packages/anae-core/python/`、`packages/native-engine/`（后端/音频核心，前端不改）；
-- `docs/ARCHITECTURE.md`、`docs/contracts/*`：需要更新时先提 issue/PR 说明。
+## 3. C++ Native Engine 节点能力
 
-前端不接触私有任务卡、设计稿原件和内部证据目录；这些不进公共仓库。
+- 原生引擎实现 **28 个版本定义 / 27 个模块 ID**：原 Studio 24 个内建模块 ID 全部实现且可
+  加载；`anae.sample-player` 有 0.1.0/0.2.0；另含 triangle/square/sawtooth 三个波形插件。
+- 生产模块目录：`packages/anae-core/python/anae_sdk/module-catalog.json`；服务 `/modules`
+  返回同一份定义。前端应把它作为唯一节点清单。
+- 每个定义包含 ports、parameters、默认值、端口 kind（audio/control/event）等，足够生成
+  节点 UI 和连线路由，不需要为每个节点写死表单。
+- 已知边界：并非所有节点都与旧 Web Audio 逐样本一致，部分模块有已记录的行为差异（例如
+  delay 补偿、distortion/saturation 过采样、压缩器 look-ahead）；前端验收以“加载、编辑、
+  渲染成功、WAV 可对照”为准，不承诺全部节点听感与旧实现完全相同。
+- 当前演示页只展示 3 个模块，仅作 API 接线参考；完整 24 节点目录与交互由前端完成。
 
-## 3. 已有代码与“可参考实现”
+## 4. 前端与后端的职责边界
 
-当前普通首页 `apps/anae-editor/index.html` 加载 `src/migration/`，是一个**功能演示画布**：
-新建普通工程、打开 plain/combined 工程、参数编辑、保存/重开、试听/停止、导出 WAV、
-事件流和冲突刷新。它覆盖了 API 接入方式，但界面是简版，产品视觉/完整交互由前端接手。
+**前端 owner：** `apps/anae-editor/`、`packages/anae-api-client/`、`tests/anae-editor/`。
 
-`packages/anae-api-client/src/index.ts` 是应该直接复用的 client：类型化、无第三方运行时依赖，
-覆盖 health/modules/projects/graph/events/commands/edits/undo/save/render/preview/analyze/close。
+**只读/需评审：** `docs/contracts/`、`packages/contracts/`、`packages/soundgraph/`。
+改公共契约（字段、错误码、事件、HTTP 路由）必须走后端/架构 review。
 
-## 4. 本地怎么跑
+**后端 owner：** `services/anae-api/`、`packages/anae-core/python/`、
+`packages/native-engine/`。前端发现 API 不足，开 issue 描述场景，由后端加接口后前端消费。
+
+## 5. 本地启动
 
 ```powershell
-# 1) 前端依赖与类型检查
 npm install
-npm.cmd run build:editor        # vue-tsc + vite build；产物在 apps/anae-editor/dist
-npm.cmd test                    # Node 测试（含前端/client 测试）
+npm.cmd run build:editor          # Vue 类型检查 + 构建 apps/anae-editor/dist
+npm.cmd test                      # Node 测试（含 Studio client 测试）
 
-# 2) 后端服务（需要 Python 3.12 + FastAPI 依赖）
+# 后端（需要 Python 3.12 与 native DLL；没有 DLL 时编辑/保存可用，渲染报 INTERNAL）
 python -m pip install -r services/anae-api/requirements.txt
 $env:PYTHONPATH = "packages/anae-core/python"
-$env:ANAE_SESSIONS_DIR = "work/anae-studio-sessions"   # 任意可写目录
-$env:ANAE_API_UI_DIR = "apps/anae-editor/dist"         # 让服务同时托管构建后的页面
+$env:ANAE_SESSIONS_DIR = "work/anae-studio-sessions"
+$env:ANAE_API_UI_DIR = "apps/anae-editor/dist"
 python -B -m uvicorn app:create_app --factory --app-dir services/anae-api --host 127.0.0.1 --port 5199
 ```
 
-打开 `http://127.0.0.1:5199/`。不设置 `ANAE_API_UI_DIR` 时，API 只提供 JSON/WAV，可用
-`npm run dev:editor` 启动 Vite 开发页并通过 `?api=http://127.0.0.1:5199/api/anae/v1` 指向服务。
+打开 `http://127.0.0.1:5199/`。DLL 由后端构建（见 `packages/native-engine/README.md`）；
+前端日常可以请求后端提供已构建的服务。
 
-后端渲染需要 `anae-native.dll`；它由 `packages/native-engine/build.ps1` 构建（需要固定版本
-Zig/miniaudio，具体见 `packages/native-engine/README.md`）。前端日常开发可以只运行 API 和
-已构建 DLL 的服务；没有 DLL 时查询、编辑、保存仍可用，渲染/试听会报 `INTERNAL`。
+## 6. 必须遵守的行为规则
 
-## 5. 必须遵守的 UI 行为
+- **修订**：以服务端返回 `revision.graphRevision` 为准；编辑带可选 `expectedRevision`，
+  409 `REVISION_CONFLICT` 时提示刷新并重新拉 graph，不自动死循环重试。
+- **事件**：`GET /events?after=cursor` 返回事件和 `lastSequence`；以下一游标续读，空页保持
+  原游标；切换工程/重开后游标归零。
+- **试听**：只能由用户点击触发，默认音量 0.2；停止、切换工程、离开页面必须使旧 preview
+  请求失效，迟到响应不得 `play()`、挂音源或改状态。
+- **保存/导出**：保存回执的 revision 是实际落盘修订；导出 WAV 的 sha 应与同一修订的
+  `/render/metadata`（或 SDK 渲染）一致；不要把 PCM 数组放进 JSON。
+- **失败**：命令失败不改工程；按 `{code,message,path}` 显示可恢复错误。
+- **不直接操作**：不改服务端文件、不绕开 API 调 Core/native、不自行生成工程回执。
 
-- **用户手势播放**：试听只能由用户点击触发；默认音量 0.2；停止、切换工程和离开页面要使
-  正在等待的试听请求失效，迟到的 WAV 不得再 `play()`、挂音源或改写停止状态（当前实现是
-  `MigrationApp.vue` 的 `previewGeneration` 模式，可参考或复用）。
-- **Revision**：界面显示 `graphRevision`；每次成功编辑后从响应/事件更新。过期
-  `expectedRevision` 返回 409，页面应提示刷新并重新取 graph，不要自动无限重试。
-- **失败**：失败命令不改变工程；错误对象是 `{code, message[, path]}`，显示可读提示。
-- **事件**：`GET /events?after=cursor` 返回事件页与 `lastSequence`；用返回的 `lastSequence`
-  作为下一游标，空页保持原游标。切换工程/重开后游标重置为 0。
-- **WAV**：预览/导出走 `audio/wav` 响应；导出页面应校验 `X-ANAE-Wav-Sha256` 与界面展示的
-  修订一致；不要把 WAV 数组塞进 JSON。
-- **不可变对象**：graph/revision 来自服务端，前端不要自行递增 revision 或伪造回执。
-- **无音频设备假设**：服务只返回 WAV；播放/音量/设备由浏览器负责。
+## 7. Agent 预留（暂不实现）
 
-## 6. 当前能力边界（2026-12）
+Agent 后端正在完成中，前端现在只预留结构和接口，**不实现具体 Agent 功能**：
 
-- **DSP 节点**：C++ 原生引擎实现了 **28 个版本定义 / 27 个模块 ID**：原本 Studio 的
-  24 个内建模块 ID 全部实现且可加载（`sample-player` 有 0.1.0/0.2.0 两个版本），另有
-  triangle/square/sawtooth 三个随附波形插件。生产模块目录在
-  `packages/anae-core/python/anae_sdk/module-catalog.json`（28 条），服务 `/modules` 返回它。
-- 但当前**普通首页的调色板是演示用 3 个模块**（sine/gain/delay）；把全部节点接入画布、
-  完成分类/搜索/节点参数表单/端口校验，是前端接下来的工作。旧的 `/web-audio.html` 仍带
-  原有 24 个 Web Audio 节点，但它不是 C++ 管线，只作对照。
-- 子图、公开参数、时间线事件、内嵌采样工程已有 API 和演示页支持；更完整的子图编辑体验待
-  前端与后端一起设计。
-- 事件流当前是轮询；SSE/WebSocket 是预留方向，接口层应留出可替换的订阅抽象。
-- Agent 面板、协同编辑、插件市场属于后续里程碑，前端先保留布局/状态接口。
+- 右侧/底部预留「Agent」面板容器与 feature flag，不阻塞 Studio 画布；
+- 未来 Agent 会通过同一公开 API 提交命令/编辑、读取 graph 与事件、触发试听；
+  前端应保持单一 project state store 和事件订阅抽象，方便以后接入 Agent 的 draft/apply/discard；
+- 预留 Agent 任务状态、运行中/取消、应用/丢弃结果的状态位置，但不要现在发明 HTTP 契约；
+- Agent 接口由后端完成后更新 `docs/contracts/`，前端再按契约实现。
 
-## 7. 交付与协作流程
+## 8. 推荐代码结构
 
-1. 从公共仓库 fork，基于 `main` 建分支：`studio/<short-feature>`。
-2. 每次 PR 保持小而可审查；至少包含：截图/说明、`npm.cmd test`、`npm.cmd run build:editor`、
-   相关 client 测试；涉及接口的 PR 附 curl/浏览器复现步骤。
-3. 不修改后端/公共契约；需要新字段或端点时，先提 issue，由后端更新契约并评审，前端再消费。
-4. 不使用内部设计稿/任务卡原文；公共仓库只放实现、公共契约和本交接文档。
-5. PR 由前端 owner 自查 + 后端/架构 reviewer 各一人通过后合并；禁止直接 push `main`。
-6. 不提交密钥、私有素材、`.env`、DLL/构建产物、内部证据目录。
+- `src/studio/`：App 壳、布局、菜单、全局状态；
+- `src/canvas/`：画布、节点、连线、选择/框选、拖拽、缩放；
+- `src/panels/`：模块目录、属性/参数、事件、工程文件、Agent 占位；
+- `packages/anae-api-client`：所有 HTTP 调用的唯一入口，不要散落 `fetch`；
+- 模块目录动态渲染（不要硬编码节点列表/表单）；
+- 事件订阅抽象（当前轮询，未来 SSE/WebSocket 不改组件）；
+- 试听/预览生命周期抽象（请求、取消、失效、资源释放）。
 
-## 8. 建议的代码结构（前端可以重构）
+## 9. 提交与协作
 
-- `src/studio/`：页面壳、菜单、面板、状态管理；`src/canvas/`：画布、节点、连线、选择/框选；
-  `src/panels/`：属性、模块目录、事件、工程文件；
-- `packages/anae-api-client`：HTTP 适配层，不要在其他组件里散落 `fetch`；
-- 状态与后端 revision 对齐：单一 project state store，所有 mutation 经 client；
-- 事件订阅抽象（轮询 → 未来 SSE/WS 不改组件）；
-- 模块目录动态渲染（不要硬编码 24/28 个节点表单）；
-- 渲染/试听/导出共用一个“请求/取消/失效”生命周期，方便以后加协作与流式。
+1. fork 公共仓库，基于 `main` 建 `studio/<short-feature>`；
+2. 小 PR，附截图/说明与 `npm.cmd test`、`npm.cmd run build:editor` 结果；
+3. 接口/契约变更先开 issue，由后端更新契约并通过评审后再消费；
+4. 不提交私有设计稿/任务卡/内部证据、私有素材、`.env`、DLL、构建产物；
+5. PR 由前端 owner 自查 + 后端/架构 reviewer 通过后合并；禁止直接 push `main`。
 
-## 9. 交接文档清单
+## 10. 交接资料清单
 
-公共仓库：
+公共仓库中应阅读：
 
-- `README.md`、`docs/ARCHITECTURE.md`：项目与架构总览；
-- `docs/contracts/README.md`、`soundgraph.md`、`core-sdk.md`、`plugin-sdk.md`：
-  SoundGraph、SDK 与插件契约；
-- `docs/contracts/anae-0.2.0.schema.json`：工程/命令/事件的 JSON Schema；
-- `docs/contracts/anae-http-api.md`：HTTP API 契约（路由、错误码、修订、事件游标、WAV）；
-- `packages/anae-api-client/`：前端使用的 TypeScript 客户端；
-- `apps/anae-editor/src/migration/`：可运行的画布演示实现（可参考，不必保留视觉）；
-- `services/anae-api/README.md`：服务启动与健康检查；
-- 本文件：范围、协作方式、行为约束与未来接口。
+- `README.md`、`docs/ARCHITECTURE.md`；
+- `docs/contracts/README.md`、`soundgraph.md`、`core-sdk.md`、`plugin-sdk.md`；
+- `docs/contracts/anae-0.2.0.schema.json`（工程/命令/事件 Schema）；
+- `docs/contracts/anae-http-api.md`（HTTP 路由、错误码、修订、事件游标、WAV）；
+- `packages/anae-api-client/`（前端 client）；
+- `apps/anae-editor/src/migration/`（API 接入参考实现，视觉可重做）；
+- `services/anae-api/README.md`（启动、健康检查）；
+- 模块目录 `packages/anae-core/python/anae_sdk/module-catalog.json`（28 条定义）；
+- 本文件。
 
-## 10. 验收前自检
+## 11. 验收前自检
 
-- `npm.cmd test`、`npm.cmd run build:editor` 通过，无 TypeScript 错误；
-- 从 `/` 完成：新建 → 编辑 → 保存 → 重开 → 试听 → 停止 → 导出；
-- 冲突：外部推进 revision 后编辑，界面提示刷新且不自动重试；
-- 事件：游标连续、空页不跳号；试听在请求在途时停止不播放；
-- 页面导出的 WAV 与同一 revision 的 `/render/metadata`（或 SDK 渲染）sha 一致。
+- `npm.cmd test`、`npm.cmd run build:editor` 通过；
+- 从 `/` 完成新建、添加/连接/删除节点、参数编辑、保存、重开、试听、停止、导出；
+- 节点目录包含全部 28 个定义并能添加；至少普通图与含子图/事件/嵌入采样的工程可操作；
+- 冲突刷新、失败保留工程、事件游标连续；
+- 试听在请求在途时停止不播放，导出 WAV 与同修订服务端渲染 sha 一致；
+- 不修改后端/公共契约，不提交私有材料。
 
-有问题时，在公共仓库开 issue 或直接联系后端/架构负责人；不要把私有设计文档上传到 GitHub。
+有问题在公共仓库开 issue 或联系后端/架构负责人。

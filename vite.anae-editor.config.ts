@@ -37,15 +37,14 @@ export default defineConfig({
     strictPort: true,
     fs: { allow: [fileURLToPath(new URL(".", import.meta.url))] },
   },
-  // M2.5-08a: the normal Studio homepage (`index.html`) is the FastAPI/Python
-  // app. The old Web Audio editor keeps a clearly named comparison entry
-  // (`web-audio.html`); the earlier migration page remains as an alias for the
-  // existing 08 browser evidence.
+  // M2.5-08a/08b: the normal Studio homepage (`index.html`) is the FastAPI/Python
+  // app. The old Web Audio editor is retired from the product entry; its source
+  // remains as an archive/reference and is no longer built. `migration.html` is
+  // kept temporarily as an alias for the earlier 08 browser evidence.
   build: {
     rollupOptions: {
       input: {
         migration: "index.html",
-        webAudio: "web-audio.html",
       },
     },
   },
