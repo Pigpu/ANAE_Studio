@@ -40,7 +40,7 @@ function baselineMeasurement(
 ): BehaviorEvidence {
   return {
     kind: "measured", id, backendId: "webaudio", path: "plan", mode: "offline", sampleRateHz: 48000, channels: 1,
-    artifact: "work/m2-r-09/results/measured-cases.json", caseId, field, value, tolerance,
+    artifact: "tests/fixtures/handoff/anae-studio/measured-cases.json", caseId, field, value, tolerance,
   };
 }
 
@@ -167,7 +167,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "white-continuous-3s",
         "field": "peak",
         "value": 0.25,
@@ -181,7 +181,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "white-continuous-3s",
         "field": "rmsWindows[1]",
         "value": 0.1442167523180902,
@@ -195,7 +195,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "white-gain-0.2-1s",
         "field": "rmsWindows[0]",
         "value": 0.02900547812437787,
@@ -282,7 +282,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "burst-60ms",
         "field": "peak",
         "value": 0.51751708984375,
@@ -296,7 +296,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "burst-60ms",
         "field": "lastNonZeroSeconds",
         "value": 0.059645833333333335,
@@ -310,7 +310,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "burst-default",
         "field": "peak",
         "value": 0.232635498046875,
@@ -324,7 +324,7 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
         "mode": "offline",
         "sampleRateHz": 48000,
         "channels": 1,
-        "artifact": "work/m2-r-catalog/results/results.json",
+        "artifact": "tests/fixtures/handoff/anae-studio/catalog-results.json",
         "caseId": "burst-80ms",
         "field": "peak",
         "value": 0.557373046875,
@@ -766,11 +766,11 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
       sourceWithoutLines("packages/renderer-webaudio/src/index.ts", "signalEndInfo / sample transport"),
       sourceWithoutLines("tests/anae-editor/sample-player-transport.test.ts", "13 transport tests"),
       evidenceMeasurement(
-        "webaudio-offline-sample-transport-stop", "work/batch2-20261206/evidence/m2r13b/event-traces.json",
+        "webaudio-offline-sample-transport-stop", "tests/fixtures/handoff/anae-studio/artifacts/m2r13b-event-traces.json",
         "flat-independent", "instances[0].stopAtSeconds", 0.22, 0.001,
       ),
       evidenceMeasurement(
-        "webaudio-offline-sample-transport-loop", "work/batch2-20261206/evidence/m2r13b/wav-analysis.json",
+        "webaudio-offline-sample-transport-loop", "tests/fixtures/handoff/anae-studio/artifacts/m2r13b-wav-analysis.json",
         "flat-loop", "loopWindowCount", 4, 0,
       )
     ]
@@ -830,15 +830,15 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
       baselineMeasurement("webaudio-offline-gate-active-rms", "gate-active-rms", "rmsActiveWindow0", 0.28283800069313203, 0.004),
       baselineMeasurement("webaudio-offline-gate-quiet-rms", "gate-quiet-rms", "rmsQuietWindow0", 0, 0),
       evidenceMeasurement(
-        "webaudio-offline-gate-event-connection-open", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "webaudio-offline-gate-event-connection-open", "tests/fixtures/handoff/anae-studio/artifacts/m1-06-event-evidence.json",
         "event-driven", "traces.eventDriven.gate1[1].timeSeconds", 0.1, 0.001,
       ),
       evidenceMeasurement(
-        "webaudio-offline-gate-event-connection-close", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "webaudio-offline-gate-event-connection-close", "tests/fixtures/handoff/anae-studio/artifacts/m1-06-event-evidence.json",
         "event-driven", "traces.eventDriven.gate1[2].timeSeconds", 0.7, 0.001,
       ),
       evidenceMeasurement(
-        "webaudio-offline-gate-subgraph-event-boundary", "work/batch2-20261206/evidence/m2r11/analysis.json",
+        "webaudio-offline-gate-subgraph-event-boundary", "tests/fixtures/handoff/anae-studio/artifacts/m2r11-analysis.json",
         "external-to-internal", "wavPairs[0].differentSamples", 0, 0,
       )
     ]
@@ -872,11 +872,11 @@ const declaredModuleBehaviors: readonly ModuleBehavior[] = [
       appSource("packages/soundgraph/src/validation.ts", "validateSoundGraph / timeline events", [158, 200]),
       appSource("packages/sdk/src/query.ts", "executionCapabilities", [484, 510]),
       evidenceMeasurement(
-        "webaudio-offline-event-source-first-trigger", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "webaudio-offline-event-source-first-trigger", "tests/fixtures/handoff/anae-studio/artifacts/m1-06-event-evidence.json",
         "repeated", "traces.repeated.gate1[1].timeSeconds", 0.1, 0.001,
       ),
       evidenceMeasurement(
-        "webaudio-offline-event-source-third-trigger", "work/batch2-20261206/evidence/m1-06/event-evidence.json",
+        "webaudio-offline-event-source-third-trigger", "tests/fixtures/handoff/anae-studio/artifacts/m1-06-event-evidence.json",
         "repeated", "traces.repeated.gate1[5].timeSeconds", 0.5, 0.001,
       )
     ]

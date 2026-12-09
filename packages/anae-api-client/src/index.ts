@@ -1,0 +1,751 @@
+/**
+ * Lightweight, dependency-free TypeScript client for the ANAE HTTP API (v1).
+ *
+ * The service under `services/anae-api` exposes the formal Python SDK as the
+ * authoritative Studio/Agent backend (see `docs/contracts/anae-http-api.md`).
+ * This module is the browser/Node transport for that contract and nothing more:
+ *
+ * - no Node.js built-ins, no DOM-only APIs, no third-party packages;
+ * - `fetch` is injected (or the global one is used) so the same code runs in a
+ *   browser, in Node 24 and in tests with a fake transport;
+ * - every response is unwrapped from `{ok: true, value}` / `{ok: false, error}`
+ *   and every failure is mapped to an {@link AneApiError} carrying the HTTP
+ *   status and the public contract error object.
+ *
+ * JSON payloads are typed with the public contract shapes (revision, commands,
+ * SoundGraph, NodeDefinition) and audio responses are returned as `Blob`s whose
+ * `X-ANAE-*` revision/WAV metadata is parsed for the caller.
+ */
+
+/** Base path of the ANAE HTTP API v1. Same-origin by default. */
+export const ANAE_API_BASE_PATH = "/api/anae/v1";
+
+/** Public contract error codes (see `docs/contracts`). */
+export type ContractErrorCode =
+  | "INVALID_SCHEMA"
+  | "INVALID_GRAPH"
+  | "UNKNOWN_MODULE"
+  | "NOT_FOUND"
+  | "REVISION_CONFLICT"
+  | "LOCKED_SCOPE"
+  | "UNSUPPORTED_CAPABILITY"
+  | "CANCELLED"
+  | "INTERNAL";
+
+/** Composite revision of one open project (SDK `session.revision()`). */
+export interface Revision {
+  readonly graphId: string;
+  readonly graphRevision: number;
+  readonly definitionRevision: number;
+}
+
+/** The public contract failure object carried on the wire. */
+export interface ApiFailure {
+  readonly code: ContractErrorCode | string;
+  readonly message: string;
+  readonly path?: string;
+}
+
+/** The public contract result envelope. */
+export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: ApiFailure };
+
+/* ------------------------------------------------------------------ */
+/* Public contract data shapes                                         */
+/* ------------------------------------------------------------------ */
+
+export type Id = string;
+
+export interface Endpoint {
+  readonly nodeId: Id;
+  readonly portId: Id;
+}
+
+export interface PortDefinition {
+  readonly id: Id;
+  readonly kind: "audio" | "control" | "event";
+  readonly channels?: "mono" | "stereo" | "input";
+}
+
+export interface ParameterDefinition {
+  readonly id: Id;
+  readonly description: string;
+  readonly unit: "Hz" | "s" | "dB" | "linear" | "ratio" | "semitone" | "unitless";
+  readonly minimum: number;
+  readonly maximum: number;
+  readonly default: number;
+  readonly automatable: boolean;
+}
+
+/** A physical module definition from the production catalog. */
+export interface ModuleDefinition {
+  readonly id: Id;
+  readonly version: string;
+  readonly description: string;
+  readonly inputs: readonly PortDefinition[];
+  readonly outputs: readonly PortDefinition[];
+  readonly parameters: readonly ParameterDefinition[];
+}
+
+export interface EnvelopePoint {
+  readonly timeSeconds: number;
+  readonly value: number;
+}
+
+export type Envelope = readonly [EnvelopePoint, ...EnvelopePoint[]];
+
+export interface NodeInstance {
+  readonly id: Id;
+  readonly moduleId: Id;
+  readonly moduleVersion: string;
+  readonly layerId?: Id;
+  readonly parameters: Readonly<Record<Id, number>>;
+  readonly envelopes?: Readonly<Record<Id, Envelope>>;
+  readonly locked?: boolean;
+}
+
+export interface Layer {
+  readonly id: Id;
+  readonly name: string;
+  readonly locked: boolean;
+}
+
+export interface Connection {
+  readonly id: Id;
+  readonly from: Endpoint;
+  readonly to: Endpoint;
+}
+
+export type TimelineEvent =
+  | { readonly id: Id; readonly type: "trigger"; readonly timeSeconds: number; readonly target: Endpoint }
+  | {
+      readonly id: Id;
+      readonly type: "parameter.set";
+      readonly timeSeconds: number;
+      readonly nodeId: Id;
+      readonly parameterId: Id;
+      readonly value: number;
+    };
+
+/** Serialized SoundGraph as returned by `GET /projects/{sid}/graph`. */
+export interface SoundGraph {
+  readonly schemaVersion: string;
+  readonly graphId: Id;
+  readonly revision: number;
+  readonly seed: number;
+  readonly layers: readonly Layer[];
+  readonly nodes: readonly NodeInstance[];
+  readonly connections: readonly Connection[];
+  readonly timeline: readonly TimelineEvent[];
+  readonly output: Endpoint | null;
+}
+
+/** Graph edit operations accepted by `POST /projects/{sid}/commands`. */
+export type GraphOperation =
+  | { readonly type: "node.add"; readonly node: NodeInstance }
+  | { readonly type: "node.remove"; readonly nodeId: Id }
+  | { readonly type: "node.lock.set"; readonly nodeId: Id; readonly locked: boolean }
+  | { readonly type: "connection.add"; readonly connection: Connection }
+  | { readonly type: "connection.remove"; readonly connectionId: Id }
+  | { readonly type: "parameter.set"; readonly nodeId: Id; readonly parameterId: Id; readonly value: number }
+  | { readonly type: "envelope.set"; readonly nodeId: Id; readonly parameterId: Id; readonly points: Envelope | null }
+  | { readonly type: "layer.add"; readonly layer: Layer }
+  | { readonly type: "layer.lock.set"; readonly layerId: Id; readonly locked: boolean }
+  | { readonly type: "timeline.add"; readonly event: TimelineEvent }
+  | { readonly type: "timeline.remove"; readonly eventId: Id }
+  | { readonly type: "output.set"; readonly output: Endpoint | null };
+
+/** One entry of the session event stream (`GET /projects/{sid}/events`). */
+export interface EventRecord {
+  readonly sequence: number;
+  readonly type: string;
+  readonly revision: Revision;
+  readonly payload: unknown;
+}
+
+/* ------------------------------------------------------------------ */
+/* Request bodies                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface CreateProjectRequest {
+  readonly graphId?: string;
+  readonly seed?: number;
+}
+
+export interface ApplyCommandRequest {
+  readonly operations: readonly GraphOperation[];
+  readonly commandId?: string;
+  readonly expectedRevision?: number;
+}
+
+export interface CommitEditRequest {
+  readonly operations: readonly GraphOperation[];
+  readonly editId?: string;
+  readonly expectedGraphRevision?: number;
+  readonly expectedDefinitionRevision?: number;
+}
+
+export interface SaveRequest {
+  readonly path: string;
+}
+
+/** Options for `POST /projects/{sid}/render` and `/render/metadata`.
+ *
+ * The service exposes duration-based rendering only; internal frame counts are
+ * derived by the SDK plan (the response still reports `frames`).
+ */
+export interface RenderOptions {
+  readonly durationSeconds?: number;
+  readonly sampleRate?: number;
+  readonly blockFrames?: number;
+  readonly channels?: number;
+  readonly seed?: number;
+  readonly expectedRevision?: number;
+}
+
+/** Options for `POST /projects/{sid}/preview` (audio bytes, unscaled). */
+export interface PreviewOptions {
+  readonly durationSeconds?: number;
+  readonly sampleRate?: number;
+  readonly channels?: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Response values                                                     */
+/* ------------------------------------------------------------------ */
+
+/** One open project handle (`POST /projects`, `POST /projects/open`). */
+export interface ProjectSummary {
+  readonly sessionId: string;
+  readonly revision: Revision;
+  readonly graphId: string | null;
+  readonly path: string | null;
+}
+
+/** `POST /projects/open` result: a summary plus the imported-project diagnostics.
+ *
+ * `reused: true` means the canonical project path already had an authoritative
+ * open session in this service; the same `sessionId` is returned (M2.5-08a).
+ */
+export interface OpenedProject extends ProjectSummary {
+  readonly diagnostics?: unknown;
+  readonly reused?: boolean;
+}
+
+/** `GET /projects` entry. */
+export interface SessionSummary extends ProjectSummary {
+  readonly closed?: boolean;
+}
+
+/** `GET /projects/{sid}` result. */
+export interface ProjectInfo extends ProjectSummary {
+  readonly snapshot: unknown;
+  readonly diagnostics?: unknown;
+  readonly samples?: unknown;
+}
+
+/** `GET /projects/{sid}/graph` result. */
+export interface GraphPayload {
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly modules: readonly ModuleDefinition[];
+}
+
+/** `GET /projects/{sid}/events` result; `lastSequence` is the resumable cursor. */
+export interface EventsPage {
+  readonly events: readonly EventRecord[];
+  readonly lastSequence: number;
+  readonly revision: Revision;
+}
+
+/** `POST /projects/{sid}/commands` result. */
+export interface CommandResult {
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly replayed: boolean;
+}
+
+/** `POST /projects/{sid}/edits` result (definitions + receipt kept opaque here). */
+export interface CommitEditResult {
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly definitions: readonly unknown[];
+  readonly receipt: unknown;
+  readonly replayed: boolean;
+}
+
+/** `POST /projects/{sid}/undo` result. */
+export interface UndoResult {
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly receipt: unknown;
+}
+
+/** `POST /projects/{sid}/save` result; `revision` is the revision written. */
+export interface SaveResult {
+  readonly path: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly revision: Revision;
+  readonly diagnostics?: unknown;
+}
+
+/** JSON projection returned by `POST /projects/{sid}/render/metadata`. */
+export interface RenderMetadata {
+  readonly revision: Revision;
+  readonly revisionAfter?: Revision;
+  readonly sampleRate?: number;
+  readonly channels?: number;
+  readonly frames?: number;
+  readonly durationSeconds?: number;
+  readonly wavBytes?: number;
+  readonly wavSha256?: string;
+  readonly stats?: unknown;
+  readonly renderAllocations?: number;
+  readonly blocks?: number;
+  readonly elapsedMicroseconds?: number;
+}
+
+/** `POST /projects/{sid}/analyze` result. */
+export interface Analysis {
+  readonly revision: Revision;
+  readonly frames: number;
+  readonly channels: number;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly peak: number;
+  readonly peakDbfs?: number;
+  readonly rms: number;
+  readonly rmsDbfs?: number;
+  readonly frequencyEstimateHz?: number | null;
+  readonly zeroCrossings?: number;
+  readonly wavSha256?: string;
+  readonly wavBytes?: number;
+  readonly renderAllocations?: number;
+}
+
+/** Audio response (`/render`, `/preview`): bytes plus header-derived metadata. */
+export interface RenderedWav {
+  readonly wav: Blob;
+  readonly revision: Revision;
+  readonly wavSha256: string;
+  readonly frames: number;
+}
+
+/** `GET /healthz` result. */
+export interface HealthNativeStatus {
+  readonly loaded: boolean;
+  readonly path?: string;
+  readonly sha256?: string;
+  readonly buildJsonSha256?: string | null;
+  readonly matchesBuildFingerprint?: boolean;
+  readonly error?: ApiFailure | null;
+}
+
+/** `GET /healthz` result. */
+export interface HealthPayload {
+  readonly service: string;
+  readonly native: HealthNativeStatus;
+  readonly moduleCatalog: { readonly count: number; readonly sha256?: string | null };
+  readonly sessions: readonly ProjectSummary[];
+}
+
+/** `POST /projects/{sid}/close` result. */
+export interface CloseResult {
+  readonly sessionId: string;
+  readonly closed: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Errors                                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Failure of one ANAE HTTP call.
+ *
+ * Carries the HTTP status, the public contract `code`/`message`/`path` and the
+ * raw `{code, message, path?}` failure object as received on the wire. A
+ * protocol-level inconsistency (e.g. a missing revision header on an otherwise
+ * successful render) is reported with `status: 0`.
+ */
+export class AneApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly path: string | undefined;
+  readonly failure: ApiFailure;
+
+  constructor(status: number, failure: ApiFailure) {
+    super(failure.message);
+    this.name = "AneApiError";
+    this.status = status;
+    this.code = failure.code;
+    this.path = failure.path;
+    this.failure = failure;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Client options / surface                                            */
+/* ------------------------------------------------------------------ */
+
+export interface AneApiClientOptions {
+  /** Base URL; defaults to the same-origin {@link ANAE_API_BASE_PATH}. */
+  readonly baseUrl?: string;
+  /** Transport override (tests, servers, proxies); defaults to global `fetch`. */
+  readonly fetch?: typeof fetch;
+}
+
+/** Typed client for `/api/anae/v1`; see {@link createAneApiClient}. */
+export interface AneApiClient {
+  /** Normalized base URL in use (without a trailing slash). */
+  readonly baseUrl: string;
+  health(): Promise<HealthPayload>;
+  modules(): Promise<readonly ModuleDefinition[]>;
+  createProject(request?: CreateProjectRequest): Promise<ProjectSummary>;
+  openProject(path: string): Promise<OpenedProject>;
+  listProjects(): Promise<readonly SessionSummary[]>;
+  project(sessionId: string): Promise<ProjectInfo>;
+  graph(sessionId: string): Promise<GraphPayload>;
+  events(sessionId: string, after?: number): Promise<EventsPage>;
+  applyCommand(sessionId: string, request: ApplyCommandRequest): Promise<CommandResult>;
+  commitEdit(sessionId: string, request: CommitEditRequest): Promise<CommitEditResult>;
+  undo(sessionId: string): Promise<UndoResult>;
+  save(sessionId: string, request: SaveRequest | string): Promise<SaveResult>;
+  renderWav(sessionId: string, options?: RenderOptions): Promise<RenderedWav>;
+  previewWav(sessionId: string, options?: PreviewOptions): Promise<RenderedWav>;
+  renderMetadata(sessionId: string, options?: RenderOptions): Promise<RenderMetadata>;
+  analyze(sessionId: string, options?: RenderOptions): Promise<Analysis>;
+  close(sessionId: string): Promise<CloseResult>;
+}
+
+/** Header names carrying the composite revision. */
+const REVISION_HEADER = {
+  graphId: "X-ANAE-Graph-Id",
+  graphRevision: "X-ANAE-Graph-Revision",
+  definitionRevision: "X-ANAE-Definition-Revision",
+} as const;
+
+const WAV_SHA_HEADER = "X-ANAE-Wav-Sha256";
+const FRAMES_HEADER = "X-ANAE-Frames";
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRevision(value: unknown): value is Revision {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value["graphId"] === "string" &&
+    typeof value["graphRevision"] === "number" &&
+    typeof value["definitionRevision"] === "number"
+  );
+}
+
+function normalizeBaseUrl(baseUrl: string | undefined): string {
+  const raw = (baseUrl ?? "").trim();
+  if (raw === "") return ANAE_API_BASE_PATH;
+  const trimmed = raw.replace(/\/+$/, "");
+  // `?api=http://host:port` is accepted as an origin override.
+  if (/^https?:\/\/[^/]+$/.test(trimmed)) return `${trimmed}${ANAE_API_BASE_PATH}`;
+  return trimmed.startsWith("/") || /^https?:\/\//.test(trimmed) ? trimmed : `/${trimmed}`;
+}
+
+function sessionPath(sessionId: string): string {
+  if (typeof sessionId !== "string" || sessionId.trim() === "") {
+    throw new TypeError("A non-empty ANAE session id is required.");
+  }
+  return `/projects/${encodeURIComponent(sessionId)}`;
+}
+
+function revisionFromHeaders(headers: Headers): Revision | undefined {
+  const graphId = headers.get(REVISION_HEADER.graphId);
+  const graphRevision = headers.get(REVISION_HEADER.graphRevision);
+  const definitionRevision = headers.get(REVISION_HEADER.definitionRevision);
+  if (graphId === null || graphRevision === null || definitionRevision === null) return undefined;
+  const graph = Number(graphRevision);
+  const definition = Number(definitionRevision);
+  if (!Number.isFinite(graph) || !Number.isFinite(definition)) return undefined;
+  return { graphId, graphRevision: graph, definitionRevision: definition };
+}
+
+function failureFromBody(body: unknown, status: number, statusText: string): ApiFailure {
+  if (isRecord(body) && body["ok"] === false && isRecord(body["error"])) {
+    const raw = body["error"];
+    if (typeof raw["code"] === "string" && typeof raw["message"] === "string") {
+      const failure: ApiFailure =
+        typeof raw["path"] === "string" ? { code: raw["code"], message: raw["message"], path: raw["path"] } : { code: raw["code"], message: raw["message"] };
+      return failure;
+    }
+  }
+  const fallback = `HTTP ${status}${statusText ? ` ${statusText}` : ""}`;
+  if (typeof body === "string" && body.trim() !== "") {
+    return { code: "INTERNAL", message: `${fallback}: ${body.trim().slice(0, 240)}` };
+  }
+  return { code: "INTERNAL", message: fallback };
+}
+
+function protocolFailure(message: string): AneApiError {
+  return new AneApiError(0, { code: "INTERNAL", message });
+}
+
+function expectRecord(value: unknown, context: string): Record<string, unknown> {
+  if (!isRecord(value)) throw protocolFailure(`Malformed ${context} response: expected a JSON object.`);
+  return value;
+}
+
+function expectArray(value: unknown, context: string): readonly unknown[] {
+  if (!Array.isArray(value)) throw protocolFailure(`Malformed ${context} response: expected an array.`);
+  return value;
+}
+
+/* ------------------------------------------------------------------ */
+/* Client factory                                                      */
+/* ------------------------------------------------------------------ */
+
+type JsonRequest = {
+  readonly method: "GET" | "POST";
+  readonly body?: unknown;
+};
+
+/**
+ * Create a typed client for the ANAE HTTP API (v1).
+ *
+ * @example same-origin browser page:
+ * ```ts
+ * const client = createAneApiClient();
+ * const { sessionId, revision } = await client.createProject({ graphId: "demo" });
+ * ```
+ *
+ * @example tests / a different origin:
+ * ```ts
+ * const client = createAneApiClient({ baseUrl: "http://127.0.0.1:5199/api/anae/v1", fetch: fakeFetch });
+ * ```
+ */
+export function createAneApiClient(options: AneApiClientOptions = {}): AneApiClient {
+  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  const injectedFetch = options.fetch;
+  const transport = injectedFetch ?? globalThis.fetch;
+  if (typeof transport !== "function") {
+    throw new Error("createAneApiClient needs a fetch implementation (global fetch is unavailable).");
+  }
+
+  async function send(path: string, request: JsonRequest): Promise<Response> {
+    const headers: Record<string, string> = { accept: request.method === "GET" ? "application/json" : "application/json, audio/wav" };
+    let body: string | undefined;
+    if (request.method !== "GET") {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(request.body ?? {});
+    }
+    const url = `${baseUrl}${path}`;
+    const init: RequestInit = { method: request.method, headers, ...(body === undefined ? {} : { body }) };
+    // Call the injected transport directly so a fake does not need `bit`.
+    return injectedFetch === undefined ? globalThis.fetch(url, init) : injectedFetch(url, init);
+  }
+
+  async function readBody(response: Response): Promise<unknown> {
+    const text = await response.text();
+    if (text === "") return undefined;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return text;
+    }
+  }
+
+  async function requestValue<T>(path: string, request: JsonRequest): Promise<T> {
+    const response = await send(path, request);
+    const body = await readBody(response);
+    if (!response.ok) {
+      throw new AneApiError(response.status, failureFromBody(body, response.status, response.statusText));
+    }
+    const envelope = expectRecord(body, path);
+    if (envelope["ok"] === true) return envelope["value"] as T;
+    // A 2xx response that still carries a contract failure is mapped as well.
+    throw new AneApiError(response.status, failureFromBody(body, response.status, response.statusText));
+  }
+
+  async function requestWav(path: string, body: unknown): Promise<RenderedWav> {
+    const response = await send(path, { method: "POST", body });
+    if (!response.ok) {
+      const failureBody = await readBody(response);
+      throw new AneApiError(response.status, failureFromBody(failureBody, response.status, response.statusText));
+    }
+    const revision = revisionFromHeaders(response.headers);
+    if (revision === undefined) {
+      throw protocolFailure(`Successful ${path} response is missing the X-ANAE revision headers.`);
+    }
+    const wavSha256 = response.headers.get(WAV_SHA_HEADER) ?? "";
+    if (wavSha256 === "") {
+      throw protocolFailure(`Successful ${path} response is missing the ${WAV_SHA_HEADER} header.`);
+    }
+    const framesValue = Number(response.headers.get(FRAMES_HEADER) ?? "0");
+    const wav = await response.blob();
+    return { wav, revision, wavSha256, frames: Number.isFinite(framesValue) ? framesValue : 0 };
+  }
+
+  function renderOptionsBody(options: RenderOptions | undefined): Record<string, unknown> {
+    const body: Record<string, unknown> = {};
+    if (options === undefined) return body;
+    if (options.durationSeconds !== undefined) body["durationSeconds"] = options.durationSeconds;
+    if (options.sampleRate !== undefined) body["sampleRate"] = options.sampleRate;
+    if (options.blockFrames !== undefined) body["blockFrames"] = options.blockFrames;
+    if (options.channels !== undefined) body["channels"] = options.channels;
+    if (options.seed !== undefined) body["seed"] = options.seed;
+    if (options.expectedRevision !== undefined) body["expectedRevision"] = options.expectedRevision;
+    return body;
+  }
+
+  function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
+    if (!isRecord(request) || !Array.isArray(request.operations) || request.operations.length === 0) {
+      throw new TypeError("applyCommand needs a non-empty operations array.");
+    }
+    const body: Record<string, unknown> = { operations: request.operations };
+    if (request.commandId !== undefined) body["commandId"] = request.commandId;
+    if (request.expectedRevision !== undefined) body["expectedRevision"] = request.expectedRevision;
+    return body;
+  }
+
+  function editBody(request: CommitEditRequest): Record<string, unknown> {
+    if (!isRecord(request) || !Array.isArray(request.operations) || request.operations.length === 0) {
+      throw new TypeError("commitEdit needs a non-empty operations array.");
+    }
+    const body: Record<string, unknown> = { operations: request.operations };
+    if (request.editId !== undefined) body["editId"] = request.editId;
+    if (request.expectedGraphRevision !== undefined) body["expectedGraphRevision"] = request.expectedGraphRevision;
+    if (request.expectedDefinitionRevision !== undefined) body["expectedDefinitionRevision"] = request.expectedDefinitionRevision;
+    return body;
+  }
+
+  function savePath(request: SaveRequest | string): string {
+    const path = typeof request === "string" ? request : request.path;
+    if (typeof path !== "string" || path.trim() === "") throw new TypeError("save needs a non-empty project path.");
+    return path;
+  }
+
+  return {
+    baseUrl,
+
+    async health(): Promise<HealthPayload> {
+      const value = await requestValue<unknown>("/healthz", { method: "GET" });
+      return expectRecord(value, "health") as unknown as HealthPayload;
+    },
+
+    async modules(): Promise<readonly ModuleDefinition[]> {
+      const value = await requestValue<unknown>("/modules", { method: "GET" });
+      const modules = expectRecord(value, "modules")["modules"];
+      return expectArray(modules, "modules") as readonly ModuleDefinition[];
+    },
+
+    async createProject(request: CreateProjectRequest = {}): Promise<ProjectSummary> {
+      const body: Record<string, unknown> = {};
+      if (request.graphId !== undefined) body["graphId"] = request.graphId;
+      if (request.seed !== undefined) body["seed"] = request.seed;
+      const value = await requestValue<unknown>("/projects", { method: "POST", body });
+      return expectRecord(value, "createProject") as unknown as ProjectSummary;
+    },
+
+    async openProject(path: string): Promise<OpenedProject> {
+      if (typeof path !== "string" || path.trim() === "") throw new TypeError("openProject needs a non-empty project path.");
+      const value = await requestValue<unknown>("/projects/open", { method: "POST", body: { path } });
+      return expectRecord(value, "openProject") as unknown as OpenedProject;
+    },
+
+    async listProjects(): Promise<readonly SessionSummary[]> {
+      const value = await requestValue<unknown>("/projects", { method: "GET" });
+      return expectArray(expectRecord(value, "listProjects")["sessions"], "listProjects") as readonly SessionSummary[];
+    },
+
+    async project(sessionId: string): Promise<ProjectInfo> {
+      const value = await requestValue<unknown>(sessionPath(sessionId), { method: "GET" });
+      return expectRecord(value, "project") as unknown as ProjectInfo;
+    },
+
+    async graph(sessionId: string): Promise<GraphPayload> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/graph`, { method: "GET" });
+      const payload = expectRecord(value, "graph");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed graph response: missing revision.");
+      expectRecord(payload["graph"], "graph");
+      return payload as unknown as GraphPayload;
+    },
+
+    async events(sessionId: string, after = 0): Promise<EventsPage> {
+      const cursor = Number.isFinite(after) && after > 0 ? Math.trunc(after) : 0;
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/events?after=${cursor}`, { method: "GET" });
+      const page = expectRecord(value, "events");
+      expectArray(page["events"], "events");
+      return page as unknown as EventsPage;
+    },
+
+    async applyCommand(sessionId: string, request: ApplyCommandRequest): Promise<CommandResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/commands`, { method: "POST", body: commandBody(request) });
+      const payload = expectRecord(value, "applyCommand");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed command response: missing revision.");
+      expectRecord(payload["graph"], "applyCommand");
+      return payload as unknown as CommandResult;
+    },
+
+    async commitEdit(sessionId: string, request: CommitEditRequest): Promise<CommitEditResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/edits`, { method: "POST", body: editBody(request) });
+      const payload = expectRecord(value, "commitEdit");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed edit response: missing revision.");
+      return payload as unknown as CommitEditResult;
+    },
+
+    async undo(sessionId: string): Promise<UndoResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/undo`, { method: "POST" });
+      const payload = expectRecord(value, "undo");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed undo response: missing revision.");
+      return payload as unknown as UndoResult;
+    },
+
+    async save(sessionId: string, request: SaveRequest | string): Promise<SaveResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/save`, {
+        method: "POST",
+        body: { path: savePath(request) },
+      });
+      const payload = expectRecord(value, "save");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed save response: missing revision.");
+      return payload as unknown as SaveResult;
+    },
+
+    async renderWav(sessionId: string, options?: RenderOptions): Promise<RenderedWav> {
+      return requestWav(`${sessionPath(sessionId)}/render`, renderOptionsBody(options));
+    },
+
+    async previewWav(sessionId: string, options?: PreviewOptions): Promise<RenderedWav> {
+      const body: Record<string, unknown> = {};
+      if (options?.durationSeconds !== undefined) body["durationSeconds"] = options.durationSeconds;
+      if (options?.sampleRate !== undefined) body["sampleRate"] = options.sampleRate;
+      if (options?.channels !== undefined) body["channels"] = options.channels;
+      return requestWav(`${sessionPath(sessionId)}/preview`, body);
+    },
+
+    async renderMetadata(sessionId: string, options?: RenderOptions): Promise<RenderMetadata> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/render/metadata`, {
+        method: "POST",
+        body: renderOptionsBody(options),
+      });
+      const payload = expectRecord(value, "renderMetadata");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed render metadata: missing revision.");
+      return payload as unknown as RenderMetadata;
+    },
+
+    async analyze(sessionId: string, options?: RenderOptions): Promise<Analysis> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/analyze`, {
+        method: "POST",
+        body: renderOptionsBody(options),
+      });
+      const payload = expectRecord(value, "analyze");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed analysis: missing revision.");
+      return payload as unknown as Analysis;
+    },
+
+    async close(sessionId: string): Promise<CloseResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/close`, { method: "POST" });
+      return expectRecord(value, "close") as unknown as CloseResult;
+    },
+  };
+}

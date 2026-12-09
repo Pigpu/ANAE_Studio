@@ -80,3 +80,6 @@ Studio and Agent edit the same SoundGraph through the public SDK. An Agent reads
 ### Agent Framework
 
 The text prototype passes the request and project context to a local model service. It requests a sound plan, then asks the model for structured graph operations. Studio validates those operations and applies them to a draft copy through the SDK. The user can hear the rendered draft, export it, discard it, or apply it to the project. After the Python SDK and native execution migration, M3 will compare complete structured graph generation, batched edits, and interactive tool calls on the same tasks. The comparison will measure how often the result runs and meets the design constraints, how much time and model usage it takes, and how the rendered sound is judged in listening tests. [Agent SDK](docs/contracts/agent-sdk-specification.md)
+## 前端开发
+
+Studio Web 的前端范围、API/契约入口、运行方式和协作流程见 [docs/frontend/README.md](docs/frontend/README.md)。旧 Web Audio 页面（/web-audio.html）只作迁移对照。

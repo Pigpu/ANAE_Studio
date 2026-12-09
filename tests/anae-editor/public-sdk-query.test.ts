@@ -80,7 +80,7 @@ const behavior: ModuleBehavior = {
   backends: [{ id: 'webaudio', status: 'verified' }],
   evidence: [{
     kind: 'measured', id: 'webaudio-offline-burst-peak', backendId: 'webaudio', mode: 'offline',
-    sampleRateHz: 48000, channels: 1, artifact: 'work/m2-r-05-subgraph/results/validation.json',
+    sampleRateHz: 48000, channels: 1, artifact: 'tests/fixtures/handoff/anae-studio/artifacts/subgraph-validation.json',
     caseId: 'burst', field: 'peak', value: 0.5, tolerance: 0.01,
   }],
 };

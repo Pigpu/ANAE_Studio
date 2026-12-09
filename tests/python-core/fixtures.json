@@ -1,0 +1,443 @@
+{
+  "graphId": "core-test-tone",
+  "definitions": [
+    {
+      "id": "anae.sine",
+      "version": "0.1.0",
+      "description": "Generates a sine tone.",
+      "inputs": [],
+      "outputs": [{ "id": "audioOut", "kind": "audio" }],
+      "parameters": [
+        {
+          "id": "frequency",
+          "description": "Pitch",
+          "unit": "Hz",
+          "minimum": 20,
+          "maximum": 8000,
+          "default": 440,
+          "automatable": true
+        }
+      ]
+    },
+    {
+      "id": "anae.gain",
+      "version": "0.1.0",
+      "description": "Scales an audio signal.",
+      "inputs": [
+        { "id": "audioIn", "kind": "audio" },
+        { "id": "modulationIn", "kind": "control" }
+      ],
+      "outputs": [{ "id": "audioOut", "kind": "audio" }],
+      "parameters": [
+        {
+          "id": "gain",
+          "description": "Amplitude",
+          "unit": "linear",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "automatable": true
+        }
+      ]
+    },
+    {
+      "id": "anae.pluck",
+      "version": "0.1.0",
+      "description": "Triggerable percussive source.",
+      "inputs": [{ "id": "triggerIn", "kind": "event" }],
+      "outputs": [{ "id": "audioOut", "kind": "audio" }],
+      "parameters": [
+        {
+          "id": "decay",
+          "description": "Decay time",
+          "unit": "s",
+          "minimum": 0.01,
+          "maximum": 5,
+          "default": 0.5,
+          "automatable": true
+        }
+      ]
+    },
+    {
+      "id": "anae.mixer",
+      "version": "0.1.0",
+      "description": "Mixes up to eight audio lanes.",
+      "inputs": [
+        { "id": "in1", "kind": "audio" },
+        { "id": "in2", "kind": "audio" },
+        { "id": "in3", "kind": "audio" },
+        { "id": "in4", "kind": "audio" },
+        { "id": "in5", "kind": "audio" },
+        { "id": "in6", "kind": "audio" },
+        { "id": "in7", "kind": "audio" },
+        { "id": "in8", "kind": "audio" }
+      ],
+      "outputs": [{ "id": "audioOut", "kind": "audio" }],
+      "parameters": [
+        {
+          "id": "inputs",
+          "description": "Lane count",
+          "unit": "unitless",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 2,
+          "automatable": false
+        }
+      ]
+    }
+  ],
+  "modules": {
+    "numeric": [
+      {
+        "id": "anae.numeric",
+        "version": "0.1.0",
+        "description": "Module whose parameter IDs are numeric strings, for the M2.5-03a key-order fixtures.",
+        "inputs": [],
+        "outputs": [{ "id": "audioOut", "kind": "audio" }],
+        "parameters": [
+          {
+            "id": "0",
+            "description": "Zero",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "1",
+            "description": "One",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "2",
+            "description": "Two",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "01",
+            "description": "Leading zero is an ordinary string key",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "4294967294",
+            "description": "Largest array index",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "4294967295",
+            "description": "One past the array index limit",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          },
+          {
+            "id": "plain",
+            "description": "Ordinary string key",
+            "unit": "Hz",
+            "minimum": 20,
+            "maximum": 8000,
+            "default": 440,
+            "automatable": true
+          }
+        ]
+      }
+    ],
+    "largeNumber": [
+      {
+        "id": "anae.large",
+        "version": "0.1.0",
+        "description": "Module that accepts parameter values beyond the double safe-integer range, for the M2.5-03b signature fixtures.",
+        "inputs": [],
+        "outputs": [{ "id": "audioOut", "kind": "audio" }],
+        "parameters": [
+          {
+            "id": "frequency",
+            "description": "Large value",
+            "unit": "unitless",
+            "minimum": 0,
+            "maximum": 1e20,
+            "default": 0,
+            "automatable": true
+          }
+        ]
+      }
+    ]
+  },
+  "graphs": {
+    "initial": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 }
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "osc", "portId": "audioOut" }
+    },
+    "chained": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 }
+        },
+        {
+          "id": "amp",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "gain": 0.5 }
+        }
+      ],
+      "connections": [
+        {
+          "id": "osc-to-amp",
+          "from": { "nodeId": "osc", "portId": "audioOut" },
+          "to": { "nodeId": "amp", "portId": "audioIn" }
+        }
+      ],
+      "timeline": [],
+      "output": { "nodeId": "amp", "portId": "audioOut" }
+    },
+    "lockedTarget": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [
+        { "id": "tone", "name": "Tone", "locked": false },
+        { "id": "locked", "name": "Locked", "locked": true }
+      ],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 }
+        },
+        {
+          "id": "locked-amp",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "locked",
+          "parameters": { "gain": 0.5 }
+        }
+      ],
+      "connections": [
+        {
+          "id": "osc-locked-amp",
+          "from": { "nodeId": "osc", "portId": "audioOut" },
+          "to": { "nodeId": "locked-amp", "portId": "audioIn" }
+        }
+      ],
+      "timeline": [],
+      "output": { "nodeId": "locked-amp", "portId": "audioOut" }
+    },
+    "trigger": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "pluck",
+          "moduleId": "anae.pluck",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "decay": 0.4 }
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "pluck", "portId": "audioOut" }
+    },
+    "cycle": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 }
+        },
+        {
+          "id": "amp",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "gain": 0.5 }
+        },
+        {
+          "id": "amp2",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "gain": 0.5 }
+        }
+      ],
+      "connections": [
+        {
+          "id": "osc-amp",
+          "from": { "nodeId": "osc", "portId": "audioOut" },
+          "to": { "nodeId": "amp", "portId": "audioIn" }
+        },
+        {
+          "id": "amp-amp2",
+          "from": { "nodeId": "amp", "portId": "audioOut" },
+          "to": { "nodeId": "amp2", "portId": "audioIn" }
+        },
+        {
+          "id": "amp2-amp",
+          "from": { "nodeId": "amp2", "portId": "audioOut" },
+          "to": { "nodeId": "amp", "portId": "modulationIn" }
+        }
+      ],
+      "timeline": [],
+      "output": { "nodeId": "amp2", "portId": "audioOut" }
+    },
+    "badEnvelope": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 },
+          "envelopes": {
+            "frequency": [
+              { "timeSeconds": 1.0, "value": 440 },
+              { "timeSeconds": 0.5, "value": 880 }
+            ]
+          }
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "osc", "portId": "audioOut" }
+    },
+    "legacy": {
+      "schemaVersion": "0.1.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 }
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "osc", "portId": "audioOut" }
+    },
+    "legacyLocked": {
+      "schemaVersion": "0.1.0",
+      "graphId": "core-test-tone",
+      "revision": 0,
+      "seed": 42,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": { "frequency": 440 },
+          "locked": true
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "osc", "portId": "audioOut" }
+    },
+    "numericKeys": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-numeric-keys",
+      "revision": 0,
+      "seed": 7,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "src",
+          "moduleId": "anae.numeric",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {}
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "src", "portId": "audioOut" }
+    },
+    "largeNumber": {
+      "schemaVersion": "0.2.0",
+      "graphId": "core-test-large-number",
+      "revision": 0,
+      "seed": 11,
+      "layers": [{ "id": "tone", "name": "Tone", "locked": false }],
+      "nodes": [
+        {
+          "id": "src",
+          "moduleId": "anae.large",
+          "moduleVersion": "0.1.0",
+          "layerId": "tone",
+          "parameters": {}
+        }
+      ],
+      "connections": [],
+      "timeline": [],
+      "output": { "nodeId": "src", "portId": "audioOut" }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Generated example outputs (projects + WAV) are local only and not committed.
+out/
+
+# Running an example without `python -B` may create these next to the scripts.
+__pycache__/

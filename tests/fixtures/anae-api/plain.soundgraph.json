@@ -1,0 +1,60 @@
+{
+  "format": "anae-project",
+  "fileVersion": 4,
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "acceptance-plain",
+    "revision": 2,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "osc",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220
+        }
+      },
+      {
+        "id": "amp",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.5
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "osc-amp",
+        "from": {
+          "nodeId": "osc",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "amp",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "amp",
+      "portId": "audioOut"
+    }
+  },
+  "layout": {},
+  "nodeNames": {},
+  "sampleBindings": {},
+  "assets": [],
+  "subgraphDefinitions": []
+}

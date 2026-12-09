@@ -98,7 +98,7 @@ test('the registry enumeration groups every module by its actual registration so
   // M1-06 correction: the enumeration JSON is the committed evidence behind the
   // matrix; it must derive the builtin/plugin split from the real registration
   // entry instead of a hardcoded threshold, and event-source must be builtin.
-  const enumeration = artifactJson('work/m2-r-09/registry-enumeration.json') as {
+  const enumeration = artifactJson('tests/fixtures/handoff/anae-studio/registry-enumeration.json') as {
     registry: { builtinCount: number; bundledPluginCount: number; totalModules: number; builtinDefinitionCount: number; totalDefinitions: number };
     groups: { source: string; count: number; modules: string[] }[];
     reconciliation: Record<string, boolean | number>;
@@ -485,7 +485,7 @@ test('listModuleCatalog answers exactly like per-module queryModuleBehavior', ()
 
 test('measured evidence resolves to an existing artifact, records its path and matches the traceable value', () => {
   const ids = new Set<string>();
-  const derivedCases = artifactJson('work/m2-r-09/results/measured-cases.json') as {
+  const derivedCases = artifactJson('tests/fixtures/handoff/anae-studio/measured-cases.json') as {
     provenance: { backendId: string; mode: string; sampleRateHz: number; channels: number; renderer: string };
     cases: { id: string; moduleId: string; metric: string; value: number; tolerance: number; sourceCaseId: string }[];
   };
@@ -508,7 +508,7 @@ test('measured evidence resolves to an existing artifact, records its path and m
     assert.equal(evidence.sampleRateHz, 48000);
     assert.equal(evidence.channels, 1);
     artifactJson(evidence.artifact);
-    if (evidence.artifact === 'work/m2-r-09/results/measured-cases.json') {
+    if (evidence.artifact === 'tests/fixtures/handoff/anae-studio/measured-cases.json') {
       const derived = derivedCases.cases.find((item) => item.id === evidence.caseId);
       assert.ok(derived !== undefined, `derived case ${evidence.caseId} missing`);
       if (derived !== undefined) {
@@ -521,7 +521,7 @@ test('measured evidence resolves to an existing artifact, records its path and m
   }
 
   // The derived values themselves are checked against the baseline result file.
-  const baseline = artifactJson('work/m2-r-baseline/results.json') as {
+  const baseline = artifactJson('tests/fixtures/handoff/anae-studio/baseline-results.json') as {
     cases: { id: string; passed: boolean; observed: Record<string, unknown> }[];
   };
   for (const derived of derivedCases.cases) {

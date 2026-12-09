@@ -7,3 +7,5 @@ __pycache__/
 .venv/
 /Personal_AGENT.md
 /AGENTS.override.md
+/work/
+/.migration-local/

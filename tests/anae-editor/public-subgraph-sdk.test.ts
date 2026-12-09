@@ -1256,10 +1256,10 @@ interface LegacyFixture {
 
 const legacyV4Fixtures: readonly LegacyFixture[] = [
   { id: "v4-pilot", file: "tests/fixtures/handoff/v4-pilot.soundgraph.json", originalVersions: { "0.1.0": 1 }, legacyNormalized: 1 },
-  { id: "chain-project", file: "work/m2-r-07-09/cases/chain-project.json", originalVersions: { "0.2.0": 1 }, legacyNormalized: 0 },
-  { id: "empty-mixer-project", file: "work/m2-r-07-09/cases/empty-mixer-project.json", originalVersions: { "0.2.0": 1 }, legacyNormalized: 0 },
-  { id: "mixed-definitions", file: "work/batch2-20261206/evidence/m2r13/inputs/mixed-definitions-v4.json", originalVersions: { "0.2.0": 1, "0.3.0": 1 }, legacyNormalized: 0 },
-  { id: "wrapped-independent", file: "work/batch2-20261206/evidence/m2r13b/inputs/wrapped-independent-v4.json", originalVersions: { "0.3.0": 1 }, legacyNormalized: 0 },
+  { id: "chain-project", file: "tests/fixtures/handoff/anae-studio/cases/chain-project.json", originalVersions: { "0.2.0": 1 }, legacyNormalized: 0 },
+  { id: "empty-mixer-project", file: "tests/fixtures/handoff/anae-studio/cases/empty-mixer-project.json", originalVersions: { "0.2.0": 1 }, legacyNormalized: 0 },
+  { id: "mixed-definitions", file: "tests/fixtures/handoff/anae-studio/cases/mixed-definitions-v4.json", originalVersions: { "0.2.0": 1, "0.3.0": 1 }, legacyNormalized: 0 },
+  { id: "wrapped-independent", file: "tests/fixtures/handoff/anae-studio/cases/wrapped-independent-v4.json", originalVersions: { "0.3.0": 1 }, legacyNormalized: 0 },
   // Stable snapshot of the 0.1.0-definition plan-mix project; the live
   // evidence/m2r10/saved copy is rewritten by the click probe, so tests read
   // this immutable fixture instead.

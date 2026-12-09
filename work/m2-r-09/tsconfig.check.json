@@ -1,8 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "include": [
-    "../../packages/sdk/src",
-    "../../packages/contracts/src",
-    "../../tests/anae-editor/module-catalog.test.ts"
-  ]
-}

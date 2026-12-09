@@ -1,0 +1,160 @@
+# ANAE HTTP API · v1 (M2.5-08, candidate)
+
+The Studio/Agent service exposes the formal Python SDK (`anae_sdk`) over HTTP.
+One process-wide `Sdk` owns the native library and the production module
+catalog; every open project is exactly one `ProjectSession`. The browser and any
+other client therefore see the same authoritative project state and revision
+stream as the Python SDK. This document is the candidate contract added by
+M2.5-08 and is submitted to Developer A for review; the JSON project/command
+formats themselves are unchanged.
+
+Base path: `/api/anae/v1`. All JSON responses are `{"ok": true, "value": ...}`
+or `{"ok": false, "error": {code, message[, path]}}`; the error object is the
+existing public contract object (same nine codes as `docs/contracts`). Errors map
+to HTTP: `NOT_FOUND→404`, `REVISION_CONFLICT→409`, `LOCKED_SCOPE→423`,
+`INVALID_SCHEMA/INVALID_GRAPH/UNKNOWN_MODULE/UNSUPPORTED_CAPABILITY→422`,
+`CANCELLED→408`, `INTERNAL→500`. Unknown routes return 404 `NOT_FOUND`; unknown
+methods/unsupported routes return 422 `INVALID_SCHEMA` (both in the contract
+envelope). Every response is `Cache-Control: no-store`. Mutating project
+responses, audio responses and project reads carry the revision headers below;
+healthz/modules/list/error responses are not project reads and do not. Audio
+responses additionally carry `X-ANAE-Wav-Sha256` / `X-ANAE-Frames`.
+
+The service is single-process / one worker: the workspace lock is in-process,
+one `Sdk` owns the native library and module catalog, and one `ProjectSession`
+serves every request for an open project. Mutations of one session are
+serialised by the service; do not scale to multiple workers without adding a
+cross-process lock (out of scope for 08). Only loopback Studio origins
+(`http://localhost[:port]`, `http://127.0.0.1[:port]`) are allowed by CORS for
+the documented `?api=` dev path.
+
+Revision semantics are the SDK/Core semantics: the composite revision is
+`{graphId, graphRevision, definitionRevision}`. `graphRevision` is durable in
+the project file; `definitionRevision` is session-local (it resets when a project
+is reopened) and advances on document edits. `expectedRevision` guards
+`graphRevision` only. Replayed mutations return the stored revision (body) and
+the same revision headers, even after later mutations.
+
+Event pages use the SDK envelope
+`{sequence, type, revision, payload}`. Types: `project.created`, `project.opened`,
+`project.diagnostics`, `session.closed`, `project.committed`, `project.saved`,
+`graph.committed`, `graph.undone`, `sample.imported`, `render.started`/`render.completed`,
+`preview.*`, `export.*`, `plan.exported` (the full list is in the SDK
+`events.py` docstring; `analyze` uses the internal render, so it publishes
+`render.*` events only). `after=N` returns events with `sequence > N` and
+`lastSequence` from the same read; an empty page keeps `N`. The cursor is
+in-memory and session-scoped: poll `after=lastSequence`, use `last_sequence()`
+(SDK) or the page's cursor as the head, and reset to `0` after reopening a
+project (the new session starts a new log).
+
+Paths in `open`/`save`: with `ANAE_SESSIONS_DIR` set, relative paths resolve
+under it and escapes are rejected; without it, relative paths resolve against the
+service process working directory. `GET /projects/{sid}` includes the SDK
+snapshot (graph, definitions, metadata, layout and base64-encoded sample assets),
+so clients should treat it as a large read and prefer `/graph` for polling.
+`preview` defaults to 0.5 s, 48 kHz, mono; `analyze` renders with the same
+options internally and returns only JSON readings (no audio bytes). The public
+render options are duration-based; `frames` is not an HTTP option (the response
+reports the derived frame count).
+
+## Project path identity and ownership (M2.5-08a)
+
+Within one service process a project file is identified by its canonical path
+(absolute, real-path resolved, case-normalised). `one.soundgraph.json` and
+`./one.soundgraph.json` are the same file and therefore one authority.
+
+- `POST /projects/open` is idempotent per canonical file: a second open (alias,
+  another browser tab, concurrent request) returns the existing session with
+  `reused: true` and the same `sessionId`; it never creates a second
+  `ProjectSession`. Opening after `close` (or after the owning session saved-as
+  elsewhere) creates a new session.
+- `POST /projects/{sid}/save` records the written target as owned by the session.
+  Saving or saving-as to a canonical path owned by a *different* open session
+  returns 423 `LOCKED_SCOPE` and leaves the target and both sessions unchanged.
+  Saving to the session's own path (or a new unowned path) is allowed; save-as
+  transfers ownership from the previous path to the new target and releases the
+  old one.
+- `POST /projects/{sid}/close` releases the session's owned path, so a later
+  open creates a fresh session and a fresh event log.
+- Ownership is in-process and single-worker (see the deployment boundary above);
+  files edited by another process are still a conflict the client must resolve by
+  reopening.
+
+Studio pages: `/` is the normal Studio homepage and serves the FastAPI/Python
+canvas; `/migration.html` is an alias for the same app (kept for the earlier 08
+evidence); `/web-audio.html` is the clearly named old Web Audio editor kept only
+as a migration comparison.
+
+## Endpoints
+
+| Method · path | Body / query | Result |
+| --- | --- | --- |
+| `GET /healthz` | — | `{service, native:{loaded,path,sha256,buildJsonSha256,matchesBuildFingerprint,error?}, moduleCatalog:{count,sha256}, sessions[]}` |
+| `GET /modules` | — | `{modules: NodeDefinition[]}` (production catalog, 28 versions) |
+| `POST /projects` | `{graphId?, seed?}` | `{sessionId, revision, graphId, path:null}` |
+| `POST /projects/open` | `{path}` | `{sessionId, revision, graphId, path, reused, diagnostics}` (`reused:true` = existing authority for the canonical file) |
+| `GET /projects` | — | `{sessions:[{sessionId,revision,graphId,path,closed}]}` |
+| `GET /projects/{sid}` | — | `{sessionId,revision,graphId,path,snapshot,diagnostics,samples}` |
+| `GET /projects/{sid}/graph` | — | `{revision, graph, modules}` |
+| `GET /projects/{sid}/events` | `?after=N` | `{events, lastSequence, revision}` (cursor is page-based; empty page keeps `after`) |
+| `POST /projects/{sid}/commands` | `{operations, commandId?, expectedRevision?}` | `{revision, graph, replayed}` |
+| `POST /projects/{sid}/edits` | `{operations, editId?, expectedGraphRevision?, expectedDefinitionRevision?}` | `{revision, graph, definitions, receipt, replayed}` |
+| `POST /projects/{sid}/undo` | — | `{revision, graph, receipt}` |
+| `POST /projects/{sid}/save` | `{path}` | `{path, bytes, sha256, revision}` (revision actually written; 423 if owned by another open session) |
+| `POST /projects/{sid}/render` | render options | **`audio/wav`** body + `X-ANAE-Wav-Sha256`, `X-ANAE-Frames` |
+| `POST /projects/{sid}/render/metadata` | render options | JSON projection: revision, revisionAfter, frames, sampleRate, channels, wavBytes, wavSha256, stats, renderAllocations |
+| `POST /projects/{sid}/preview` | `{durationSeconds?, sampleRate?, channels?}` | **`audio/wav`** (unscaled; playback volume is the browser host's job) |
+| `POST /projects/{sid}/analyze` | render options | JSON: revision, frames, peak, rms, frequencyEstimateHz, wavSha256, renderAllocations |
+| `GET /projects/{sid}/download` | `?durationSeconds&sampleRate&channels` | `audio/wav` with `Content-Disposition` |
+| `POST /projects/{sid}/close` | — | `{sessionId, closed}` (releases the owned path) |
+
+Render options: `durationSeconds` (default 1.0; frame count chosen by plan
+exporter), `sampleRate` (48000), `blockFrames` (128), `channels` (1 or 2),
+`seed`, `expectedRevision` (guards `graphRevision` only; a render that overlaps
+an edit renders its captured snapshot and reports it, while `revisionAfter` shows
+the newer revision; a stale `expectedRevision` returns 409 and publishes no render
+event). Input bounds: `durationSeconds` in (0, 600] for render/download and
+(0, 60] for preview, `sampleRate` in [8000, 192000], `blockFrames` in [1, 8192];
+unknown render options and `frames` are 422 `INVALID_SCHEMA`.
+
+Every JSON response is `{"ok": true, "value": ...}` or `{"ok": false, "error": ...}`
+including malformed request bodies (a non-object JSON body returns the contract
+error envelope, not FastAPI's native `detail`). WAV responses carry
+`Cache-Control: no-store`, the revision headers, `X-ANAE-Wav-Sha256` and
+`X-ANAE-Frames` (the render frame count).
+
+## Candidate HTTP additions needing Developer A review
+
+- The `/api/anae/v1` route surface and the JSON projections above (no shared
+  Schema/TypeScript type is added; the wire `graph`/`commands`/`revision`/`error`
+  shapes are the existing public contract objects).
+- The revision headers `X-ANAE-Graph-Revision` / `X-ANAE-Definition-Revision` /
+  `X-ANAE-Graph-Id` and `X-ANAE-Wav-Sha256` / `X-ANAE-Frames`.
+- Session ids as opaque project handles; the service is single-process, one
+  worker per project session (workspace lock is in-process).
+- Project path identity/ownership (M2.5-08a): canonical path keys, idempotent
+  `open` with `reused`, 423 `LOCKED_SCOPE` on saving to another open session's
+  path, ownership transfer on save-as and release on close.
+- Studio entry split (M2.5-08a): `/` serves the FastAPI/Python canvas,
+  `/migration.html` is an alias for the earlier 08 evidence, `/web-audio.html` is
+  the old Web Audio comparison entry.
+- Preview returns unscaled WAV; the browser applies user-gesture/low-volume
+  playback. No audio device is opened by the service.
+
+## Errors and retries
+
+`commands`/`edits` accept the existing optional idempotency ids. Repeating the
+same id and payload returns the stored result (`replayed: true` for edits; for
+commands the revision and event count do not advance) and must not publish a
+second event. This also holds when the optional expected-revision fields are
+omitted: the service caches `(id, payload)` per session after a successful call,
+so a retry does not rebuild a stale `expectedRevision`. Reusing an id with a
+different payload returns 422 `INVALID_GRAPH`; undo clears the session cache, so
+a command voided by undo fails again instead of replaying. A stale expected
+revision returns 409 (`REVISION_CONFLICT`); a failed batch leaves the project,
+revision, event cursor and files untouched.
+
+Path-ownership conflicts are 423 `LOCKED_SCOPE`; they do not mutate the target,
+the owning session or the event stream. Closing a session releases its path; a
+reopen creates a new session id and event log (the old in-memory cursor is not
+valid for the new session).
