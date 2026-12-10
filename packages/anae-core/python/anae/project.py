@@ -1,0 +1,411 @@
+"""``anae.Project``: the script-level project handle.
+
+The facade is additive: it keeps one accepted ``anae_sdk.Sdk`` + one
+``ProjectSession`` per :class:`Project` and translates the bpy-like script
+surface (handles, keyword parameters, context-managed edits) into the existing
+atomic Core commands. No Core rule, project format or HTTP/TS contract changes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+from anae_sdk import create_sdk
+from anae_sdk.sdk import Sdk
+
+from .audio import Analysis, Audio
+from .catalog import Catalog, default_catalog
+from .errors import (
+    AneDeveloperError,
+    EditContextError,
+    NativeUnavailable,
+    error_from_result,
+    raise_for_result,
+)
+from .events import EventStream
+from .graph import Graph, GraphView
+from .models import Revision, SaveInfo
+
+__all__ = ["EditSession", "Project", "open"]
+
+
+def _native_missing(result: Mapping[str, Any]) -> bool:
+    error = result.get("error") if isinstance(result, Mapping) else None
+    message = str((error or {}).get("message", "")) if isinstance(error, Mapping) else ""
+    return "native engine library" in message or "build.ps1" in message
+
+
+def _raise_render_failure(result: Mapping[str, Any]) -> None:
+    if _native_missing(result):
+        raise NativeUnavailable(
+            "the native engine library is missing; build it with "
+            "`powershell -File packages/native-engine/build.ps1` or set "
+            "ANAE_NATIVE_LIBRARY before render/preview/export",
+            result=dict(result),
+        )
+    raise error_from_result(result)
+
+
+class EditSession:
+    """``with project.edit() as graph:`` — one atomic graph command."""
+
+    def __init__(self, project: "Project", *, expected_revision: Optional[int] = None,
+                 command_id: Optional[str] = None) -> None:
+        self._project = project
+        self._expected_revision = expected_revision
+        self._command_id = command_id
+        self._graph: Optional[Graph] = None
+        self._entered = False
+
+    @property
+    def command_id(self) -> str:
+        return str(self._command_id)
+
+    def __enter__(self) -> Graph:
+        project = self._project
+        project._ensure_open()
+        if project._active_edit is not None:
+            raise EditContextError("nested project.edit() blocks are not supported")
+        if not isinstance(self._expected_revision, (type(None), int)) or \
+                isinstance(self._expected_revision, bool):
+            raise AneDeveloperError("expected_revision must be an integer or None")
+        if self._command_id is None:
+            self._command_id = project._sdk.next_id("edit")
+        graph = Graph(project, command_id=str(self._command_id))
+        project._active_edit = self
+        self._graph = graph
+        self._entered = True
+        return graph
+
+    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+        project = self._project
+        graph = self._graph
+        try:
+            if graph is not None and self._entered and exc_type is None:
+                project._commit_graph(
+                    graph,
+                    expected_revision=self._expected_revision,
+                    command_id=str(self._command_id),
+                )
+        finally:
+            if graph is not None:
+                graph._close()
+            if project._active_edit is self:
+                project._active_edit = None
+            self._entered = False
+        return False
+
+
+class Project:
+    """One open ANAE project (new or opened from a file)."""
+
+    def __init__(self, path: Optional[str | Path] = None, *,
+                 catalog: Optional[Catalog] = None,
+                 sdk: Optional[Sdk] = None,
+                 graph_id: str = "project",
+                 seed: int = 42,
+                 library: Any = None,
+                 library_path: Optional[str] = None) -> None:
+        if sdk is not None:
+            self._sdk = sdk
+            self._owns_sdk = False
+            self.catalog = catalog if catalog is not None else Catalog(sdk.base_modules())
+        else:
+            self.catalog = catalog if catalog is not None else default_catalog()
+            self._sdk = create_sdk(self.catalog.definitions,
+                                   library=library, library_path=library_path)
+            self._owns_sdk = True
+        self._active_edit: Optional[EditSession] = None
+        self._closed = False
+        if path is not None:
+            self._session = raise_for_result(self._sdk.open_project(str(path)))
+            self._path: Optional[Path] = Path(str(path)).resolve()
+        else:
+            self._session = raise_for_result(
+                self._sdk.create_project(graph_id, seed=int(seed)))
+            self._path = None
+        revision = self._session.revision()
+        self._revision = Revision.from_plain(revision)
+        graph = self._session.read_graph()
+        self._document: Mapping[str, Any] = graph
+        layers = graph.get("layers") or []
+        self._default_layer_id = str(layers[0]["id"]) if layers and isinstance(layers[0], Mapping) else "main"
+
+    # -- lifecycle ----------------------------------------------------------
+    @classmethod
+    def open(cls, path: str | Path, **options: Any) -> "Project":
+        return cls(path=path, **options)
+
+    @property
+    def is_open(self) -> bool:
+        if self._closed:
+            return False
+        closed = getattr(self._session, "closed", False)
+        return not (closed() if callable(closed) else closed)
+
+    def __enter__(self) -> "Project":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if self._active_edit is not None:
+            raise AneDeveloperError("cannot close a project inside project.edit()")
+        self._closed = True
+        self._session.close()
+        if self._owns_sdk:
+            self._sdk.close()
+
+    def __repr__(self) -> str:
+        return (f"<Project {self._revision.graph_id} rev {self._revision.graph_revision}"
+                f"{' at ' + str(self._path) if self._path else ''}>{'' if self.is_open else ' (closed)'}")
+
+    # -- low-level access (advanced users / host code) ----------------------
+    @property
+    def sdk(self) -> Sdk:
+        return self._sdk
+
+    @property
+    def session(self) -> Any:
+        return self._session
+
+    @property
+    def path(self) -> Optional[Path]:
+        return self._path
+
+    @property
+    def graph_id(self) -> str:
+        return self._revision.graph_id
+
+    @property
+    def default_layer_id(self) -> str:
+        return self._default_layer_id
+
+    def _ensure_open(self) -> None:
+        if not self.is_open:
+            raise AneDeveloperError("this Project is closed")
+
+    # -- revisions / snapshots ---------------------------------------------
+    @property
+    def revision(self) -> Revision:
+        return self._revision
+
+    @property
+    def graph_revision(self) -> int:
+        return self._revision.graph_revision
+
+    @property
+    def definition_revision(self) -> int:
+        return self._revision.definition_revision
+
+    def refresh(self) -> Revision:
+        """Re-read the authoritative revision and graph snapshot."""
+
+        self._ensure_open()
+        self._revision = Revision.from_plain(self._session.revision())
+        self._document = self._session.read_graph()
+        return self._revision
+
+    @property
+    def graph(self) -> GraphView:
+        """Read-only snapshot of the current graph."""
+
+        self._ensure_open()
+        return GraphView.from_plain(self._session.read_graph(), revision=self._revision)
+
+    @property
+    def timeline(self) -> tuple:
+        return tuple(self.graph.timeline)
+
+    # -- editing ------------------------------------------------------------
+    def edit(self, *, expected_revision: Optional[int] = None,
+             command_id: Optional[str] = None) -> EditSession:
+        """Open a transaction block; the exit submits one atomic graph command."""
+
+        self._ensure_open()
+        return EditSession(self, expected_revision=expected_revision,
+                           command_id=command_id)
+
+    def _commit_graph(self, graph: Graph, *, expected_revision: Optional[int],
+                      command_id: str) -> Optional[Revision]:
+        operations = graph._pending_operations
+        if not operations:
+            return None
+        result = self._session.apply_operations(
+            operations, command_id=command_id, expected_revision=expected_revision)
+        value = raise_for_result(result)
+        self._document = value
+        self._revision = Revision(
+            graph_id=str(value.get("graphId", self._revision.graph_id)),
+            graph_revision=int(value.get("revision", self._revision.graph_revision) or 0),
+            definition_revision=int(
+                (self._session.revision() or {}).get("definitionRevision",
+                                                     self._revision.definition_revision)),
+        )
+        layers = value.get("layers") or []
+        if layers and isinstance(layers[0], Mapping):
+            self._default_layer_id = str(layers[0].get("id"))
+        return self._revision
+
+    def undo(self) -> Revision:
+        """One Core undo step (monotonic revision, voided command ids)."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot undo inside project.edit()")
+        value = raise_for_result(self._session.undo())
+        self._revision = Revision.from_plain(self._session.revision())
+        self._document = self._session.read_graph()
+        return self._revision
+
+    # -- project files ------------------------------------------------------
+    def save(self, path: Optional[str | Path] = None) -> SaveInfo:
+        """Write the v4 ``anae-project`` JSON (``.anae`` is a plain extension)."""
+
+        self._ensure_open()
+        target = Path(path) if path is not None else self._path
+        if target is None:
+            raise AneDeveloperError("this project has no saved path; pass a path to save()")
+        if self._active_edit is not None:
+            raise EditContextError("cannot save inside project.edit()")
+        value = raise_for_result(self._session.save(target))
+        info = SaveInfo.from_plain(value)
+        self._path = info.path
+        return info
+
+    # -- execution ----------------------------------------------------------
+    @staticmethod
+    def _render_options(*, duration: Optional[float], duration_seconds: Optional[float],
+                        sample_rate: int, block_frames: int, channels: int,
+                        seed: Optional[int], expected_revision: Optional[int]) -> dict:
+        if duration is not None and duration_seconds is not None and \
+                float(duration) != float(duration_seconds):
+            raise AneDeveloperError("pass either duration= or duration_seconds=, not both")
+        seconds = duration if duration is not None else duration_seconds
+        if seconds is None:
+            seconds = 1.0
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds <= 0:
+            raise AneDeveloperError("render duration must be a positive number")
+        options: dict[str, Any] = {
+            "duration_seconds": float(seconds),
+            "sample_rate": int(sample_rate),
+            "block_frames": int(block_frames),
+            "channels": int(channels),
+        }
+        if seed is not None:
+            options["seed"] = int(seed)
+        if expected_revision is not None:
+            options["expected_revision"] = int(expected_revision)
+        return options
+
+    def render(self, duration: Optional[float] = None, *,
+               duration_seconds: Optional[float] = None,
+               sample_rate: int = 48000, block_frames: int = 128,
+               channels: int = 1, seed: Optional[int] = None,
+               expected_revision: Optional[int] = None,
+               progress: Any = None, cancel: Any = None) -> Audio:
+        """Render offline through the native engine; returns an ``Audio`` buffer."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot render inside project.edit(); leave the block first")
+        options = self._render_options(
+            duration=duration, duration_seconds=duration_seconds,
+            sample_rate=sample_rate, block_frames=block_frames,
+            channels=channels, seed=seed, expected_revision=expected_revision)
+        if progress is not None:
+            options["progress"] = progress
+        if cancel is not None:
+            options["cancel"] = cancel
+        result = self._session.render(**options)
+        if not result.get("ok"):
+            _raise_render_failure(result)
+        value = result.get("value") or {}
+        return Audio.from_plain(value)
+
+    def preview(self, duration: float = 0.5, *,
+                duration_seconds: Optional[float] = None,
+                sample_rate: int = 48000, block_frames: int = 128,
+                channels: int = 1, seed: Optional[int] = None,
+                expected_revision: Optional[int] = None) -> Audio:
+        """Short offline render whose WAV bytes a host can play on user gesture."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot preview inside project.edit()")
+        options = self._render_options(
+            duration=duration, duration_seconds=duration_seconds,
+            sample_rate=sample_rate, block_frames=block_frames,
+            channels=channels, seed=seed, expected_revision=expected_revision)
+        result = self._session.preview(**options)
+        if not result.get("ok"):
+            _raise_render_failure(result)
+        return Audio.from_plain(result.get("value") or {})
+
+    def export(self, path: str | Path, *, duration: Optional[float] = None,
+               duration_seconds: Optional[float] = None,
+               sample_rate: int = 48000, block_frames: int = 128,
+               channels: int = 1, seed: Optional[int] = None,
+               expected_revision: Optional[int] = None) -> SaveInfo:
+        """Render and atomically write a 16-bit PCM WAV."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot export inside project.edit()")
+        options = self._render_options(
+            duration=duration, duration_seconds=duration_seconds,
+            sample_rate=sample_rate, block_frames=block_frames,
+            channels=channels, seed=seed, expected_revision=expected_revision)
+        result = self._session.export(str(path), **options)
+        if not result.get("ok"):
+            _raise_render_failure(result)
+        return SaveInfo.from_plain(result.get("value") or {})
+
+    def analyze(self, audio: Optional[Audio] = None, *, duration: Optional[float] = None,
+                duration_seconds: Optional[float] = None,
+                sample_rate: int = 48000, block_frames: int = 128,
+                channels: int = 1, seed: Optional[int] = None,
+                expected_revision: Optional[int] = None) -> Analysis:
+        """Analyze an existing ``Audio`` buffer or render fresh readings."""
+
+        buffer = audio if isinstance(audio, Audio) else None
+        if buffer is None:
+            buffer = self.render(duration=duration, duration_seconds=duration_seconds,
+                                 sample_rate=sample_rate, block_frames=block_frames,
+                                 channels=channels, seed=seed,
+                                 expected_revision=expected_revision)
+        return buffer.analyze()
+
+    def native_library(self) -> dict:
+        """Describe the lazily loaded native engine library."""
+
+        self._ensure_open()
+        result = self._sdk.native_library()
+        if not result.get("ok"):
+            raise NativeUnavailable(
+                "the native engine library is missing; build it with "
+                "`powershell -File packages/native-engine/build.ps1` or set "
+                "ANAE_NATIVE_LIBRARY", result=dict(result))
+        return dict(result.get("value") or {})
+
+    # -- events -------------------------------------------------------------
+    @property
+    def events(self) -> EventStream:
+        self._ensure_open()
+        return EventStream(self._session)
+
+    @property
+    def last_sequence(self) -> int:
+        self._ensure_open()
+        return int(self._session.last_sequence())
+
+
+def open(path: str | Path, **options: Any) -> Project:  # noqa: A001 - script-facing name
+    """Open an existing project (``anae.open("sound.anae")``)."""
+
+    return Project.open(path, **options)

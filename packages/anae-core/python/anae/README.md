@@ -1,0 +1,128 @@
+# `anae` · Python 脚本编程门面（M2.5-11）
+
+`anae` 是 ANAE 的正式声音脚本入口，写法类似 Blender 的 `bpy`：用 Python
+变量、函数、循环和批量操作构建 SoundGraph，然后离线渲染、分析、导出和保存。
+
+它是**新增门面**：底层仍调用已验收的 `anae_sdk`（一个 `Sdk` + 每个工程一个
+`ProjectSession`），Core 规则、工程 v4 格式、FastAPI/Studio、TypeScript client 与
+C ABI 均不变。宿主（浏览器 Studio、桌面端）继续负责用户手势与低音量播放；
+`anae` 只做离线渲染与数据操作。
+
+## 快速开始
+
+```python
+import anae
+
+project = anae.Project()                 # 自动加载生产 catalog；DLL 在首次渲染时懒加载
+with project.edit() as graph:            # 一次事务 = 一次原子提交 = 一个 graphRevision
+    noise = graph.add("noise.white")
+    lowpass = graph.add("filter.lowpass", cutoff=1200)
+    gain = graph.add("gain", value=0.5)
+    lfo = graph.add("lfo", rate=0.9)
+
+    graph.connect(noise, lowpass)        # 自动 audioOut -> audioIn
+    graph.connect(lowpass, gain)
+    graph.connect(lfo, gain.modulation)  # 自动 controlOut -> modulationIn
+    graph.output(gain)
+
+audio = project.render(duration=5, sample_rate=48000)   # Audio：PCM/WAV/统计/修订
+print(audio.frames, audio.analyze().peak, audio.analyze().rms)
+audio.save("sound.wav")
+project.save("sound.anae")               # v4 工程 JSON；.anae 只是扩展名
+project.close()
+
+reopened = anae.open("sound.anae")
+print(reopened.revision, [node.id for node in reopened.graph])
+```
+
+## 接口
+
+### `anae.Project(path=None, *, catalog=None, sdk=None, graph_id="project", seed=42)`
+
+- 新建工程用 `anae.Project()`；打开文件用 `anae.open(path)` / `anae.Project(path)`。
+- `catalog` / `sdk` / `library_path` 可注入（测试或宿主复用已有 `anae_sdk.Sdk`）。
+- 工程句柄：`project.revision`、`project.graph`（只读 `GraphView`）、
+  `project.events`、`project.session`、`project.sdk`、`project.path`。
+- `project.save(path=None)` 返回 `SaveInfo`（实际写入修订/字节/sha256）。
+- `project.undo()`：Core 的单步撤销。
+
+### `project.edit(*)` → `Graph`
+
+进入时返回可编辑 `Graph`；退出时把所有 `node.add` / `connection.add` /
+`parameter.set` / `output.set` / `timeline.add` 合成**一个** Core 图命令并提交：
+成功只推进一个 `graphRevision`，块内抛异常则不提交、不推进修订。可选
+`expected_revision=` 做乐观并发校验，`command_id=` 用于重试去重（与 SDK/HTTP 相同语义）。
+
+`Graph`：
+
+| 方法 | 说明 |
+| --- | --- |
+| `graph.add("noise.white", frequency=..., id=None, layer=None)` | 返回 `Node` 句柄；短名解析、自动 id、默认 layer、参数默认值补齐 |
+| `graph.connect(source, target)` | source/target 可为 `Node` 或端口引用（`gain.modulation`）；自动选择匹配端口 |
+| `graph.connect(..., source_port=, target_port=, id=)` | 显式端口/连接 id |
+| `graph.output(node_or_port)` / `graph.output(None)` | 设置/清除工程输出 |
+| `graph.set_parameter(node, "gain", 0.3)` | 参数变更（也可 `node["gain"]=0.3`、`node.params.gain=0.3`） |
+| `graph.trigger(gate, 0.05)` | 在事件输入端口添加时间线 trigger |
+| `graph.remove(node_or_connection)` | 删除节点（连同连接）或连接 |
+| `graph.nodes` / `graph.connections` / `graph.find()` | 当前编辑视图 |
+
+`Node` 句柄：`id/module/module_id/module_version/parameters/inputs/outputs`；
+端口引用用属性（`gain.modulation`、`noise.audio`、`gate.open`）。
+
+### 执行与文件
+
+```python
+audio = project.render(duration=1.5, sample_rate=48000, channels=1, seed=42)
+audio = project.preview(duration=0.5)          # 短渲染，WAV 交给宿主播放
+analysis = project.analyze(audio)              # 或 project.analyze(duration=...)
+info = project.export("out.wav", duration=1.5) # 渲染 + 原子写 16-bit PCM WAV
+```
+
+`render/preview` 返回 `Audio`：`samples`（交织 float32）、`sample_rate`、`channels`、
+`frames`、`duration_seconds`、`wav_bytes`、`wav_sha256`、`stats`、
+`render_allocations`、`revision`；方法 `to_wav()`、`save(path)`、`analyze()`。
+Python 侧不打开音频设备，也不应用播放音量。
+
+### 事件
+
+```python
+for event in project.events:                  # 当前页
+    print(event.sequence, event.type, event.revision)
+for event in project.events.follow(timeout=1.0):   # 从游标继续（阻塞到超时）
+    ...
+page = project.events.read(after_sequence=0)  # 显式游标
+```
+
+事件信封与 SDK/HTTP 相同：`sequence/type/revision/payload`，会话内内存日志，
+游标只在会话生命周期内有效。
+
+### 错误
+
+失败的 Core 结果在门面边界转成 `anae.AneError` 子类，保留 `code/message/path`
+与原 `result`：
+
+| 异常 | code |
+| --- | --- |
+| `InvalidSchema` / `InvalidGraph` / `UnknownModule` / `UnknownParameter` | 对应契约码（后两者与 `InvalidGraph` 同码） |
+| `RevisionConflict` / `LockedScope` / `UnsupportedCapability` / `Cancelled` / `Internal` / `NotFound` | 对应契约码 |
+| `NativeUnavailable` | `INTERNAL`，DLL 缺失时给构建提示 |
+| `EditContextError` / `StaleHandle` / `AneDeveloperError` | 编程误用（`RuntimeError` 族） |
+
+底层 `anae_sdk` 的 `Result` API 完全保留，宿主/HTTP 可继续直接用。
+
+## 与 `anae_sdk` 的关系
+
+| 场景 | 推荐入口 |
+| --- | --- |
+| Python 脚本、批量生成、Agent 局部编辑、示例 | `anae`（本包） |
+| FastAPI/Studio 后端、需要直接查看 `Result`/HTTP 同构字段 | `anae_sdk` |
+| Core 规则、SoundGraph 校验、原生渲染实现 | `anae_core` / C++ engine |
+
+## 边界（本轮 P0）
+
+- `.anae` 本轮是 v4 `anae-project` JSON 的扩展名，不新增容器/压缩格式；容器化与
+  大素材管理另立任务并需要契约评审。
+- 子图 builder、公开参数声明 DSL、包络/自动化的高层封装、Python 设备实时播放、
+  事件持久化/跨进程、TS 侧高层模型不在本轮；它们直接调用 `anae_sdk`/HTTP 的已有能力。
+- 一个 `Project` 持有一个会话；同一文件的多入口权威会话规则由 FastAPI/`ProjectSession`
+  层保证。`edit()` 不支持嵌套。

@@ -24,6 +24,10 @@ The SDK is the same project state and revision stream the future FastAPI/Studio
 entry (card 08) exposes. There is no second state store: Studio calls the SDK
 through a service, and Python authoring calls the same session methods.
 
+
+> 脚本编程门面（`import anae`，bpy 风格：`Project`/`edit()`/`Graph`/`Audio`）
+> 见 [`../anae/README.md`](../anae/README.md)（M2.5-11，候选公共 API）。
+
 ## Import and native DLL loading
 
 The package lives next to the Core, so the migration-root import recipe is:
