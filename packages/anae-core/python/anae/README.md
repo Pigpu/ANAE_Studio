@@ -35,6 +35,32 @@ reopened = anae.open("sound.anae")
 print(reopened.revision, [node.id for node in reopened.graph])
 ```
 
+## 图 ↔ Python 代码视图（M2.5-12）
+
+同一份 SoundGraph 可以生成可读 Python，也可以从 Python 重建，这是可视化与脚本之间
+的桥：
+
+```python
+code = project.to_code()                 # 或 project.code
+project.save_code("graph-view.py")       # 写到文件，不改变工程
+
+rebuilt = anae.from_code(code)           # 校验并执行代码视图，返回新 Project
+assert rebuilt.session.read_graph() == project.session.read_graph()
+assert rebuilt.render(0.5).to_wav() == project.render(0.5).to_wav()
+```
+
+生成的代码是确定性的、可读的：短模块名、只写非默认参数、自动端口推断、显式稳定
+node id，工程里有 `nodeNames`/`layout` 时生成 `#` 注释。循环/批量脚本生成的图，代码
+视图是**展开形式**（Python 循环不会被反编译）。
+
+`anae.from_code` 只接受受限作者子集（`import anae`、`Project`/`edit()`/图方法、`range`
+循环、数字/字符串字面量；禁止文件/网络/函数/类/`while`/dunder/`eval`）。它是**作者
+子集校验，不是安全沙箱**；Agent 自动执行必须走后续的隔离进程 + 资源限制 + draft/确认
+流程。
+
+P0 代码视图明确拒绝含子图定义、嵌入素材、参数包络、多图层或锁定对象的工程
+（`UnsupportedCapability`），避免生成会丢信息的代码；这些格式的互转在后续任务扩展。
+
 ## 接口
 
 ### `anae.Project(path=None, *, catalog=None, sdk=None, graph_id="project", seed=42)`

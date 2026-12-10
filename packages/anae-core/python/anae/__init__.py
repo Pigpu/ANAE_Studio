@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from .audio import Analysis, Audio
 from .catalog import Catalog, CatalogEntry, default_catalog
+from .code import from_code, validate_code
 from .errors import (
     AneDeveloperError,
     AneError,
@@ -90,6 +91,8 @@ __all__ = [
     "UnknownParameter",
     "UnsupportedCapability",
     "default_catalog",
+    "from_code",
+    "validate_code",
     "open",
     "__version__",
 ]

@@ -278,6 +278,32 @@ class Project:
         self._path = info.path
         return info
 
+    # -- graph <-> code view ------------------------------------------------
+    def to_code(self, *, include_project_creation: bool = True,
+                include_save: bool = False,
+                project_path: Optional[str] = None) -> str:
+        """Generate a readable Python script that rebuilds the current graph."""
+
+        self._ensure_open()
+        from .code import project_to_code
+
+        return project_to_code(self, include_project_creation=include_project_creation,
+                               include_save=include_save, project_path=project_path)
+
+    @property
+    def code(self) -> str:
+        """The readable Python view of the current graph (see ``to_code``)."""
+
+        return self.to_code()
+
+    def save_code(self, path: str | Path, **options: Any) -> Path:
+        """Write the code view to a .py file (does not change the project)."""
+
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.to_code(**options), encoding="utf-8")
+        return target
+
     # -- execution ----------------------------------------------------------
     @staticmethod
     def _render_options(*, duration: Optional[float], duration_seconds: Optional[float],

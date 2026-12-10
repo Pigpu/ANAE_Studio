@@ -19,9 +19,11 @@ from anae import (
     AneDeveloperError,
     EditContextError,
     InvalidGraph,
+    InvalidSchema,
     Project,
     UnknownModule,
     UnknownParameter,
+    UnsupportedCapability,
 )
 from anae_sdk import unwrap
 
@@ -395,6 +397,122 @@ class ExtendedFacadeTests(unittest.TestCase):
         with self.assertRaises(anae.NativeUnavailable) as caught:
             project.render(duration=0.01)
         self.assertIn("build.ps1", str(caught.exception))
+
+
+class CodeViewTests(unittest.TestCase):
+    def _reference(self) -> Project:
+        project = Project()
+        with project.edit() as graph:
+            noise = graph.add("noise.white")
+            lowpass = graph.add("filter.lowpass", cutoff=1200)
+            gain = graph.add("gain", value=0.5)
+            lfo = graph.add("lfo", rate=0.9)
+            gate = graph.add("gate")
+            graph.connect(noise, lowpass)
+            graph.connect(lowpass, gain)
+            graph.connect(lfo, gain.modulation)
+            graph.connect(gate, gain) if False else None
+            graph.connect(noise, gate)
+            graph.output(gain)
+            graph.trigger(gate.open, 0.05, id="open")
+            graph.trigger(gate.close, 0.25, id="close")
+        return project
+
+    def test_generated_code_is_readable(self):
+        project = self._reference()
+        self.addCleanup(project.close)
+        code = project.to_code()
+        self.assertIn("import anae", code)
+        self.assertIn("project = anae.Project(", code)
+        self.assertIn("with project.edit() as graph:", code)
+        self.assertIn("graph.add('noise.white'", code)
+        self.assertIn("graph.add('filter.lowpass', id='lowpass', frequency=1200)", code)
+        self.assertIn("graph.add('gain', id='gain', gain=0.5)", code)
+        self.assertIn("graph.connect(", code)
+        self.assertIn("graph.output(gain)", code)
+        self.assertIn("graph.trigger(gate.open, 0.05, id='open')", code)
+
+    def test_graph_code_roundtrip(self):
+        project = self._reference()
+        self.addCleanup(project.close)
+        rebuilt = anae.from_code(project.to_code())
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(project.session.read_graph(), rebuilt.session.read_graph())
+        self.assertEqual(rebuilt.graph_revision, project.graph_revision)
+
+    def test_roundtrip_wav_is_identical(self):
+        if not support.HAS_LIBRARY:
+            self.skipTest("native engine library is not built")
+        project = self._reference()
+        self.addCleanup(project.close)
+        rebuilt = anae.from_code(project.code)
+        self.addCleanup(rebuilt.close)
+        first = project.render(duration=0.05, sample_rate=48000)
+        second = rebuilt.render(duration=0.05, sample_rate=48000)
+        self.assertEqual(first.to_wav(), second.to_wav())
+        self.assertEqual(first.wav_sha256, second.wav_sha256)
+
+    def test_loop_code_expands_into_nodes(self):
+        source = """import anae
+project = anae.Project(graph_id="loop-demo")
+with project.edit() as graph:
+    mixer = graph.add("mixer", id="mix", inputs=3)
+    gain = graph.add("gain", id="out", gain=0.5)
+    graph.connect(mixer, gain)
+    graph.output(gain)
+    for index in range(3):
+        osc = graph.add("sine", id=f"osc{index}", frequency=110 * (index + 1))
+        graph.connect(osc, mixer, target_port=f"in{index + 1}")
+"""
+        project = anae.from_code(source)
+        self.addCleanup(project.close)
+        ids = [node.id for node in project.graph]
+        self.assertEqual(ids, ["mix", "out", "osc0", "osc1", "osc2"])
+        generated = project.to_code()
+        self.assertNotIn("for ", generated)
+        self.assertEqual(generated.count("graph.add('sine'"), 3)
+
+    def test_parameter_assignment_inside_code(self):
+        source = """import anae
+project = anae.Project(graph_id="param-edit")
+with project.edit() as graph:
+    gain = graph.add("gain", id="gain", gain=0.2)
+    gain.params.gain = 0.45
+    graph.output(gain)
+"""
+        project = anae.from_code(source)
+        self.addCleanup(project.close)
+        self.assertEqual(project.graph["gain"].parameters["gain"], 0.45)
+
+    def test_unsafe_code_is_rejected(self):
+        unsafe = [
+            "import os\n",
+            "open('x')\n",
+            "while True:\n    pass\n",
+            "project.save('x')\n",
+            "value = ().__class__\n",
+            "eval('1 + 1')\n",
+            "from anae import Session\n",
+        ]
+        for source in unsafe:
+            with self.assertRaises(InvalidSchema, msg=source):
+                anae.validate_code(source)
+
+    def test_unsupported_document_is_rejected(self):
+        project = anae.open(
+            Path(support.REPO_ROOT) / "tests/fixtures/handoff/v4-pilot.soundgraph.json")
+        self.addCleanup(project.close)
+        with self.assertRaises(UnsupportedCapability):
+            project.to_code()
+
+    def test_save_code_file(self):
+        project = self._reference()
+        self.addCleanup(project.close)
+        target = Path(support.REPO_ROOT) / "work" / "m2-5-sdk-facade" / "roundtrip.py"
+        project.save_code(target)
+        rebuilt = anae.from_code(target.read_text(encoding="utf-8"))
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(project.session.read_graph(), rebuilt.session.read_graph())
 
 
 if __name__ == "__main__":

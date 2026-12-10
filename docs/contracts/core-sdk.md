@@ -105,6 +105,12 @@ Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另�
   `anae_sdk` 的 `Result` API 完全保留。
 - **文件**：`.anae` 本轮等同 v4 `anae-project` JSON 的扩展名，不新增格式/字段。
 
+- **代码视图（M2.5-12）**：`Project.to_code()` / `project.code` / `Project.save_code(path)`
+  生成当前图的确定性可读 Python；`anae.from_code(source)` 在受限作者子集内执行并返回新
+  `Project`；`anae.validate_code(source)` 只做子集校验。P0 仅支持单图层、无子图定义/嵌入
+  素材/包络/锁定的图；不支持时显式抛 `UnsupportedCapability`。该子集校验不是安全沙箱，
+  Agent 自动执行需隔离进程与 draft/确认流程（M3）。
+
 评审状态：**候选**。命名、异常层级、`edit()` 事务语义与 `.anae` 扩展名需 Developer A
 评审后才能冻结为正式公共承诺；评审前按新增（additive）能力使用，不改变既有 SDK 契约。
 

@@ -1,0 +1,548 @@
+"""Graph <-> readable Python code view for the :mod:`anae` script facade.
+
+The graph document is the authoritative representation. ``Project.to_code``
+generates a deterministic, readable Python script that rebuilds the same graph;
+``anae.from_code`` executes a script in a restricted authoring subset and
+returns the resulting :class:`~anae.project.Project`. Together they make the
+Python view and the visual view two editors over the same SoundGraph.
+
+Scope of this first round (M2.5-12 P0):
+
+* supported documents: one layer, graph nodes/connections/parameters/output and
+  timeline trigger events, no locked objects, no metadata;
+* unsupported documents (subgraph definitions, embedded assets, envelopes,
+  multiple layers, locks) raise :class:`UnsupportedCapability` instead of
+  silently generating something that would not round-trip;
+* ``from_code`` validates an authoring subset (one ``import anae``, no file or
+  network access, no functions/classes/while/dunder access) and is **not** a
+  security boundary for untrusted code; the Agent draft pipeline must still run
+  it in an isolated subprocess with OS limits (M3 follow-up).
+
+Loop/free-form Python authoring is supported for *generating* a graph: the graph
+stores the expanded result and the generated code view is the expanded form
+(Python loops are not decompiled).
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import keyword
+import re
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from .errors import (
+    AneDeveloperError,
+    InvalidSchema,
+    UnsupportedCapability,
+)
+
+__all__ = ["from_code", "project_to_code", "validate_code"]
+
+#: Canonical short names used by generated code (the readable form). The
+#: canonical ``id@version`` is emitted for multi-version modules
+#: (``anae.sample-player``) so the round-trip is exact.
+_PREFERRED_SHORT = {
+    "anae.sine": "sine",
+    "anae.fm": "fm",
+    "anae.white-noise": "noise.white",
+    "anae.pink-noise": "noise.pink",
+    "anae.noise-burst": "noise.burst",
+    "anae.lowpass": "filter.lowpass",
+    "anae.highpass": "filter.highpass",
+    "anae.bandpass": "filter.bandpass",
+    "anae.notch": "filter.notch",
+    "anae.parametric-eq": "filter.parametric-eq",
+    "anae.distortion": "distortion",
+    "anae.saturation": "saturation",
+    "anae.delay": "delay",
+    "anae.reverb": "reverb",
+    "anae.modal-resonator": "modal-resonator",
+    "anae.compressor": "compressor",
+    "anae.limiter": "limiter",
+    "anae.gain": "gain",
+    "anae.pan": "pan",
+    "anae.mixer": "mixer",
+    "anae.lfo": "lfo",
+    "anae.gate": "gate",
+    "anae.event-source": "event.source",
+    "anae.sample-player": "sample.player",
+    "anae.triangle": "triangle",
+    "anae.square": "square",
+    "anae.sawtooth": "sawtooth",
+}
+
+_SAFE_BUILTINS = {
+    "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
+    "enumerate": enumerate, "float": float, "int": int, "len": len,
+    "list": list, "max": max, "min": min, "print": print, "range": range,
+    "round": round, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+}
+
+_BLOCKED_NAMES = {
+    "__builtins__", "__import__", "eval", "exec", "open", "compile",
+    "globals", "locals", "vars", "getattr", "setattr", "delattr", "input",
+    "breakpoint", "help", "memoryview", "object", "type", "super",
+}
+
+_FORBIDDEN_CALL_ATTRS = {"save", "export", "preview", "render", "analyze",
+                        "close", "session", "sdk", "native_library",
+                        "events", "undo", "refresh", "read_document",
+                        "read_graph", "apply", "apply_operations",
+                        "commit", "commit_operations", "to_code",
+                        "save_code", "from_code", "validate_code"}
+
+_GRAPH_METHODS = {"add", "connect", "output", "trigger", "set_parameter",
+                  "remove", "nodes", "connections", "find", "editable",
+                  "project", "catalog", "output_node", "timeline"}
+_NODE_ATTRS = {"id", "graph", "module_id", "module_version", "module",
+               "layer_id", "parameters", "params", "inputs", "outputs",
+               "set_parameter"}
+
+
+def _format_number(value: Any) -> str:
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    raise AneDeveloperError(f"cannot emit non-numeric parameter value {value!r}")
+
+
+def _short_name(module_id: str, version: str,
+                versions_by_id: Mapping[str, Sequence[str]]) -> str:
+    versions = list(versions_by_id.get(module_id, []))
+    preferred = _PREFERRED_SHORT.get(module_id)
+    if preferred is not None and len(versions) == 1:
+        return preferred
+    return f"{module_id}@{version}"
+
+
+def _safe_identifier(text: str) -> str:
+    name = re.sub(r"[^0-9a-zA-Z_]+", "_", str(text)).strip("_")
+    if not name:
+        name = "node"
+    if name[0].isdigit():
+        name = f"n_{name}"
+    if keyword.iskeyword(name):
+        name = f"{name}_"
+    return name
+
+
+class _Names:
+    def __init__(self) -> None:
+        self._used: Dict[str, int] = {}
+
+    def unique(self, seed: str) -> str:
+        name = _safe_identifier(seed)
+        count = self._used.get(name, 0)
+        self._used[name] = count + 1
+        return name if count == 0 else f"{name}_{count + 1}"
+
+
+def _parameter_defaults(definition: Mapping[str, Any]) -> Dict[str, Any]:
+    defaults: Dict[str, Any] = {}
+    for parameter in definition.get("parameters") or []:
+        if isinstance(parameter, Mapping) and isinstance(parameter.get("id"), str):
+            defaults[str(parameter["id"])] = parameter.get("default")
+    return defaults
+
+
+def _port_kind(definition: Mapping[str, Any], direction: str, port_id: str) -> Optional[str]:
+    key = "inputs" if direction == "input" else "outputs"
+    for port in definition.get(key) or []:
+        if isinstance(port, Mapping) and port.get("id") == port_id:
+            kind = port.get("kind")
+            return str(kind) if isinstance(kind, str) else None
+    return None
+
+
+def _preferred_target(definition: Mapping[str, Any], kind: str) -> Optional[str]:
+    preferences = {"audio": ["audioIn", "in1", "in2", "in3", "in4", "in5",
+                             "in6", "in7", "in8"],
+                   "control": ["modulationIn"],
+                   "event": ["open", "start", "trigger", "close", "stop"]}
+    inputs = [port for port in definition.get("inputs") or []
+              if isinstance(port, Mapping) and port.get("kind") == kind]
+    ids = [str(port.get("id")) for port in inputs]
+    for preferred in preferences.get(kind, []):
+        if preferred in ids:
+            return preferred
+    return ids[0] if ids else None
+
+
+def _connection_needs_target_port(source_definition: Mapping[str, Any],
+                                  source_port: str,
+                                  target_definition: Mapping[str, Any],
+                                  target_port: str) -> bool:
+    kind = _port_kind(source_definition, "output", source_port)
+    if kind is None:
+        return True
+    return _preferred_target(target_definition, kind) != target_port
+
+
+def _connection_needs_source_port(source_definition: Mapping[str, Any],
+                                  source_port: str) -> bool:
+    outputs = [port for port in source_definition.get("outputs") or []
+               if isinstance(port, Mapping)]
+    return not (len(outputs) == 1 and outputs[0].get("id") == source_port)
+
+
+def project_to_code(project: Any, *, include_project_creation: bool = True,
+                    include_save: bool = False,
+                    project_path: Optional[str] = None) -> str:
+    """Generate a readable Python script that rebuilds the current graph."""
+
+    document = project.session.read_document()
+    graph = document.get("graph") if isinstance(document, Mapping) else None
+    if not isinstance(graph, Mapping):
+        raise InvalidSchema("the project document has no graph object")
+    definitions = document.get("subgraphDefinitions") or []
+    assets = document.get("assets") or []
+    if definitions:
+        raise UnsupportedCapability(
+            "the P0 code view only supports graphs without subgraph definitions")
+    if assets:
+        raise UnsupportedCapability(
+            "the P0 code view only supports graphs without embedded sample assets")
+    if document.get("metadata"):
+        raise UnsupportedCapability(
+            "the P0 code view only supports documents without extra metadata")
+    layers = graph.get("layers") or []
+    if len(layers) != 1:
+        raise UnsupportedCapability(
+            "the P0 code view only supports one layer per project")
+    layer = layers[0] if isinstance(layers[0], Mapping) else {"id": "main"}
+    layer_id = str(layer.get("id", "main"))
+    if layer.get("locked"):
+        raise UnsupportedCapability("locked layers are not supported by the P0 code view")
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, Mapping):
+            raise InvalidSchema("invalid node in the project graph")
+        if node.get("locked"):
+            raise UnsupportedCapability("locked nodes are not supported by the P0 code view")
+        if node.get("envelopes"):
+            raise UnsupportedCapability(
+                "parameter envelopes are not supported by the P0 code view")
+
+    catalog = project.catalog
+    definitions_by_key: Dict[str, Mapping[str, Any]] = {}
+    versions_by_id: Dict[str, List[str]] = {}
+    for definition in catalog.definitions:
+        module_id = str(definition.get("id"))
+        version = str(definition.get("version"))
+        definitions_by_key[f"{module_id}@{version}"] = definition
+        versions_by_id.setdefault(module_id, []).append(version)
+
+    node_names: Dict[str, str] = {}
+    names = _Names()
+    node_by_id: Dict[str, Mapping[str, Any]] = {}
+    for node in graph.get("nodes") or []:
+        node_id = str(node.get("id"))
+        node_by_id[node_id] = node
+        node_names[node_id] = names.unique(node_id)
+
+    layout = document.get("layout") if isinstance(document.get("layout"), Mapping) else {}
+    display_names = document.get("nodeNames") if isinstance(
+        document.get("nodeNames"), Mapping) else {}
+
+    lines: List[str] = []
+    if include_project_creation:
+        lines.append("import anae")
+        lines.append("")
+        seed = graph.get("seed", 42)
+        lines.append(f"project = anae.Project(graph_id={graph.get('graphId', 'project')!r}, "
+                     f"seed={seed!r})")
+    else:
+        lines.append("import anae")
+    lines.append("with project.edit() as graph:")
+
+    emitted = 0
+    for node in graph.get("nodes") or []:
+        node_id = str(node.get("id"))
+        module_key = f"{node.get('moduleId')}@{node.get('moduleVersion')}"
+        definition = definitions_by_key.get(module_key)
+        if definition is None:
+            raise UnsupportedCapability(
+                f"module {module_key} is not in the registered catalog")
+        node_name = node_names[node_id]
+        module_name = _short_name(str(node.get("moduleId")),
+                                  str(node.get("moduleVersion")), versions_by_id)
+        arguments = [f"id={node_id!r}"]
+        if str(node.get("layerId", layer_id)) != layer_id:
+            arguments.append(f"layer={node.get('layerId')!r}")
+        defaults = _parameter_defaults(definition)
+        for key, value in (node.get("parameters") or {}).items():
+            if key in defaults and value == defaults[key]:
+                continue
+            arguments.append(f"{key}={_format_number(value)}")
+        readable = display_names.get(node_id)
+        position = layout.get(node_id) if isinstance(layout.get(node_id), Mapping) else None
+        if readable is not None or position is not None:
+            comment_parts = []
+            if readable is not None:
+                comment_parts.append(f"name={readable!r}")
+            if position is not None:
+                comment_parts.append(
+                    f"at=({position.get('x', 0)}, {position.get('y', 0)})")
+            lines.append(f"    # {node_id}: " + ", ".join(comment_parts))
+        lines.append(f"    {node_name} = graph.add({module_name!r}, "
+                     + ", ".join(arguments) + ")")
+        emitted += 1
+
+    for connection in graph.get("connections") or []:
+        if not isinstance(connection, Mapping):
+            raise InvalidSchema("invalid connection in the project graph")
+        source_node = str((connection.get("from") or {}).get("nodeId"))
+        target_node = str((connection.get("to") or {}).get("nodeId"))
+        source_port = str((connection.get("from") or {}).get("portId"))
+        target_port = str((connection.get("to") or {}).get("portId"))
+        source_definition = definitions_by_key.get(
+            f"{node_by_id[source_node].get('moduleId')}@"
+            f"{node_by_id[source_node].get('moduleVersion')}")
+        target_definition = definitions_by_key.get(
+            f"{node_by_id[target_node].get('moduleId')}@"
+            f"{node_by_id[target_node].get('moduleVersion')}")
+        if source_definition is None or target_definition is None:
+            raise UnsupportedCapability("connection endpoints are not in the catalog")
+        arguments = [node_names[source_node], node_names[target_node]]
+        if _connection_needs_source_port(source_definition, source_port):
+            arguments.append(f"source_port={source_port!r}")
+        if _connection_needs_target_port(source_definition, source_port,
+                                         target_definition, target_port):
+            arguments.append(f"target_port={target_port!r}")
+        lines.append(f"    graph.connect({', '.join(arguments)})")
+
+    output = graph.get("output")
+    if isinstance(output, Mapping):
+        node_id = str(output.get("nodeId"))
+        port_id = str(output.get("portId"))
+        node = node_by_id.get(node_id)
+        if node is None:
+            raise InvalidSchema("graph output node is missing")
+        definition = definitions_by_key.get(
+            f"{node.get('moduleId')}@{node.get('moduleVersion')}")
+        audio_outputs = [str(port.get("id")) for port in (definition or {}).get("outputs") or []
+                         if port.get("kind") == "audio"]
+        if port_id == "audioOut" or (len(audio_outputs) == 1 and audio_outputs[0] == port_id):
+            lines.append(f"    graph.output({node_names[node_id]})")
+        else:
+            lines.append(f"    graph.output({node_names[node_id]}.{port_id})")
+
+    for event in graph.get("timeline") or []:
+        if not isinstance(event, Mapping):
+            raise InvalidSchema("invalid timeline event in the project graph")
+        if event.get("type") != "trigger":
+            raise UnsupportedCapability(
+                f"timeline event type {event.get('type')!r} is not supported by the P0 code view")
+        target = event.get("target") or {}
+        node_id = str(target.get("nodeId"))
+        port_id = str(target.get("portId"))
+        if node_id not in node_by_id:
+            raise InvalidSchema("timeline event target node is missing")
+        time_seconds = event.get("timeSeconds")
+        arguments = [f"{node_names[node_id]}.{port_id}", repr(float(time_seconds))]
+        if event.get("id"):
+            arguments.append(f"id={event.get('id')!r}")
+        lines.append(f"    graph.trigger({', '.join(arguments)})")
+
+    if emitted == 0:
+        lines.append("    pass")
+
+    if include_save:
+        target = project_path or project.path
+        if target is None:
+            raise AneDeveloperError("include_save needs a project path")
+        lines.append("")
+        lines.append(f"project.save({str(target)!r})")
+
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Restricted authoring-subset validation and execution for the code view.
+# ---------------------------------------------------------------------------
+
+_ALLOWED_ATTRS = set(_GRAPH_METHODS) | set(_NODE_ATTRS) | {"edit", "Project", "Catalog", "params"}
+
+
+def _collect_allowed_attrs() -> set[str]:
+    from .catalog import default_catalog
+
+    allowed = set()
+    try:
+        for definition in default_catalog().definitions:
+            for item in definition.get("parameters") or []:
+                if isinstance(item, Mapping) and isinstance(item.get("id"), str):
+                    allowed.add(str(item["id"]))
+            for key in ("inputs", "outputs"):
+                for port in definition.get(key) or []:
+                    if isinstance(port, Mapping) and isinstance(port.get("id"), str):
+                        allowed.add(str(port["id"]))
+    except Exception:
+        pass
+    return allowed
+
+
+def _validate_ast(tree: ast.AST) -> None:
+    from .catalog import default_catalog
+
+    allowed_attrs = _collect_allowed_attrs()
+    allowed_attrs |= set(_GRAPH_METHODS) | set(_NODE_ATTRS) | {"edit", "Project", "Catalog"}
+
+    class Validator(ast.NodeVisitor):
+        def visit_Import(self, node: ast.Import) -> None:
+            for alias in node.names:
+                if alias.name != "anae":
+                    raise InvalidSchema(
+                        f"code view only allows 'import anae'; got 'import {alias.name}'")
+            self.generic_visit(node)
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if node.module != "anae":
+                raise InvalidSchema(
+                    f"code view only allows imports from anae; got 'from {node.module}'")
+            for alias in node.names:
+                if alias.name not in {"Project", "Catalog"}:
+                    raise InvalidSchema(
+                        f"code view does not allow importing anae.{alias.name}")
+            self.generic_visit(node)
+
+        def visit_Name(self, node: ast.Name) -> None:
+            if node.id.startswith("_") or node.id in _BLOCKED_NAMES:
+                raise InvalidSchema(f"code view does not allow the name {node.id!r}")
+            self.generic_visit(node)
+
+        def visit_Attribute(self, node: ast.Attribute) -> None:
+            if node.attr.startswith("_"):
+                raise InvalidSchema(f"code view does not allow attribute {node.attr!r}")
+            if node.attr not in allowed_attrs:
+                raise InvalidSchema(
+                    f"code view authoring subset does not allow attribute {node.attr!r}")
+            self.generic_visit(node)
+
+        def _forbidden(self, node: ast.AST) -> None:
+            raise InvalidSchema(
+                f"code view authoring subset does not allow {type(node).__name__}")
+
+        visit_FunctionDef = _forbidden
+        visit_AsyncFunctionDef = _forbidden
+        visit_ClassDef = _forbidden
+        visit_Lambda = _forbidden
+        visit_While = _forbidden
+        visit_AsyncFor = _forbidden
+        visit_AsyncWith = _forbidden
+        visit_Await = _forbidden
+        visit_Yield = _forbidden
+        visit_YieldFrom = _forbidden
+        visit_Try = _forbidden
+        visit_Raise = _forbidden
+        visit_Global = _forbidden
+        visit_Nonlocal = _forbidden
+        visit_Delete = _forbidden
+        visit_Subscript = _forbidden
+
+        def visit_Call(self, node: ast.Call) -> None:
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id not in _SAFE_BUILTINS and func.id not in {"anae"}:
+                    raise InvalidSchema(
+                        f"code view does not allow calling {func.id!r}")
+            elif isinstance(func, ast.Attribute):
+                if func.attr in _FORBIDDEN_CALL_ATTRS:
+                    raise InvalidSchema(
+                        f"code view does not allow calling .{func.attr}")
+            else:
+                raise InvalidSchema(
+                    "code view only allows direct calls on graph/node/anae names")
+            self.generic_visit(node)
+
+        def visit_With(self, node: ast.With) -> None:
+            if len(node.items) != 1:
+                raise InvalidSchema("code view expects exactly one 'with' context")
+            context = node.items[0].context_expr
+            if not (isinstance(context, ast.Call)
+                    and isinstance(context.func, ast.Attribute)
+                    and context.func.attr == "edit"):
+                raise InvalidSchema(
+                    "code view 'with' must be 'with project.edit() as graph:'")
+            self.generic_visit(node)
+
+        def visit_Assign(self, node: ast.Assign) -> None:
+            for target in node.targets:
+                if not self._allowed_target(target):
+                    raise InvalidSchema("code view does not allow this assignment target")
+            self.generic_visit(node)
+
+        def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+            if not self._allowed_target(node.target):
+                raise InvalidSchema("code view does not allow this assignment target")
+            self.generic_visit(node)
+
+        @staticmethod
+        def _allowed_target(target: ast.AST) -> bool:
+            if isinstance(target, ast.Name):
+                return not (target.id.startswith("_") or target.id in _BLOCKED_NAMES)
+            if isinstance(target, ast.Attribute):
+                if isinstance(target.value, ast.Attribute) and target.value.attr == "params":
+                    return True
+                return target.attr in allowed_attrs and not target.attr.startswith("_")
+            return False
+
+        def visit_For(self, node: ast.For) -> None:
+            iterator = node.iter
+            if isinstance(iterator, ast.Call) and isinstance(iterator.func, ast.Name) \
+                    and iterator.func.id in {"range", "enumerate", "zip", "list", "tuple"}:
+                pass
+            elif isinstance(iterator, (ast.List, ast.Tuple)):
+                pass
+            else:
+                raise InvalidSchema(
+                    "code view 'for' loops must iterate over range()/literal lists")
+            self.generic_visit(node)
+
+    Validator().visit(tree)
+
+
+def validate_code(source: str) -> None:
+    """Validate the restricted authoring subset (raises ``AneError``)."""
+
+    if not isinstance(source, str) or not source.strip():
+        raise InvalidSchema("the code view source must be a non-empty string")
+    try:
+        tree = ast.parse(source, filename="<anae-code>")
+    except SyntaxError as error:
+        raise InvalidSchema(f"code view syntax error: {error.msg}") from error
+    _validate_ast(tree)
+
+
+def from_code(source: str, **project_options: Any) -> Any:
+    """Execute a code-view script and return the resulting :class:`Project`."""
+
+    from .project import Project
+
+    validate_code(source)
+    import anae as anae_module
+
+    def _safe_import(name: str, globals_: Any = None, locals_: Any = None,
+                     fromlist: Any = (), level: int = 0) -> Any:
+        if name != "anae" or level != 0:
+            raise ImportError(f"code view only allows 'import anae', not {name!r}")
+        return anae_module
+
+    builtins = dict(_SAFE_BUILTINS)
+    builtins["__import__"] = _safe_import
+    namespace: Dict[str, Any] = {"__builtins__": builtins}
+    namespace["anae"] = anae_module
+    try:
+        compiled = compile(source, "<anae-code>", "exec")
+    except SyntaxError as error:
+        raise InvalidSchema(f"code view syntax error: {error.msg}") from error
+    exec(compiled, namespace)  # noqa: S102 - restricted subset, see docstring
+    project = namespace.get("project")
+    if not isinstance(project, Project):
+        raise InvalidSchema("code view did not create a 'project' handle")
+    if not project.is_open:
+        raise InvalidSchema("code view closed the project before it was returned")
+    return project
