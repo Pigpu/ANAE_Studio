@@ -9,6 +9,7 @@ front-end and not a second audio path.
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -498,12 +499,32 @@ with project.edit() as graph:
             with self.assertRaises(InvalidSchema, msg=source):
                 anae.validate_code(source)
 
-    def test_unsupported_document_is_rejected(self):
-        project = anae.open(
-            Path(support.REPO_ROOT) / "tests/fixtures/handoff/v4-pilot.soundgraph.json")
+    def test_v4_fixture_roundtrips_through_extracted_code(self):
+        fixture = Path(support.REPO_ROOT) / "tests/fixtures/handoff/v4-pilot.soundgraph.json"
+        project = anae.open(fixture)
         self.addCleanup(project.close)
-        with self.assertRaises(UnsupportedCapability):
-            project.to_code()
+        directory = Path(tempfile.mkdtemp(prefix="anae-v4-code-"))
+        script = project.save_code(directory / "project.py")
+        rebuilt = anae.from_code(script.read_text(encoding="utf-8"), base_dir=directory)
+        self.addCleanup(rebuilt.close)
+        original_graph = project.session.read_graph()
+        rebuilt_graph = rebuilt.session.read_graph()
+        original_graph.pop("revision", None)
+        rebuilt_graph.pop("revision", None)
+        self.assertEqual(original_graph, rebuilt_graph)
+        self.assertEqual(rebuilt.subgraph_definitions, project.subgraph_definitions)
+        self.assertEqual([sample.name for sample in rebuilt.samples],
+                         [sample.name for sample in project.samples])
+        original_document = project.session.read_document()
+        rebuilt_document = rebuilt.session.read_document()
+        self.assertEqual(rebuilt_document.get("layout"), original_document.get("layout"))
+        self.assertEqual(rebuilt_document.get("nodeNames"),
+                         original_document.get("nodeNames"))
+        self.assertEqual(rebuilt_document.get("sampleBindings"),
+                         original_document.get("sampleBindings"))
+        if support.HAS_LIBRARY:
+            self.assertEqual(project.render(duration=0.05).to_wav(),
+                             rebuilt.render(duration=0.05).to_wav())
 
     def test_save_code_file(self):
         project = self._reference()
@@ -513,6 +534,108 @@ with project.edit() as graph:
         rebuilt = anae.from_code(target.read_text(encoding="utf-8"))
         self.addCleanup(rebuilt.close)
         self.assertEqual(project.session.read_graph(), rebuilt.session.read_graph())
+
+
+class SoundDesignExpressivenessTests(unittest.TestCase):
+    def test_layers_envelopes_and_code_roundtrip(self):
+        project = Project()
+        self.addCleanup(project.close)
+        with project.edit() as graph:
+            tone = graph.add_layer("Tone", id="tone")
+            source = graph.add("sine", layer=tone)
+            gain = graph.add("gain", layer=tone)
+            graph.connect(source, gain)
+            graph.output(gain)
+            source.envelope("frequency", [(0.0, 220.0), (0.5, 440.0)])
+        layers = [layer["id"] for layer in project.session.read_graph()["layers"]]
+        self.assertEqual(layers, ["main", "tone"])
+        self.assertEqual(project.graph["sine"].envelopes,
+                         {"frequency": [{"timeSeconds": 0.0, "value": 220.0},
+                                        {"timeSeconds": 0.5, "value": 440.0}]})
+        rebuilt = anae.from_code(project.code)
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(rebuilt.session.read_graph(), project.session.read_graph())
+        if support.HAS_LIBRARY:
+            self.assertEqual(project.render(duration=0.05).to_wav(),
+                             rebuilt.render(duration=0.05).to_wav())
+
+    def test_sample_import_binding_and_code_roundtrip(self):
+        wav = Path(support.REPO_ROOT) / "examples/python-sdk/out/quick-start.wav"
+        if not wav.exists():
+            self.skipTest("run examples/python-sdk/quick-start.py first")
+        project = Project()
+        self.addCleanup(project.close)
+        sample = project.add_sample(wav, name="tone.wav")
+        self.assertEqual(sample.channels, 1)
+        self.assertEqual(project.samples[0].asset_id, sample.asset_id)
+        with project.edit() as graph:
+            player = graph.add("sample.player", sample=sample)
+            gain = graph.add("gain", id="sample-gain")
+            graph.connect(player, gain)
+            graph.output(gain)
+        bindings = project.session.read_document()["sampleBindings"]
+        self.assertEqual(bindings["sample-player"]["assetId"], sample.asset_id)
+        directory = Path(tempfile.mkdtemp(prefix="anae-sample-code-"))
+        script = project.save_code(directory / "project.py")
+        rebuilt = anae.from_code(script.read_text(encoding="utf-8"), base_dir=directory)
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(rebuilt.session.read_graph(), project.session.read_graph())
+        self.assertEqual(rebuilt.session.read_document()["sampleBindings"],
+                         project.session.read_document()["sampleBindings"])
+        if support.HAS_LIBRARY:
+            self.assertEqual(project.render(duration=0.1).wav_sha256,
+                             rebuilt.render(duration=0.1).wav_sha256)
+
+    def test_subgraph_builder_call_and_code_roundtrip(self):
+        project = Project()
+        self.addCleanup(project.close)
+        pulse = project.subgraph("energy-pulse")
+        with pulse.edit() as subgraph:
+            osc = subgraph.add("sine")
+            amp = subgraph.add("gain", gain=0.8)
+            subgraph.connect(osc, amp)
+            subgraph.output(amp)
+            subgraph.expose(osc, "frequency", name="pitchHz", minimum=40,
+                            maximum=2000, default=440)
+            subgraph.expose(amp, "gain", name="intensity", minimum=0,
+                            maximum=1, default=0.8)
+        self.assertEqual(pulse.key, "anae.subgraph.energy-pulse@0.1.0")
+        self.assertEqual(len(project.subgraph_definitions), 1)
+        with project.edit() as graph:
+            call = graph.add(pulse, id="pulse-a", pitchHz=660, intensity=0.4)
+            pan = graph.add("pan", pan=-1)
+            graph.connect(call, pan)
+            graph.output(pan)
+        self.assertEqual(project.graph["pulse-a"].parameters["pitchHz"], 660)
+        rebuilt = anae.from_code(project.code)
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(rebuilt.subgraph_definitions, project.subgraph_definitions)
+        self.assertEqual(rebuilt.session.read_graph(), project.session.read_graph())
+        if support.HAS_LIBRARY:
+            self.assertEqual(project.render(duration=0.05).to_wav(),
+                             rebuilt.render(duration=0.05).to_wav())
+
+    def test_nested_subgraph_calls_and_public_parameters(self):
+        project = Project()
+        self.addCleanup(project.close)
+        trim = project.subgraph("trim")
+        with trim.edit() as subgraph:
+            source = subgraph.add("sine")
+            gain = subgraph.add("gain", gain=0.5)
+            subgraph.connect(source, gain)
+            subgraph.output(gain)
+        wrapper = project.subgraph("wrapper")
+        with wrapper.edit() as subgraph:
+            call = subgraph.add(trim)
+            gain = subgraph.add("gain", gain=0.9)
+            subgraph.connect(call, gain)
+            subgraph.output(gain)
+        with project.edit() as graph:
+            graph.output(graph.add(wrapper))
+        rebuilt = anae.from_code(project.code)
+        self.addCleanup(rebuilt.close)
+        self.assertEqual(len(rebuilt.subgraph_definitions), 2)
+        self.assertEqual(rebuilt.session.read_graph(), project.session.read_graph())
 
 
 if __name__ == "__main__":

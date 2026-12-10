@@ -23,6 +23,7 @@ from .errors import (
     StaleHandle,
     UnknownParameter,
 )
+from .models import Layer, Sample
 
 __all__ = [
     "Connection",
@@ -76,6 +77,34 @@ _ID_SAFE = re.compile(r"[^a-z0-9._-]+")
 def _slug(text: str) -> str:
     cleaned = _ID_SAFE.sub("-", str(text).strip().lower()).strip("-")
     return cleaned or "node"
+
+
+def _normalize_points(points: Any) -> list:
+    if not isinstance(points, (list, tuple)) or len(points) == 0:
+        raise AneDeveloperError(
+            "envelope points must be a non-empty list of (timeSeconds, value) pairs")
+    normalized = []
+    previous = -1.0
+    for point in points:
+        if isinstance(point, Mapping):
+            time_seconds = point.get("timeSeconds")
+            value = point.get("value")
+        elif isinstance(point, (list, tuple)) and len(point) == 2:
+            time_seconds, value = point
+        else:
+            raise AneDeveloperError(
+                "envelope points must be (timeSeconds, value) pairs")
+        if not isinstance(time_seconds, (int, float)) or isinstance(time_seconds, bool) \
+                or time_seconds != time_seconds or time_seconds < 0 \
+                or not isinstance(value, (int, float)) or isinstance(value, bool) \
+                or value != value:
+            raise AneDeveloperError(
+                "envelope points need finite timeSeconds >= 0 and value")
+        if float(time_seconds) < previous:
+            raise AneDeveloperError("envelope points must be sorted by timeSeconds")
+        previous = float(time_seconds)
+        normalized.append({"timeSeconds": float(time_seconds), "value": float(value)})
+    return normalized
 
 
 def _definition(entry: CatalogEntry | Mapping[str, Any]) -> Mapping[str, Any]:
@@ -284,6 +313,8 @@ class Node:
         object.__setattr__(self, "_entry", entry)
         object.__setattr__(self, "_provided", dict(provided_parameters))
         object.__setattr__(self, "_layer", layer_id)
+        object.__setattr__(self, "_envelopes", {})
+        object.__setattr__(self, "_sample", None)
 
     # -- identity -----------------------------------------------------------
     @property
@@ -329,6 +360,20 @@ class Node:
     @property
     def outputs(self) -> Tuple[str, ...]:
         return tuple(str(port.get("id")) for port in _ports(self.definition, "output"))
+
+    @property
+    def envelopes(self) -> Dict[str, list]:
+        return copy.deepcopy(self._envelopes)
+
+    @property
+    def sample(self) -> Optional[Sample]:
+        return self._sample
+
+    def envelope(self, parameter: str, points: Any) -> "Node":
+        """Attach (or replace, with ``None``) one parameter envelope."""
+
+        self._graph._append_envelope(self, parameter, points)
+        return self
 
     # -- editing ------------------------------------------------------------
     def set_parameter(self, name: str, value: Any) -> "Node":
@@ -454,15 +499,20 @@ class GraphView:
 class Graph:
     """Editable graph handle used inside ``with project.edit() as graph``."""
 
-    def __init__(self, project: Any, *, command_id: str) -> None:
+    def __init__(self, project: Any, *, command_id: str,
+                 mode: str = "graph", fixed_layer: Optional[str] = None) -> None:
         self._project = project
         self._catalog: Catalog = project.catalog
         self._command_id = command_id
+        self._mode = mode
+        self._fixed_layer = fixed_layer
         self._operations: List[dict] = []
         self._nodes: Dict[str, Node] = {}
         self._connections: Dict[str, Connection] = {}
         self._output: Optional[dict] = None
         self._timeline: List[dict] = []
+        self._layers: Dict[str, Layer] = {}
+        self._pending_samples: List[tuple] = []
         self._editable = True
         self._id_counters: Dict[str, int] = {}
 
@@ -500,6 +550,62 @@ class Graph:
     @property
     def timeline(self) -> Tuple[Mapping[str, Any], ...]:
         return tuple(copy.deepcopy(event) for event in self._timeline)
+
+    @property
+    def layers(self) -> Tuple[Layer, ...]:
+        return tuple(self._layers.values())
+
+    @property
+    def layer_ids(self) -> Tuple[str, ...]:
+        if self._mode == "subgraph":
+            return ("local",)
+        return tuple(self._layers)
+
+    # -- layers / envelopes / samples ---------------------------------------
+    def add_layer(self, name: str, *, id: Optional[str] = None,
+                  locked: bool = False) -> Layer:
+        """Add a graph layer; nodes pick it up with ``layer=...``."""
+
+        self._require_editable()
+        if self._mode == "subgraph":
+            raise AneDeveloperError("subgraph definitions have no layers")
+        layer_id = str(id) if id is not None else _slug(name)
+        if not layer_id:
+            raise AneDeveloperError("layer id must not be empty")
+        if layer_id in self._layers:
+            raise AneDeveloperError(f"duplicate layer id: {layer_id!r}")
+        layer = Layer(layer_id, str(name), bool(locked))
+        self._layers[layer_id] = layer
+        self._operations.append({"type": "layer.add", "layer": {
+            "id": layer.id, "name": layer.name, "locked": layer.locked}})
+        return layer
+
+    def layer(self, layer: str | Layer) -> str:
+        if isinstance(layer, Layer):
+            return layer.id
+        return str(layer)
+
+    def _append_envelope(self, node: Node, parameter: str,
+                         points: Any) -> None:
+        self._require_editable()
+        parameter_id = _resolve_parameter_name(node.definition, str(parameter))
+        if points is None:
+            normalized: Optional[list] = None
+        else:
+            normalized = _normalize_points(points)
+        if normalized is None:
+            node._envelopes.pop(parameter_id, None)
+        else:
+            node._envelopes[parameter_id] = normalized
+        self._operations.append({
+            "type": "envelope.set", "nodeId": node.id,
+            "parameterId": parameter_id, "points": copy.deepcopy(normalized),
+        })
+
+    def _take_pending_samples(self) -> List[tuple]:
+        pending = list(self._pending_samples)
+        self._pending_samples.clear()
+        return pending
 
     def __len__(self) -> int:
         return len(self._nodes)
@@ -548,11 +654,19 @@ class Graph:
         return candidate
 
     def add(self, module: str, /, *, id: Optional[str] = None,
-            layer: Optional[str] = None, parameters: Optional[Mapping[str, Any]] = None,
+            layer: Optional[str | Layer] = None,
+            sample: Optional[Sample] = None,
+            parameters: Optional[Mapping[str, Any]] = None,
             **parameter_values: Any) -> Node:
         """Add one node from a short/canonical module name; returns a handle."""
 
         self._require_editable()
+        if not isinstance(module, str):
+            module_id = getattr(module, "id", None)
+            version = getattr(module, "version", None)
+            if not isinstance(module_id, str):
+                raise AneDeveloperError("graph.add expects a module name or Subgraph handle")
+            module = f"{module_id}@{version}" if version else module_id
         entry = self._catalog.resolve(module)
         merged: Dict[str, Any] = {}
         if parameters is not None:
@@ -560,13 +674,28 @@ class Graph:
                 raise AneDeveloperError("parameters must be a mapping")
             merged.update(parameters)
         merged.update(parameter_values)
+        if sample is not None:
+            if not isinstance(sample, Sample):
+                raise AneDeveloperError("sample= expects an anae.Sample")
+            if entry.module_id != "anae.sample-player":
+                raise AneDeveloperError(
+                    "sample= is only valid for anae.sample-player nodes")
+            merged["sampleId"] = 1
         resolved = _resolve_parameters(entry.definition, merged)
 
         node_id = str(id) if id is not None else self._next_node_id(entry)
         if not node_id or node_id in self._nodes:
             raise AneDeveloperError(f"duplicate or empty node id: {node_id!r}")
-        layer_id = str(layer or self._project.default_layer_id)
+        if self._fixed_layer is not None:
+            layer_id = self._fixed_layer
+        elif isinstance(layer, Layer):
+            layer_id = layer.id
+        else:
+            layer_id = str(layer or self._project.default_layer_id)
         node = Node(self, node_id, entry, resolved, layer_id)
+        if sample is not None:
+            node._sample = sample
+            self._pending_samples.append((node_id, sample))
         self._nodes[node_id] = node
         self._operations.append({
             "type": "node.add",

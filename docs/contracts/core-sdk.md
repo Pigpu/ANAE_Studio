@@ -111,6 +111,15 @@ Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另�
   素材/包络/锁定的图；不支持时显式抛 `UnsupportedCapability`。该子集校验不是安全沙箱，
   Agent 自动执行需隔离进程与 draft/确认流程（M3）。
 
+- **完整声音设计（M2.5-13）**：`anae` 新增 `Project.subgraph()`（子图定义 builder，
+  `input()/output()/expose()` → 真实 `definition.put`，调用节点经普通图命令提交）、
+  `node.envelope()`（`envelope.set`）、`Graph.add_layer()`、`Project.add_sample()` +
+  `graph.add(..., sample=...)`（`asset.put` + `sampleBindings`，保存重开保留）、
+  `Project.set_metadata()`（layout/nodeNames）。代码视图扩展为 definitions/layers/
+  envelopes/assets/samples/layout 的完整往返；`save_code` 提取采样、`from_code(base_dir)`
+  按相对路径重建。锁定节点/图层、子图内部采样槽（definition 0.3.0）、编辑已存在子图定义
+  暂不支持并显式报错。仍不改变既有 Core/HTTP/TS/Schema/C ABI 契约。
+
 评审状态：**候选**。命名、异常层级、`edit()` 事务语义与 `.anae` 扩展名需 Developer A
 评审后才能冻结为正式公共承诺；评审前按新增（additive）能力使用，不改变既有 SDK 契约。
 

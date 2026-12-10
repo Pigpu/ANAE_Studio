@@ -8,9 +8,11 @@ atomic Core commands. No Core rule, project format or HTTP/TS contract changes.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from anae_core.subgraph import normalize_subgraph_definition, subgraph_call_definition
 from anae_sdk import create_sdk
 from anae_sdk.sdk import Sdk
 
@@ -19,13 +21,16 @@ from .catalog import Catalog, default_catalog
 from .errors import (
     AneDeveloperError,
     EditContextError,
+    InvalidSchema,
     NativeUnavailable,
+    UnsupportedCapability,
     error_from_result,
     raise_for_result,
 )
 from .events import EventStream
 from .graph import Graph, GraphView
-from .models import Revision, SaveInfo
+from .models import Revision, Sample, SaveInfo
+from .subgraph import Subgraph
 
 __all__ = ["EditSession", "Project", "open"]
 
@@ -88,6 +93,9 @@ class EditSession:
                     expected_revision=self._expected_revision,
                     command_id=str(self._command_id),
                 )
+                pending_samples = graph._take_pending_samples()
+                if pending_samples:
+                    project._commit_sample_bindings(pending_samples)
         finally:
             if graph is not None:
                 graph._close()
@@ -110,13 +118,16 @@ class Project:
         if sdk is not None:
             self._sdk = sdk
             self._owns_sdk = False
-            self.catalog = catalog if catalog is not None else Catalog(sdk.base_modules())
+            base = catalog if catalog is not None else Catalog(sdk.base_modules())
         else:
-            self.catalog = catalog if catalog is not None else default_catalog()
-            self._sdk = create_sdk(self.catalog.definitions,
+            base = catalog if catalog is not None else default_catalog()
+            self._sdk = create_sdk(base.definitions,
                                    library=library, library_path=library_path)
             self._owns_sdk = True
-        self._active_edit: Optional[EditSession] = None
+        self._base_catalog = base
+        self._subgraph_definitions: list = []
+        self.catalog = base
+        self._active_edit: Any = None
         self._closed = False
         if path is not None:
             self._session = raise_for_result(self._sdk.open_project(str(path)))
@@ -125,14 +136,123 @@ class Project:
             self._session = raise_for_result(
                 self._sdk.create_project(graph_id, seed=int(seed)))
             self._path = None
-        revision = self._session.revision()
-        self._revision = Revision.from_plain(revision)
-        graph = self._session.read_graph()
-        self._document: Mapping[str, Any] = graph
-        layers = graph.get("layers") or []
-        self._default_layer_id = str(layers[0]["id"]) if layers and isinstance(layers[0], Mapping) else "main"
+        self._load_document_state()
 
     # -- lifecycle ----------------------------------------------------------
+    def _load_document_state(self) -> None:
+        document = self._session.read_document()
+        self._document = document
+        self._revision = Revision.from_plain(self._session.revision())
+        graph = document.get("graph") if isinstance(document, Mapping) else {}
+        layers = (graph or {}).get("layers") or []
+        self._default_layer_id = (
+            str(layers[0]["id"])
+            if layers and isinstance(layers[0], Mapping) else "main")
+        definitions = []
+        for raw in document.get("subgraphDefinitions") or []:
+            normalized = normalize_subgraph_definition(raw)
+            if normalized:
+                definitions.append(copy.deepcopy(normalized))
+        self._subgraph_definitions = definitions
+        self._refresh_catalog()
+
+    def _refresh_catalog(self) -> None:
+        call_definitions = [subgraph_call_definition(definition)
+                            for definition in self._subgraph_definitions]
+        self.catalog = Catalog([*self._base_catalog.definitions, *call_definitions])
+
+    @property
+    def document(self) -> Mapping[str, Any]:
+        """Read-only snapshot of the authored v4 document."""
+
+        self._ensure_open()
+        return copy.deepcopy(self._session.read_document())
+
+    @property
+    def subgraph_definitions(self) -> tuple:
+        return tuple(copy.deepcopy(self._subgraph_definitions))
+
+    @property
+    def samples(self) -> tuple:
+        self._ensure_open()
+        assets = self._session.read_document().get("assets") or []
+        return tuple(Sample.from_plain({
+            "assetId": asset.get("assetId"), "name": asset.get("name"),
+            "mimeType": asset.get("mimeType"),
+            "sampleRate": (asset.get("sampleRate") or 0),
+            "channels": (asset.get("channels") or 0),
+            "durationSeconds": (asset.get("durationSeconds") or 0.0),
+        }) for asset in assets if isinstance(asset, Mapping))
+
+    def add_sample(self, source: Any, *, name: Optional[str] = None) -> Sample:
+        """Import one PCM16 WAV file/bytes as an embedded project asset."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError(
+                "import samples before project.edit(); then pass sample= to graph.add")
+        result = self._session.import_sample(source, name=name)
+        value = raise_for_result(result)
+        self._load_document_state()
+        return Sample.from_plain(value)
+
+    def subgraph(self, name: str, *, id: Optional[str] = None,
+                 version: str = "0.1.0",
+                 description: Optional[str] = None) -> Subgraph:
+        """Start a new subgraph definition builder (commit with ``sub.edit()``)."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError(
+                "define subgraphs outside project.edit(); the definition commits "
+                "before call nodes are added")
+        candidate = Subgraph(self, name, id=id, version=version,
+                             description=description)
+        for definition in self._subgraph_definitions:
+            if (definition.get("id") == candidate.id
+                    and definition.get("version") == candidate.version):
+                raise UnsupportedCapability(
+                    f"subgraph {candidate.key} already exists; editing an existing "
+                    "definition is not supported in B0, create a new version")
+        return candidate
+
+    def _commit_definition(self, definition: Mapping[str, Any],
+                           graph: Any, command_id: str) -> None:
+        result = self._session.commit_operations(
+            [{"type": "definition.put", "definition": copy.deepcopy(dict(definition))}],
+            edit_id=command_id)
+        raise_for_result(result)
+        self._load_document_state()
+
+    def set_metadata(self, *, layout: Optional[Mapping[str, Any]] = None,
+                     node_names: Optional[Mapping[str, Any]] = None) -> Revision:
+        """Set editor layout / display names as one metadata transaction."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot set metadata inside project.edit()")
+        current = self._session.read_document()
+        operation: dict = {"type": "metadata.set"}
+        if layout is not None:
+            operation["layout"] = copy.deepcopy(dict(layout))
+        if node_names is not None:
+            operation["nodeNames"] = copy.deepcopy(dict(node_names))
+        result = self._session.commit_operations([operation], edit_id="sdk-metadata")
+        raise_for_result(result)
+        self._load_document_state()
+        return self._revision
+
+    def _commit_sample_bindings(self, pending: Any) -> None:
+        bindings = copy.deepcopy(
+            (self._session.read_document().get("sampleBindings") or {}))
+        for node_id, sample in pending:
+            bindings[str(node_id)] = sample.as_binding()
+        result = self._session.commit_operations(
+            [{"type": "metadata.set", "sampleBindings": bindings}],
+            edit_id=f"sdk-sample-bind-{len(pending)}")
+        raise_for_result(result)
+        self._load_document_state()
+
     @classmethod
     def open(cls, path: str | Path, **options: Any) -> "Project":
         return cls(path=path, **options)
@@ -239,17 +359,8 @@ class Project:
         result = self._session.apply_operations(
             operations, command_id=command_id, expected_revision=expected_revision)
         value = raise_for_result(result)
-        self._document = value
-        self._revision = Revision(
-            graph_id=str(value.get("graphId", self._revision.graph_id)),
-            graph_revision=int(value.get("revision", self._revision.graph_revision) or 0),
-            definition_revision=int(
-                (self._session.revision() or {}).get("definitionRevision",
-                                                     self._revision.definition_revision)),
-        )
-        layers = value.get("layers") or []
-        if layers and isinstance(layers[0], Mapping):
-            self._default_layer_id = str(layers[0].get("id"))
+        del value
+        self._load_document_state()
         return self._revision
 
     def undo(self) -> Revision:
@@ -259,8 +370,8 @@ class Project:
         if self._active_edit is not None:
             raise EditContextError("cannot undo inside project.edit()")
         value = raise_for_result(self._session.undo())
-        self._revision = Revision.from_plain(self._session.revision())
-        self._document = self._session.read_graph()
+        del value
+        self._load_document_state()
         return self._revision
 
     # -- project files ------------------------------------------------------
@@ -281,14 +392,16 @@ class Project:
     # -- graph <-> code view ------------------------------------------------
     def to_code(self, *, include_project_creation: bool = True,
                 include_save: bool = False,
-                project_path: Optional[str] = None) -> str:
-        """Generate a readable Python script that rebuilds the current graph."""
+                project_path: Optional[str] = None,
+                assets_dir: str = "assets") -> str:
+        """Generate a readable Python script that rebuilds the current document."""
 
         self._ensure_open()
         from .code import project_to_code
 
         return project_to_code(self, include_project_creation=include_project_creation,
-                               include_save=include_save, project_path=project_path)
+                               include_save=include_save, project_path=project_path,
+                               assets_dir=assets_dir)
 
     @property
     def code(self) -> str:
@@ -296,12 +409,21 @@ class Project:
 
         return self.to_code()
 
-    def save_code(self, path: str | Path, **options: Any) -> Path:
-        """Write the code view to a .py file (does not change the project)."""
+    def save_code(self, path: str | Path, *, extract_assets: bool = True,
+                  assets_dir: str = "assets", **options: Any) -> Path:
+        """Write the code view (and extracted embedded samples) to disk."""
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(self.to_code(**options), encoding="utf-8")
+        target.write_text(self.to_code(assets_dir=assets_dir, **options),
+                          encoding="utf-8")
+        if extract_assets:
+            from .code import asset_files
+
+            destination = target.parent / Path(assets_dir)
+            destination.mkdir(parents=True, exist_ok=True)
+            for entry in asset_files(self.session.read_document()):
+                (destination / entry["filename"]).write_bytes(entry["payload"])
         return target
 
     # -- execution ----------------------------------------------------------

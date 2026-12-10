@@ -35,31 +35,70 @@ reopened = anae.open("sound.anae")
 print(reopened.revision, [node.id for node in reopened.graph])
 ```
 
-## 图 ↔ Python 代码视图（M2.5-12）
+## 完整声音设计（M2.5-13）
 
-同一份 SoundGraph 可以生成可读 Python，也可以从 Python 重建，这是可视化与脚本之间
+脚本可以表达 Studio 文档里的全部创作元素：
+
+```python
+# 子图定义 + 公共参数 + 内部包络
+pulse = project.subgraph("energy-pulse", description="Short pitched pulse")
+with pulse.edit() as sub:
+    osc = sub.add("sine")
+    amp = sub.add("gain", gain=0.8)
+    sub.connect(osc, amp)
+    sub.output(amp)
+    sub.expose(osc, "frequency", name="pitchHz", minimum=40, maximum=2000, default=440)
+    sub.expose(amp, "gain", name="intensity", minimum=0, maximum=1, default=0.8)
+    amp.envelope("gain", [(0.0, 0.8), (0.12, 0.0)])
+
+# 内嵌采样、第二图层、子图调用
+sample = project.add_sample("tone.wav", name="tone.wav")
+with project.edit() as graph:
+    drums = graph.add_layer("Drums", id="drums")
+    call = graph.add(pulse, id="pulse-a", pitchHz=550, intensity=0.4)
+    player = graph.add("sample.player", id="tone", sample=sample, layer=drums)
+    mix = graph.add("mixer", inputs=2)
+    graph.connect(call, mix, target_port="in1")
+    graph.connect(player, mix, target_port="in2")
+    graph.output(mix)
+```
+
+| 元素 | Python 写法 |
+| --- | --- |
+| 子图定义 | `sub = project.subgraph(name, id=, version=, description=)`；`with sub.edit():` 内用同一套 `add/connect/output`；`sub.input(...)`、`sub.expose(...)` 声明输入与公共参数；退出即 `definition.put` |
+| 子图调用 | `graph.add(sub, pitchHz=550)` 或 `graph.add("anae.subgraph.<id>@<版本>", ...)` |
+| 参数包络 | `node.envelope("frequency", [(0.0, 220.0), (0.5, 440.0)])`；传 `None` 清除 |
+| 图层 | `layer = graph.add_layer("Drums", id="drums")`；`graph.add(..., layer=layer)` |
+| 内嵌采样 | `sample = project.add_sample("tone.wav")`；`graph.add("sample.player", sample=sample)`（自动写 `sampleBindings`，保存重开保留） |
+| 编辑布局/名称 | `project.set_metadata(layout={...}, node_names={...})`；代码视图自动生成注释并保留往返 |
+
+## 图 ↔ Python 代码视图（M2.5-12/13）
+
+同一份 ANAE 文档可以生成可读 Python，也可以从 Python 重建，这是可视化与脚本之间
 的桥：
 
 ```python
 code = project.to_code()                 # 或 project.code
-project.save_code("graph-view.py")       # 写到文件，不改变工程
+project.save_code("graph-view.py")       # 写代码，并把内嵌采样提取到 ./assets/
 
-rebuilt = anae.from_code(code)           # 校验并执行代码视图，返回新 Project
+rebuilt = anae.from_code(code, base_dir=".")   # 相对采样路径按 base_dir 解析
 assert rebuilt.session.read_graph() == project.session.read_graph()
+assert rebuilt.subgraph_definitions == project.subgraph_definitions
 assert rebuilt.render(0.5).to_wav() == project.render(0.5).to_wav()
 ```
 
-生成的代码是确定性的、可读的：短模块名、只写非默认参数、自动端口推断、显式稳定
-node id，工程里有 `nodeNames`/`layout` 时生成 `#` 注释。循环/批量脚本生成的图，代码
-视图是**展开形式**（Python 循环不会被反编译）。
+生成的代码是确定性的、可读的：短模块名、只写非默认参数、自动端口推断、稳定 node
+id/连接 id、子图定义与调用、采样变量、图层变量、包络、布局/名称注释。循环/批量
+脚本生成的图，代码视图是**展开形式**（Python 循环不会被反编译）。
 
-`anae.from_code` 只接受受限作者子集（`import anae`、`Project`/`edit()`/图方法、`range`
-循环、数字/字符串字面量；禁止文件/网络/函数/类/`while`/dunder/`eval`）。它是**作者
-子集校验，不是安全沙箱**；Agent 自动执行必须走后续的隔离进程 + 资源限制 + draft/确认
-流程。
+`anae.from_code` 只接受受限作者子集（`import anae`、`Project`/`edit()`/子图/图方法、
+`range` 循环、数字/字符串字面量；禁止文件/网络/函数/类/`while`/dunder/`eval`）。它是
+**作者子集校验，不是安全沙箱**；Agent 自动执行必须走后续的隔离进程 + 资源限制 +
+draft/确认流程。
 
-P0 代码视图明确拒绝含子图定义、嵌入素材、参数包络、多图层或锁定对象的工程
-（`UnsupportedCapability`），避免生成会丢信息的代码；这些格式的互转在后续任务扩展。
+尚未支持：锁定节点/图层、子图内部采样槽（definition schemaVersion 0.3.0）、编辑已存在
+的子图定义、第一个图层不叫 `main` 的打开工程；这些会显式报 `UnsupportedCapability`。
+
 
 ## 接口
 
@@ -148,7 +187,12 @@ page = project.events.read(after_sequence=0)  # 显式游标
 
 - `.anae` 本轮是 v4 `anae-project` JSON 的扩展名，不新增容器/压缩格式；容器化与
   大素材管理另立任务并需要契约评审。
-- 子图 builder、公开参数声明 DSL、包络/自动化的高层封装、Python 设备实时播放、
-  事件持久化/跨进程、TS 侧高层模型不在本轮；它们直接调用 `anae_sdk`/HTTP 的已有能力。
+- 子图定义为一次性 `definition.put`；编辑已存在的定义、子图内部采样槽（schemaVersion
+  0.3.0）、锁定节点/图层的代码视图互转尚未支持，会显式报错而不是静默丢信息。
+- 参数包络只暴露 `node.envelope(parameter, [(time, value), ...])`；包络曲线/自动化
+  录制等宿主交互仍走 `anae_sdk`/HTTP 能力。
+- Python 设备实时播放、事件持久化/跨进程、TS 侧高层模型不在本轮；`anae` 只做离线
+  渲染与数据操作，播放由宿主负责。
 - 一个 `Project` 持有一个会话；同一文件的多入口权威会话规则由 FastAPI/`ProjectSession`
   层保证。`edit()` 不支持嵌套。
+- 尚未提供 `pip install` 打包；仓库内通过 `PYTHONPATH=packages/anae-core/python` 使用。
