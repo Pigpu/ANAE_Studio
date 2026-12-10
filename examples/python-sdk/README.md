@@ -1,11 +1,30 @@
-# ANAE Python SDK — runnable examples (M2.5-07)
+# ANAE Python SDK — runnable examples
 
-Public, clean-process examples for the formal Python authoring entry
-(`packages/anae-core/python/anae_sdk`). Each script runs end to end through the
-public SDK only: create/open → edit → save → reopen with a fresh `Sdk` → render
-through the real native DLL → export/analyse. The scripts are self-contained,
-they assert their own invariants and exit `0` on success (a failed assertion, a
-missing module or a missing native DLL exits non-zero with a clear message).
+This directory contains two layers of examples:
+
+- **High-level script facade** (`import anae`, M2.5-11..13): start here if you
+  want the readable bpy-style API. See the user guide
+  [`docs/python-sdk.md`](../../docs/python-sdk.md).
+- **Low-level SDK** (`anae_sdk`, M2.5-07): the original examples below show the
+  `Result`-based API used by FastAPI/Studio/host code.
+
+## High-level `anae` examples
+
+| File | What it demonstrates |
+| --- | --- |
+| `quick-start.py` | `anae.Project()` + one atomic `project.edit()` + render/analyze/save/reopen (the reference script) |
+| `sound-design.py` | subgraph definition with public parameter + envelope, second layer, embedded sample, mixer/master chain, graph→code→graph round-trip |
+| `code-roundtrip.py` | `project.to_code()` / `anae.from_code()`, extracted sample assets, loop-authored graph expands into nodes |
+
+```powershell
+python -B examples/python-sdk/quick-start.py
+python -B examples/python-sdk/sound-design.py
+python -B examples/python-sdk/code-roundtrip.py
+```
+
+The sections below document the low-level `anae_sdk` examples.
+
+## Low-level `anae_sdk` examples (M2.5-07)
 
 | File | What it demonstrates |
 | --- | --- |

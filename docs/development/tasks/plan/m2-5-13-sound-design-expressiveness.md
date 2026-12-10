@@ -22,7 +22,7 @@
 
 ## 交付记录 · Programmer，2026-12-10
 
-**状态**：自测通过（B0）。`anae_sdk`/Core/FastAPI/TS/SoundGraph/v4/C ABI/Schema 未改；新增能力是候选公共 API 的扩展。
+**状态**：自测通过（B0）。已提交 dddd402（GitHub nae-python-sdk）并快进合并 main（d64e99a..dddd402）。`anae_sdk`/Core/FastAPI/TS/SoundGraph/v4/C ABI/Schema 未改；新增能力是候选公共 API 的扩展。
 
 **改动**
 
@@ -63,5 +63,7 @@ python -B work/m2-5-sdk-facade/run-evidence.py
 - 锁定节点/图层的代码视图、子图内部采样槽（0.3.0）、编辑已存在子图定义、首图层非 `main`、代码注释/源码原文保真。
 - `from_code` 的 AST 白名单不是安全沙箱；Agent 直接执行仍需 M3 隔离进程 + 资源限制 + draft/确认。
 - 网页代码页签/画布同步归前端（等接口）；`pip install` 打包、容器格式、设备实时播放仍待后续。
+
+**补充（同日）**：新增面向使用者的 [`docs/python-sdk.md`](../../../python-sdk.md)（14 节，含完整模块速查表）；写文档时补齐 `graph.remove("已有节点/连接 id")` 并补测试（门面 34/34、Python SDK 124/124）。文档全部代码片段已由 `work/m2-5-sdk-facade/verify-python-sdk-guide.py` 实际执行验证。
 
 **证据**：`work/m2-5-sdk-facade/results.json`（`soundDesign` / `v4Roundtrip` 段）、`examples/python-sdk/out/sound-design-view.py`、`out/sound-design-code/`、`out/v4-code/`、`logs/`。
