@@ -1,5 +1,6 @@
 import { createApp } from "vue";
-import MigrationApp from "./MigrationApp.vue";
-import "../style.css";
+import "../fx/themes/tokens.css";
+import "../fx/themes/base.css";
+import StudioShell from "../studio/StudioShell.vue";
 
-createApp(MigrationApp).mount("#app");
+createApp(StudioShell).mount("#app");

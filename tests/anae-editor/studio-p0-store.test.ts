@@ -1,0 +1,507 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  AneApiError,
+  createAneApiClient,
+  type AneApiClient,
+  type EventRecord,
+  type ModuleDefinition,
+  type RenderedWav,
+  type Revision,
+  type SoundGraph,
+} from "../../packages/anae-api-client/src/index.ts";
+import { formatModuleDisplayName, translate } from "../../apps/anae-editor/src/i18n/index.ts";
+import {
+  isBipolarParameter,
+  isLogarithmicParameter,
+  normalizedToValue,
+  stepSpring,
+  valueToNormalized,
+} from "../../apps/anae-editor/src/fx/glass/liquidSliderEngine.ts";
+import { formatAttachmentSize } from "../../apps/anae-editor/src/studio/agent/types.ts";
+import {
+  generateAgentPreviewPython,
+  generateProjectPython,
+  tokenizePythonLine,
+  toPythonIdentifier,
+} from "../../apps/anae-editor/src/studio/script/soundGraphToPython.ts";
+import { createEventSubscriber } from "../../apps/anae-editor/src/studio/store/eventSubscriber.ts";
+import {
+  createPreviewController,
+  DEFAULT_PREVIEW_VOLUME,
+  type PreviewAudioHost,
+} from "../../apps/anae-editor/src/studio/store/previewController.ts";
+import { createStudioController } from "../../apps/anae-editor/src/studio/store/projectStore.ts";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const sampleModules: readonly ModuleDefinition[] = [
+  {
+    id: "anae.sine",
+    version: "0.1.0",
+    description: "Sine oscillator",
+    inputs: [],
+    outputs: [{ id: "audioOut", kind: "audio", channels: "mono" }],
+    parameters: [
+      {
+        id: "frequency",
+        description: "Frequency",
+        unit: "Hz",
+        minimum: 20,
+        maximum: 20000,
+        default: 220,
+        automatable: true,
+      },
+    ],
+  },
+  {
+    id: "anae.gain",
+    version: "0.1.0",
+    description: "Gain stage",
+    inputs: [
+      { id: "audioIn", kind: "audio", channels: "input" },
+      { id: "modulationIn", kind: "control" },
+    ],
+    outputs: [{ id: "audioOut", kind: "audio", channels: "input" }],
+    parameters: [
+      {
+        id: "gain",
+        description: "Linear gain",
+        unit: "linear",
+        minimum: 0,
+        maximum: 2,
+        default: 0.5,
+        automatable: true,
+      },
+    ],
+  },
+];
+
+function makeGraph(revisionNum: number, freq = 220): SoundGraph {
+  return {
+    schemaVersion: "0.2.0",
+    graphId: "demo",
+    revision: revisionNum,
+    seed: 42,
+    layers: [{ id: "main", name: "Main", locked: false }],
+    nodes: [
+      {
+        id: "osc",
+        moduleId: "anae.sine",
+        moduleVersion: "0.1.0",
+        layerId: "main",
+        parameters: { frequency: freq },
+      },
+    ],
+    connections: [],
+    timeline: [],
+    output: { nodeId: "osc", portId: "audioOut" },
+  };
+}
+
+function makeRevision(graphRevision: number, definitionRevision = 0): Revision {
+  return { graphId: "demo", graphRevision, definitionRevision };
+}
+
+test("eventSubscriber advances cursor, keeps cursor on empty pages, deduplicates, and resets on session switch", async () => {
+  const rev1 = makeRevision(1);
+  const rev2 = makeRevision(2);
+  const pages: Array<{ events: EventRecord[]; lastSequence: number; revision: Revision }> = [
+    {
+      events: [
+        { sequence: 1, type: "project.created", revision: rev1, payload: {} },
+        { sequence: 2, type: "graph.committed", revision: rev1, payload: {} },
+      ],
+      lastSequence: 2,
+      revision: rev1,
+    },
+    // Empty page keeps cursor 2
+    { events: [], lastSequence: 2, revision: rev1 },
+    // Duplicate sequence 2 plus new sequence 3
+    {
+      events: [
+        { sequence: 2, type: "graph.committed", revision: rev1, payload: {} },
+        { sequence: 3, type: "project.saved", revision: rev2, payload: {} },
+      ],
+      lastSequence: 3,
+      revision: rev2,
+    },
+  ];
+  const requestedAfter: number[] = [];
+
+  const sub = createEventSubscriber({
+    async events(_sid, after = 0) {
+      requestedAfter.push(after);
+      const next = pages.shift();
+      assert.ok(next !== undefined);
+      return next;
+    },
+  });
+
+  sub.attach("s-1");
+  await sub.pollOnce();
+  assert.equal(sub.snapshot().cursor, 2);
+  assert.equal(sub.snapshot().events.length, 2);
+
+  await sub.pollOnce();
+  assert.equal(sub.snapshot().cursor, 2);
+  assert.equal(sub.snapshot().events.length, 2);
+
+  await sub.pollOnce();
+  assert.equal(sub.snapshot().cursor, 3);
+  assert.equal(sub.snapshot().events.length, 3);
+  assert.deepEqual(requestedAfter, [0, 2, 2]);
+
+  // Reopen / switch session resets cursor to 0 and clears history.
+  sub.attach("s-2");
+  assert.equal(sub.snapshot().cursor, 0);
+  assert.equal(sub.snapshot().events.length, 0);
+});
+
+test("eventSubscriber discards late poll response from a superseded session", async () => {
+  const pending = deferred<{ events: EventRecord[]; lastSequence: number; revision: Revision }>();
+  const sub = createEventSubscriber({
+    events() {
+      return pending.promise;
+    },
+  });
+
+  sub.attach("s-old");
+  const pollPromise = sub.pollOnce();
+  sub.attach("s-new");
+
+  pending.resolve({
+    events: [{ sequence: 1, type: "project.created", revision: makeRevision(1), payload: {} }],
+    lastSequence: 1,
+    revision: makeRevision(1),
+  });
+
+  const outcome = await pollPromise;
+  assert.equal(outcome.stale, true);
+  assert.equal(sub.snapshot().sessionId, "s-new");
+  assert.equal(sub.snapshot().cursor, 0);
+  assert.equal(sub.snapshot().events.length, 0);
+});
+
+test("previewController cancels in-flight request on stop and never plays late WAV", async () => {
+  const pendingWav = deferred<RenderedWav>();
+  let playCalls = 0;
+  let stopCalls = 0;
+  let lastVolume = -1;
+
+  const audioHost: PreviewAudioHost = {
+    async attachAndPlay(_wav, volume) {
+      playCalls += 1;
+      lastVolume = volume;
+    },
+    stopAndRelease() {
+      stopCalls += 1;
+    },
+  };
+
+  const preview = createPreviewController(
+    {
+      previewWav() {
+        return pendingWav.promise;
+      },
+    },
+    audioHost,
+  );
+
+  const playPromise = preview.play("s-1");
+  assert.equal(preview.snapshot().loading, true);
+
+  // Stop while HTTP preview is still in flight.
+  preview.stop();
+  assert.equal(preview.snapshot().loading, false);
+  assert.equal(preview.snapshot().playing, false);
+
+  pendingWav.resolve({
+    wav: new Blob([new Uint8Array([82, 73, 70, 70])], { type: "audio/wav" }),
+    revision: makeRevision(1),
+    wavSha256: "abc",
+    frames: 24000,
+  });
+
+  const result = await playPromise;
+  assert.equal(result.status, "cancelled");
+  assert.equal(playCalls, 0);
+  assert.ok(stopCalls >= 2);
+  assert.equal(lastVolume, -1);
+  assert.equal(preview.snapshot().playing, false);
+  assert.equal(preview.snapshot().volume, DEFAULT_PREVIEW_VOLUME);
+});
+
+test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once without retrying applyCommand", async () => {
+  let applyCalls = 0;
+  let graphCalls = 0;
+
+  const fakeClient: AneApiClient = {
+    baseUrl: "/api/anae/v1",
+    async health() {
+      return {
+        service: "anae-api/1",
+        native: { loaded: true },
+        moduleCatalog: { count: sampleModules.length },
+        sessions: [],
+      };
+    },
+    async modules() {
+      return sampleModules;
+    },
+    async createProject() {
+      return { sessionId: "s-1", revision: makeRevision(0), graphId: "demo", path: null };
+    },
+    async openProject(path) {
+      return { sessionId: "s-1", revision: makeRevision(1), graphId: "demo", path };
+    },
+    async listProjects() {
+      return [];
+    },
+    async project() {
+      throw new Error("not used");
+    },
+    async graph() {
+      graphCalls += 1;
+      // First load rev 1 (220 Hz); after conflict resync returns rev 5 (660 Hz).
+      const rev = graphCalls === 1 ? 1 : 5;
+      const freq = graphCalls === 1 ? 220 : 660;
+      return { revision: makeRevision(rev), graph: makeGraph(rev, freq), modules: sampleModules };
+    },
+    async events(_sid, after = 0) {
+      return { events: [], lastSequence: after, revision: makeRevision(graphCalls === 1 ? 1 : 5) };
+    },
+    async applyCommand() {
+      applyCalls += 1;
+      throw new AneApiError(409, {
+        code: "REVISION_CONFLICT",
+        message: "expected revision 1 does not match 5",
+      });
+    },
+    async commitEdit() {
+      throw new Error("not used");
+    },
+    async undo() {
+      throw new Error("not used");
+    },
+    async save() {
+      throw new Error("not used");
+    },
+    async renderWav() {
+      throw new Error("not used");
+    },
+    async previewWav() {
+      throw new Error("not used");
+    },
+    async renderMetadata() {
+      throw new Error("not used");
+    },
+    async analyze() {
+      throw new Error("not used");
+    },
+    async close() {
+      return { sessionId: "s-1", closed: true };
+    },
+  };
+
+  const silentAudioHost: PreviewAudioHost = {
+    async attachAndPlay() {},
+    stopAndRelease() {},
+  };
+
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  await store.bootstrap();
+  await store.openProjectPath("plain.soundgraph.json");
+  assert.equal(store.snapshot().authoritative.revision?.graphRevision, 1);
+
+  store.setParamInput("440");
+  await store.applyParameter();
+
+  // Must NOT retry applyCommand; must have refreshed graph to rev 5.
+  assert.equal(applyCalls, 1);
+  assert.equal(graphCalls, 2);
+  assert.equal(store.snapshot().authoritative.revision?.graphRevision, 5);
+  assert.equal(store.snapshot().authoritative.graph?.nodes[0]?.parameters["frequency"], 660);
+  assert.match(store.snapshot().ephemeral.error ?? "", /409 REVISION_CONFLICT/);
+});
+
+test("i18n dynamically formats unknown third-party and subgraph module IDs without hardcoding", () => {
+  assert.equal(formatModuleDisplayName("zh-CN", "anae.sine"), "正弦振荡器");
+  assert.equal(formatModuleDisplayName("en-US", "anae.sine"), "Sine Oscillator");
+  assert.equal(formatModuleDisplayName("zh-CN", "anae.subgraph.energy-pulse"), "子图 · energy-pulse");
+  assert.equal(formatModuleDisplayName("en-US", "anae.subgraph.energy-pulse"), "Subgraph · energy-pulse");
+  assert.equal(formatModuleDisplayName("zh-CN", "community.granular-cloud"), "Community Granular Cloud");
+  assert.equal(translate("en-US", "modules.sectionMeta", { count: 42 }), "42 definitions");
+});
+
+test("anae-api-client commitEdit accepts document edit operations like metadata.set and call.upgrade", async () => {
+  const bodies: unknown[] = [];
+  const fakeTransport = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        value: {
+          revision: makeRevision(1, 2),
+          graph: makeGraph(1),
+          definitions: [],
+          receipt: { editId: "doc-1" },
+          replayed: false,
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+
+  const client = createAneApiClient({ fetch: fakeTransport });
+  const result = await client.commitEdit("s-1", {
+    editId: "doc-1",
+    expectedGraphRevision: 1,
+    expectedDefinitionRevision: 1,
+    operations: [
+      {
+        type: "metadata.set",
+        layout: { osc: { x: 120, y: 80 } },
+        nodeNames: { osc: "Lead Sine" },
+      },
+    ],
+  });
+
+  assert.equal(result.revision.definitionRevision, 2);
+  assert.deepEqual(bodies[0], {
+    editId: "doc-1",
+    expectedGraphRevision: 1,
+    expectedDefinitionRevision: 1,
+    operations: [
+      {
+        type: "metadata.set",
+        layout: { osc: { x: 120, y: 80 } },
+        nodeNames: { osc: "Lead Sine" },
+      },
+    ],
+  });
+});
+
+test("liquidSliderEngine detects bipolar/logarithmic ranges, round-trips values, and converges springs", () => {
+  assert.equal(isBipolarParameter(-1, 1), true);
+  assert.equal(isBipolarParameter(0, 2), false);
+  assert.equal(isLogarithmicParameter(20, 20000, "Hz"), true);
+  assert.equal(isLogarithmicParameter(0, 1, "linear"), false);
+
+  const midHz = normalizedToValue(0.5, 20, 20000, true);
+  assert.ok(Math.abs(midHz - Math.sqrt(20 * 20000)) < 1e-6);
+  const backNorm = valueToNormalized(midHz, 20, 20000, true);
+  assert.ok(Math.abs(backNorm - 0.5) < 1e-9);
+
+  // Bipolar zero maps exactly to 0.5 for symmetric pan (-1..1)
+  assert.equal(valueToNormalized(0, -1, 1, false), 0.5);
+
+  const spring = { value: 0, velocity: 0 };
+  let active = true;
+  for (let i = 0; i < 240 && active; i += 1) {
+    active = stepSpring(spring, 1, 32, 1.0, 0.016);
+  }
+  assert.equal(active, false);
+  assert.equal(spring.value, 1);
+});
+
+test("soundGraphToPython dynamically projects nodes, ports, timeline, and attachments without hardcoding modules", () => {
+  assert.match(generateProjectPython(null, sampleModules), /import anae/);
+
+  const used = new Set<string>();
+  assert.equal(toPythonIdentifier("pulse-a", used), "pulse_a");
+  assert.equal(toPythonIdentifier("from", used), "from_node");
+  assert.equal(toPythonIdentifier("pulse-a", used), "pulse_a_2");
+
+  const richGraph: SoundGraph = {
+    schemaVersion: "0.2.0",
+    graphId: "sync-demo",
+    revision: 7,
+    seed: 99,
+    layers: [
+      { id: "main", name: "Main", locked: false },
+      { id: "fx", name: "FX", locked: false },
+    ],
+    nodes: [
+      {
+        id: "noise-1",
+        moduleId: "anae.white-noise",
+        moduleVersion: "0.1.0",
+        layerId: "main",
+        parameters: {},
+      },
+      {
+        id: "amp",
+        moduleId: "anae.gain",
+        moduleVersion: "0.1.0",
+        layerId: "fx",
+        parameters: { gain: 0.35 },
+      },
+      {
+        id: "lfo",
+        moduleId: "custom.lfo-mod",
+        moduleVersion: "0.1.0",
+        layerId: "main",
+        parameters: { rate: 1.2 },
+      },
+    ],
+    connections: [
+      {
+        id: "c1",
+        from: { nodeId: "noise-1", portId: "audioOut" },
+        to: { nodeId: "amp", portId: "audioIn" },
+      },
+      {
+        id: "c2",
+        from: { nodeId: "lfo", portId: "controlOut" },
+        to: { nodeId: "amp", portId: "modulationIn" },
+      },
+    ],
+    timeline: [
+      {
+        id: "t1",
+        type: "trigger",
+        timeSeconds: 0.1,
+        target: { nodeId: "amp", portId: "open" },
+      },
+    ],
+    output: { nodeId: "amp", portId: "audioOut" },
+  };
+
+  const python = generateProjectPython(richGraph, sampleModules);
+  assert.match(python, /project = anae\.Project\("sync-demo", seed=99\)/);
+  assert.match(python, /noise_1 = graph\.add\("anae\.white-noise"\)/);
+  assert.match(python, /amp = graph\.add\("anae\.gain", layer="fx", gain=0\.35\)/);
+  assert.match(python, /lfo = graph\.add\("custom\.lfo-mod", rate=1\.2\)/);
+  assert.match(python, /graph\.connect\(noise_1, amp\)/);
+  assert.match(python, /graph\.connect\(lfo\.controlOut, amp\.modulationIn\)/);
+  assert.match(python, /graph\.schedule\(0\.1, amp\.open\)/);
+  assert.match(python, /graph\.output\(amp\)/);
+
+  const tokens = tokenizePythonLine('    noise = graph.add("anae.white-noise")  # live');
+  assert.ok(tokens.some((tok) => tok.kind === "call" && tok.text === "add"));
+  assert.ok(tokens.some((tok) => tok.kind === "string" && tok.text === '"anae.white-noise"'));
+  assert.ok(tokens.some((tok) => tok.kind === "comment" && tok.text.includes("# live")));
+
+  const agentScript = generateAgentPreviewPython(
+    "metallic charge",
+    [
+      { id: "a1", kind: "image", name: "laser-blade.png", mimeType: "image/png", sizeBytes: 2048 },
+      { id: "a2", kind: "audio", name: "ref-whoosh.wav", mimeType: "audio/wav", sizeBytes: 1_500_000 },
+    ],
+    richGraph,
+  );
+  assert.match(agentScript, /laser-blade\.png/);
+  assert.match(agentScript, /ref-whoosh\.wav/);
+  assert.equal(formatAttachmentSize(512), "512 B");
+  assert.equal(formatAttachmentSize(2048), "2.0 KB");
+  assert.equal(formatAttachmentSize(1_572_864), "1.5 MB");
+});
