@@ -83,6 +83,9 @@ export interface EphemeralState {
   readonly status: string;
   readonly error: string | null;
   readonly lastWavSha: string;
+  readonly activeLayerId: string;
+  readonly hiddenLayerIds: readonly string[];
+  readonly soloLayerId: string | null;
 }
 
 /** Layer 3: Non-blocking visual animation / feedback state. */
@@ -158,6 +161,10 @@ export interface StudioController {
   removeTimelineEvent(eventId: string): Promise<void>;
   addLayer(name: string): Promise<void>;
   moveSelectionToLayer(layerId: string): Promise<void>;
+  setActiveLayer(layerId: string): void;
+  setLayerLocked(layerId: string, locked: boolean): Promise<void>;
+  toggleLayerVisibility(layerId: string): void;
+  toggleSoloLayer(layerId: string): void;
   preview(): Promise<void>;
   stopPreview(): void;
   exportWav(): Promise<void>;
@@ -307,6 +314,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
     status: translate(locale, "status.initializing"),
     error: null,
     lastWavSha: "",
+    activeLayerId: "main",
+    hiddenLayerIds: [],
+    soloLayerId: null,
   };
 
   let animation: AnimationState = {
@@ -437,6 +447,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
       revision: payload.revision,
       modules: payload.modules.length > 0 ? payload.modules : authoritative.modules,
     };
+    const layerIds = new Set(payload.graph.layers.map((layer) => layer.id));
+    if (!layerIds.has(ephemeral.activeLayerId)) {
+      ephemeral = { ...ephemeral, activeLayerId: payload.graph.layers[0]?.id ?? "main" };
+    }
     syncSelectionAndParameter();
     emit();
   }
@@ -631,6 +645,33 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
+  /** Bindings whose node is no longer in the graph must not be re-sent to Core. */
+  function prunedSampleBindings(graph: SoundGraph | null): Record<string, ProjectSampleBinding> {
+    if (graph === null) return {};
+    const ids = new Set(graph.nodes.map((node) => node.id));
+    const result: Record<string, ProjectSampleBinding> = {};
+    for (const [nodeId, binding] of Object.entries(authoritative.sampleBindings)) {
+      if (ids.has(nodeId)) result[nodeId] = binding;
+    }
+    return result;
+  }
+
+  /** Resolve the layer new nodes should be created in. */
+  function targetLayerId(): string {
+    const layers = authoritative.graph?.layers ?? [];
+    if (layers.some((layer) => layer.id === ephemeral.activeLayerId)) return ephemeral.activeLayerId;
+    return layers[0]?.id ?? "main";
+  }
+
+  /** Force the planned node.add operation into the active layer. */
+  function withLayer(operations: readonly GraphOperation[], layerId: string): GraphOperation[] {
+    return operations.map((operation) =>
+      operation.type === "node.add"
+        ? { type: "node.add", node: { ...operation.node, layerId } }
+        : operation,
+    );
+  }
+
   async function reportError(error: unknown): Promise<void> {
     if (error instanceof AneApiError) {
       if (error.status === 409 || error.code === "REVISION_CONFLICT") {
@@ -736,8 +777,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
 
       const planned = planModuleAdd(definition, current);
+      const layerId = targetLayerId();
       const applied = await client.applyCommand(session, {
-        operations: planned.operations,
+        operations: withLayer(planned.operations, layerId),
         commandId: nextCommandId("node-add"),
         ...expectedRevisionBody(),
       });
@@ -1199,6 +1241,26 @@ export function createStudioController(options: StudioControllerOptions): Studio
           selectedNodeId: unlockedIds.includes(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
         };
         applyCommandResult(applied);
+        // Drop bindings of deleted sample players so later metadata edits stay valid.
+        if (unlockedIds.some((id) => authoritative.sampleBindings[id] !== undefined)) {
+          const revision = authoritative.revision;
+          if (revision !== null) {
+            try {
+              const cleaned = await client.commitEdit(session, {
+                operations: [{
+                  type: "metadata.set",
+                  sampleBindings: prunedSampleBindings(authoritative.graph),
+                }],
+                editId: nextCommandId("binding-cleanup"),
+                expectedGraphRevision: revision.graphRevision,
+                expectedDefinitionRevision: revision.definitionRevision,
+              });
+              authoritative = { ...authoritative, revision: cleaned.revision, graph: cleaned.graph };
+            } catch {
+              // Cleanup is best-effort; the import path prunes again before writing.
+            }
+          }
+        }
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
@@ -1555,8 +1617,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }
 
         const planned = planModuleAdd(sampleDef, current);
+        const layerId = targetLayerId();
         const applied = await client.applyCommand(session, {
-          operations: planned.operations,
+          operations: withLayer(planned.operations, layerId),
           commandId: nextCommandId("import-audio-node"),
           ...expectedRevisionBody(),
         });
@@ -1579,7 +1642,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
                 { type: "asset.put", asset: { assetId, bytes, name: file.name, mimeType } },
                 {
                   type: "metadata.set",
-                  sampleBindings: { ...authoritative.sampleBindings, [createdNodeId]: binding },
+                  sampleBindings: {
+                    ...prunedSampleBindings(authoritative.graph),
+                    [createdNodeId]: binding,
+                  },
                 },
               ],
               editId: nextCommandId("import-audio-asset"),
@@ -1638,8 +1704,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (sample === undefined) throw new Error(t("error.notFound", { name }));
 
         const planned = planModuleAdd(sampleDef, current);
+        const layerId = targetLayerId();
         const applied = await client.applyCommand(session, {
-          operations: planned.operations,
+          operations: withLayer(planned.operations, layerId),
           commandId: nextCommandId("sample-player-node"),
           ...expectedRevisionBody(),
         });
@@ -1659,7 +1726,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
               operations: [
                 {
                   type: "metadata.set",
-                  sampleBindings: { ...authoritative.sampleBindings, [planned.nodeId]: binding },
+                  sampleBindings: {
+                    ...prunedSampleBindings(authoritative.graph),
+                    [planned.nodeId]: binding,
+                  },
                 },
               ],
               editId: nextCommandId("sample-binding"),
@@ -1829,6 +1899,44 @@ export function createStudioController(options: StudioControllerOptions): Studio
         };
         emit();
       });
+    },
+    setActiveLayer(layerId: string): void {
+      ephemeral = { ...ephemeral, activeLayerId: layerId };
+      emit();
+    },
+    async setLayerLocked(layerId: string, locked: boolean): Promise<void> {
+      await runAction(t("status.action.layerLocking"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const layer = authoritative.graph?.layers.find((item) => item.id === layerId);
+        if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "layer.lock.set", layerId, locked }],
+          commandId: nextCommandId("layer-lock"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t(locked ? "status.action.layerLocked" : "status.action.layerUnlocked", { layer: layer.name }),
+        };
+        emit();
+      });
+    },
+    toggleLayerVisibility(layerId: string): void {
+      const hidden = new Set(ephemeral.hiddenLayerIds);
+      if (hidden.has(layerId)) hidden.delete(layerId);
+      else hidden.add(layerId);
+      ephemeral = { ...ephemeral, hiddenLayerIds: [...hidden] };
+      emit();
+    },
+    toggleSoloLayer(layerId: string): void {
+      ephemeral = {
+        ...ephemeral,
+        soloLayerId: ephemeral.soloLayerId === layerId ? null : layerId,
+      };
+      emit();
     },
     async preview(): Promise<void> {
       const session = authoritative.sessionId;

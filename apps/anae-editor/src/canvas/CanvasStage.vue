@@ -61,6 +61,8 @@ const props = defineProps<{
   selectedNodeIds: readonly string[];
   localPositions: Readonly<Record<string, CanvasPoint>>;
   localLockedIds: readonly string[];
+  hiddenLayerIds?: readonly string[];
+  soloLayerId?: string | null;
   hasClipboard: boolean;
   busy: boolean;
   playing: boolean;
@@ -390,11 +392,23 @@ watch(
   },
 );
 
+const visibleNodes = computed<readonly NodeInstance[]>(() => {
+  const current = props.graph;
+  if (current === null) return [];
+  const solo = props.soloLayerId ?? null;
+  const hidden = new Set(props.hiddenLayerIds ?? []);
+  return current.nodes.filter((node) => {
+    const layerId = node.layerId ?? "main";
+    if (solo !== null) return layerId === solo;
+    return !hidden.has(layerId);
+  });
+});
+
 const nodeViews = computed<readonly NodeView[]>(() => {
   const current = props.graph;
   if (current === null) return [];
   const positions = resolvedPositions.value;
-  return current.nodes.map((node) => {
+  return visibleNodes.value.map((node) => {
     const definition = props.moduleDefinitionFor(node);
     const position = positions[node.id] ?? { x: CANVAS_MARGIN, y: CANVAS_MARGIN };
     const inputs = definition?.inputs ?? [];

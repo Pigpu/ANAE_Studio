@@ -98,6 +98,10 @@ const {
   removeTimelineEvent,
   addLayer,
   moveSelectionToLayer,
+  setActiveLayer,
+  setLayerLocked,
+  toggleLayerVisibility,
+  toggleSoloLayer,
   deleteNodes,
   setNodesLocked,
   toggleNodeLock,
@@ -974,9 +978,17 @@ function onBottomTabSelect(id: string): void {
             :layers="layers"
             :node-counts="nodeCounts"
             :selected-count="snapshot.ephemeral.selectedNodeIds.length"
+            :active-layer-id="snapshot.ephemeral.activeLayerId"
+            :hidden-layer-ids="snapshot.ephemeral.hiddenLayerIds"
+            :solo-layer-id="snapshot.ephemeral.soloLayerId"
+            :busy="snapshot.ephemeral.busy"
             :t="t"
             @add-layer="addLayer"
             @assign-selection="moveSelectionToLayer"
+            @set-active="setActiveLayer"
+            @toggle-lock="setLayerLocked"
+            @toggle-visibility="toggleLayerVisibility"
+            @toggle-solo="toggleSoloLayer"
           />
           <ReservedPanel
             v-else-if="leftTab === 'subgraphs'"
@@ -1004,6 +1016,8 @@ function onBottomTabSelect(id: string): void {
           :selected-node-ids="snapshot.ephemeral.selectedNodeIds"
           :local-positions="snapshot.ephemeral.localPositions"
           :local-locked-ids="snapshot.ephemeral.localLockedIds"
+          :hidden-layer-ids="snapshot.ephemeral.hiddenLayerIds"
+          :solo-layer-id="snapshot.ephemeral.soloLayerId"
           :has-clipboard="snapshot.ephemeral.hasClipboard"
           :busy="snapshot.ephemeral.busy"
           :playing="snapshot.animation.playing"
