@@ -55,6 +55,28 @@ workspace lock is in-process). `commands`/`edits` keep a per-session
 explicit expected revisions; a changed payload is rejected and `undo` clears the
 cache so voided command IDs fail again. See `docs/contracts/anae-http-api.md`.
 
+## Python code editor backend (M2.5-14 candidate)
+
+The service exposes the browser code-editor backend over the same authoritative
+`ProjectSession`. The graph stays authoritative; these routes never introduce a
+second state store:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /projects/{sid}/code` | generated `anae-python/1` source + module metadata for the editor |
+| `POST /projects/{sid}/code/validate` | static diagnostics (syntax, restricted subset, module/parameter/range) with line/column |
+| `POST /projects/{sid}/code/complete` | module/parameter/port/method/variable/snippet completions at a code-point offset |
+| `POST /projects/{sid}/code/preview` | execute a candidate script in a temporary project and return the visual graph/definitions/samples; does not mutate the session |
+| `POST /projects/{sid}/code/apply` | diff the candidate graph and commit one atomic `graph.apply` (optional `expectedRevision`/`commandId`) |
+
+P0 boundaries: `apply` only accepts graph diffs; subgraph definitions, embedded
+samples and layout/name changes are shown by `preview` but rejected by `apply`
+with 422 `UNSUPPORTED_CAPABILITY`. Execution is bounded (user lines, time, node
+count, source size) and sample reads are limited to the project's extracted
+`assets/<name>.wav`; this is **not** an OS sandbox and must not be used for
+untrusted/LLM-generated code (M3 needs an isolated process). The contract and
+response shapes are in `docs/contracts/anae-http-api.md` (candidate section).
+
 ## Project paths and ownership (M2.5-08a)
 
 Project paths are canonicalised (absolute, real-path, case-normalised). A second

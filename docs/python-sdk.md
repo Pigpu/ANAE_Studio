@@ -735,6 +735,24 @@ A：导入要求 PCM16 WAV（16-bit）。`sample.player` 的模块描述写了 W
 
 ---
 
+## 15. 前端/代码编辑器后端（HTTP）
+
+前端要做“直接在页面里编辑 Python”时，用 HTTP 服务暴露的编辑器后端（候选接口，
+需要 `services/anae-api` 在运行）：
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/anae/v1/projects/{sid}/code` | 拉取当前工程的 `anae-python/1` 源码 + 模块元数据 |
+| `POST .../code/validate` | 语法/受限子集/模块/参数/范围诊断（带 line/column），不执行代码 |
+| `POST .../code/complete` | `{source, offset}` 返回模块/参数/端口/方法/变量补全 |
+| `POST .../code/preview` | 把候选代码在临时工程执行，返回 graph/definitions/samples；不改当前会话 |
+| `POST .../code/apply` | 图差量 + 一次原子 `graph.apply`，支持 `expectedRevision`/`commandId` |
+
+P0 边界：`apply` 只接受图变更；子图/采样/布局变化会返回 422
+`UNSUPPORTED_CAPABILITY`。执行有行数/时间/节点数上限，但**不是安全沙箱**，Agent
+自动执行仍走 M3 的隔离进程。完整字段见
+[`docs/contracts/anae-http-api.md`](contracts/anae-http-api.md)。
+
 相关文件：
 
 - 高层门面包：`packages/anae-core/python/anae/README.md`

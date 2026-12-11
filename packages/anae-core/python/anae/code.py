@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from anae_core.subgraph import normalize_subgraph_definition, subgraph_call_definition
 
-from .errors import AneDeveloperError, InvalidSchema, UnsupportedCapability
+from .errors import AneDeveloperError, Cancelled, InvalidSchema, UnsupportedCapability
 
 __all__ = ["asset_files", "from_code", "project_to_code", "validate_code"]
 
@@ -757,7 +757,9 @@ def validate_code(source: str) -> None:
     _validate_ast(tree)
 
 
-def from_code(source: str, *, base_dir: Optional[str | Path] = None) -> Any:
+def from_code(source: str, *, base_dir: Optional[str | Path] = None,
+              max_steps: Optional[int] = None,
+              timeout_seconds: Optional[float] = None) -> Any:
     """Execute a code-view script and return the resulting :class:`Project`."""
 
     from .project import Project
@@ -788,9 +790,34 @@ def from_code(source: str, *, base_dir: Optional[str | Path] = None) -> Any:
             raise InvalidSchema(f"code view base_dir is not a directory: {base!r}")
         previous = os.getcwd()
         os.chdir(base)
+    trace = None
+    started = None
+    if max_steps is not None or timeout_seconds is not None:
+        import sys
+        import time
+
+        started = time.monotonic()
+        steps = 0
+
+        def trace(frame: Any, event: str, arg: Any) -> Any:
+            nonlocal steps
+            if event == "line" and frame.f_code.co_filename == "<anae-code>":
+                steps += 1
+                if max_steps is not None and steps > int(max_steps):
+                    raise Cancelled("code view execution exceeded its step limit")
+            if timeout_seconds is not None and \
+                    time.monotonic() - started > float(timeout_seconds):
+                raise Cancelled("code view execution exceeded its time limit")
+            return trace
+
+        sys.settrace(trace)
     try:
         exec(compiled, namespace)  # noqa: S102 - restricted subset, see docstring
     finally:
+        if trace is not None:
+            import sys
+
+            sys.settrace(None)
         if previous is not None:
             import os
 
