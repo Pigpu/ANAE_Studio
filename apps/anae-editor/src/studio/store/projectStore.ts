@@ -615,6 +615,50 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
+  /** Read PCM16 WAV header facts without a decoder (works when AudioContext cannot decode). */
+  async function readWavFacts(
+    file: File,
+  ): Promise<{ sampleRate: number; channels: number; durationSeconds: number } | null> {
+    try {
+      const buffer = await file.arrayBuffer();
+      const view = new DataView(buffer);
+      if (view.byteLength < 44) return null;
+      const tag = (offset: number) => String.fromCharCode(
+        view.getUint8(offset), view.getUint8(offset + 1),
+        view.getUint8(offset + 2), view.getUint8(offset + 3),
+      );
+      if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+      let offset = 12;
+      let channels = 0;
+      let sampleRate = 0;
+      let bits = 0;
+      let dataBytes = 0;
+      while (offset + 8 <= view.byteLength) {
+        const chunkId = tag(offset);
+        const size = view.getUint32(offset + 4, true);
+        const body = offset + 8;
+        if (chunkId === "fmt " && body + 16 <= view.byteLength) {
+          channels = view.getUint16(body + 2, true);
+          sampleRate = view.getUint32(body + 4, true);
+          bits = view.getUint16(body + 14, true);
+        } else if (chunkId === "data") {
+          dataBytes = Math.min(size, Math.max(0, view.byteLength - body));
+          break;
+        }
+        offset = body + size + (size % 2);
+      }
+      if (bits !== 16 || channels < 1 || channels > 8) return null;
+      if (sampleRate < 8000 || sampleRate > 192000) return null;
+      if (dataBytes <= 0) return null;
+      const blockAlign = channels * 2;
+      const durationSeconds = dataBytes / blockAlign / sampleRate;
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+      return { sampleRate, channels, durationSeconds };
+    } catch {
+      return null;
+    }
+  }
+
   /** Decode a browser file to the metadata the v4 sample binding requires. */
   async function decodeAudioFacts(
     file: File,
@@ -1591,9 +1635,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.importingAudio", { name: file.name }), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const facts = await decodeAudioFacts(file);
+        const facts = (await decodeAudioFacts(file)) ?? (await readWavFacts(file));
         if (facts === null) {
-          ephemeral = { ...ephemeral, status: t("status.action.importedAudioLocal", { name: file.name }) };
+          ephemeral = {
+            ...ephemeral,
+            status: t("status.action.failed"),
+            error: t("error.audioUnsupported", { name: file.name }),
+          };
           emit();
           return;
         }

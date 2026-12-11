@@ -89,10 +89,13 @@ function metaFor(sample: {
         draggable="true"
         :title="t('samples.dragHint')"
         @dragstart="onSampleDragStart(sample.assetId, $event)"
+        @dblclick="emit('add-to-canvas', sample.assetId)"
       >
+        <span class="sample-grip" aria-hidden="true">⠿</span>
         <span class="sample-body">
           <span class="sample-name" :title="sample.name">{{ sample.name }}</span>
           <span class="sample-meta">{{ metaFor(sample) }}</span>
+          <span class="sample-drag-hint">{{ t("samples.dragHint") }}</span>
         </span>
         <button
           type="button"
@@ -145,7 +148,11 @@ function metaFor(sample: {
   border-radius: var(--anae-radius-xs); background: var(--anae-bg-control);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
+.sample-row { cursor: grab; }
+.sample-row:active { cursor: grabbing; }
 .sample-row:hover { border-color: var(--anae-border-strong); background: var(--anae-bg-control-hover); }
+.sample-grip { flex: 0 0 auto; color: var(--anae-text-muted); font-size: 12px; line-height: 1; letter-spacing: -1px; }
+.sample-drag-hint { font-size: 9.5px; color: var(--anae-accent-primary); opacity: 0.85; }
 .sample-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .sample-name {
   font-size: 11.5px; font-weight: 500; color: var(--anae-text-primary);
