@@ -31,6 +31,23 @@ export const COMBINED_PROJECT_PATH = "combined.soundgraph.json";
 export type AgentVisualPhase = "idle" | "activating" | "working" | "draft-ready" | "cancelled";
 
 /** Layer 1: Authoritative server-owned project state. Never fabricated locally. */
+export interface ProjectSample {
+  readonly assetId: string;
+  readonly name: string;
+  readonly mimeType: string | null;
+  readonly sampleRate: number | null;
+  readonly durationSeconds: number | null;
+  readonly channels: number | null;
+}
+
+export interface MonitorState {
+  readonly wav: Blob | null;
+  readonly sha256: string;
+  readonly frames: number;
+  readonly revision: number | null;
+  readonly loading: boolean;
+}
+
 export interface AuthoritativeState {
   readonly health: HealthPayload | null;
   readonly sessionId: string | null;
@@ -39,6 +56,7 @@ export interface AuthoritativeState {
   readonly modules: readonly ModuleDefinition[];
   readonly projectPath: string | null;
   readonly diagnosticsCount: number;
+  readonly samples: readonly ProjectSample[];
 }
 
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
@@ -71,6 +89,7 @@ export interface StudioStateSnapshot {
   readonly authoritative: AuthoritativeState;
   readonly ephemeral: EphemeralState;
   readonly animation: AnimationState;
+  readonly monitor: MonitorState;
   readonly events: readonly EventRecord[];
   readonly cursor: number;
 }
@@ -121,6 +140,12 @@ export interface StudioController {
   commitNodeParameter(nodeId: string, parameterId: string, value: number): Promise<void>;
   undo(): Promise<void>;
   importAudioFile(file: File): Promise<void>;
+  refreshSamples(): Promise<void>;
+  addSamplePlayer(assetId: string, name: string): Promise<void>;
+  analyzeMix(durationSeconds?: number): Promise<void>;
+  addTrigger(nodeId: string, portId: string, timeSeconds: number): Promise<void>;
+  removeTimelineEvent(eventId: string): Promise<void>;
+  addLayer(name: string): Promise<void>;
   preview(): Promise<void>;
   stopPreview(): void;
   exportWav(): Promise<void>;
@@ -233,6 +258,15 @@ export function createStudioController(options: StudioControllerOptions): Studio
     modules: [],
     projectPath: null,
     diagnosticsCount: 0,
+    samples: [],
+  };
+
+  let monitor: MonitorState = {
+    wav: null,
+    sha256: "",
+    frames: 0,
+    revision: null,
+    loading: false,
   };
 
   let ephemeral: EphemeralState = {
@@ -279,6 +313,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       authoritative,
       ephemeral,
       animation,
+      monitor,
       events,
       cursor,
     };
@@ -474,6 +509,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       const payload = await client.graph(session);
       applyGraphPayload(payload);
       await refreshEvents();
+      void refreshSamplesInternal();
       ephemeral = { ...ephemeral, status: t("status.action.resynced") };
     } catch (error) {
       ephemeral = {
@@ -483,6 +519,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
       };
     }
     emit();
+  }
+
+  async function refreshSamplesInternal(): Promise<void> {
+    const session = authoritative.sessionId;
+    if (session === null) return;
+    try {
+      const info = await client.project(session);
+      const samples = (info.samples ?? []) as readonly Record<string, unknown>[];
+      authoritative = {
+        ...authoritative,
+        samples: samples.map((sample) => ({
+          assetId: String(sample["assetId"] ?? ""),
+          name: String(sample["name"] ?? "sample"),
+          mimeType: typeof sample["mimeType"] === "string" ? sample["mimeType"] : null,
+          sampleRate: typeof sample["sampleRate"] === "number" ? sample["sampleRate"] : null,
+          durationSeconds: typeof sample["durationSeconds"] === "number" ? sample["durationSeconds"] : null,
+          channels: typeof sample["channels"] === "number" ? sample["channels"] : null,
+        })),
+      };
+      emit();
+    } catch {
+      // Sample listing is best-effort; the editor keeps working without it.
+    }
   }
 
   async function reportError(error: unknown): Promise<void> {
@@ -827,6 +886,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         applyCommandResult(applied);
         await persistLayoutMetadata();
         await refreshEvents();
+        await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.createdPlain", { rev: applied.revision.graphRevision }),
@@ -1391,6 +1451,149 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
       });
     },
+    async refreshSamples(): Promise<void> {
+      await refreshSamplesInternal();
+    },
+    async addSamplePlayer(assetId: string, name: string): Promise<void> {
+      await runAction(t("samples.addedAsNode"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const sampleDef = moduleDefinitionById("anae.sample-player");
+        if (sampleDef === undefined) {
+          throw new Error(t("error.moduleMissing", { moduleId: "anae.sample-player" }));
+        }
+        const planned = planModuleAdd(sampleDef, current);
+        const applied = await client.applyCommand(session, {
+          operations: planned.operations,
+          commandId: nextCommandId("sample-player-node"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        const rev = authoritative.revision;
+        if (rev !== null) {
+          const committed = await client.commitEdit(session, {
+            operations: [
+              { type: "metadata.set", sampleBindings: { [planned.nodeId]: { assetId, name } } },
+            ],
+            editId: nextCommandId("sample-binding"),
+            expectedGraphRevision: rev.graphRevision,
+            expectedDefinitionRevision: rev.definitionRevision,
+          });
+          authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        }
+        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: planned.nodeId,
+          selectedNodeIds: [planned.nodeId],
+          status: t("samples.addedAsNode"),
+        };
+        emit();
+        await refreshEvents();
+        await refreshSamplesInternal();
+      });
+    },
+    async analyzeMix(durationSeconds = 1): Promise<void> {
+      const session = authoritative.sessionId;
+      const revision = authoritative.revision;
+      if (session === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      monitor = { ...monitor, loading: true };
+      emit();
+      try {
+        const rendered = await client.renderWav(session, { durationSeconds, channels: 1 });
+        monitor = {
+          wav: rendered.wav,
+          sha256: rendered.wavSha256,
+          frames: rendered.frames,
+          revision: revision === null ? null : revision.graphRevision,
+          loading: false,
+        };
+        ephemeral = { ...ephemeral, lastWavSha: rendered.wavSha256 };
+      } catch (error) {
+        monitor = { ...monitor, loading: false };
+        await reportError(error);
+        return;
+      }
+      emit();
+    },
+    async addTrigger(nodeId: string, portId: string, timeSeconds: number): Promise<void> {
+      await runAction(t("status.action.addingModule", { moduleId: "trigger" }), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const seconds = Math.max(0, Math.round(timeSeconds * 1000) / 1000);
+        const base = `trigger-${nodeId}-${portId}`.replace(/[^a-zA-Z0-9-]+/g, "-");
+        const taken = new Set(current.timeline.map((event) => event.id));
+        let eventId = base;
+        let counter = 1;
+        while (taken.has(eventId)) {
+          counter += 1;
+          eventId = `${base}-${counter}`;
+        }
+        const applied = await client.applyCommand(session, {
+          operations: [
+            { type: "timeline.add", event: {
+              id: eventId,
+              type: "trigger",
+              timeSeconds: seconds,
+              target: { nodeId, portId },
+            } as never },
+          ],
+          commandId: nextCommandId("timeline-add"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = { ...ephemeral, status: t("status.triggerAdded", { nodeId, portId, seconds }) };
+        emit();
+      });
+    },
+    async removeTimelineEvent(eventId: string): Promise<void> {
+      await runAction(t("status.action.deleting"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "timeline.remove", eventId }],
+          commandId: nextCommandId("timeline-remove"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        emit();
+      });
+    },
+    async addLayer(name: string): Promise<void> {
+      await runAction(t("status.action.addingModule", { moduleId: name }), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const label = name.trim();
+        if (label === "") throw new Error(t("error.moduleMissing", { moduleId: name }));
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "layer";
+        const taken = new Set(current.layers.map((layer) => layer.id));
+        let layerId = slug;
+        let counter = 1;
+        while (taken.has(layerId)) {
+          counter += 1;
+          layerId = `${slug}-${counter}`;
+        }
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "layer.add", layer: { id: layerId, name: label, locked: false } }],
+          commandId: nextCommandId("layer-add"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        emit();
+      });
+    },
     async preview(): Promise<void> {
       const session = authoritative.sessionId;
       if (session === null) {
@@ -1417,6 +1620,14 @@ export function createStudioController(options: StudioControllerOptions): Studio
           rev: outcome.rendered.revision.graphRevision,
           frames: outcome.rendered.frames,
         }),
+        lastWavSha: outcome.rendered.wavSha256,
+      };
+      monitor = {
+        wav: outcome.rendered.wav,
+        sha256: outcome.rendered.wavSha256,
+        frames: outcome.rendered.frames,
+        revision: outcome.rendered.revision.graphRevision,
+        loading: false,
       };
       emit();
       await refreshEvents();

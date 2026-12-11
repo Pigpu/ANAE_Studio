@@ -233,6 +233,13 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     ) => void controller.connectPorts(from, to),
     setOutput: (source: { readonly nodeId: string; readonly portId: string } | null) =>
       void controller.setOutput(source),
+    refreshSamples: () => void controller.refreshSamples(),
+    addSamplePlayer: (assetId: string, name: string) => void controller.addSamplePlayer(assetId, name),
+    analyzeMix: (durationSeconds?: number) => void controller.analyzeMix(durationSeconds),
+    addTrigger: (nodeId: string, portId: string, timeSeconds: number) =>
+      void controller.addTrigger(nodeId, portId, timeSeconds),
+    removeTimelineEvent: (eventId: string) => void controller.removeTimelineEvent(eventId),
+    addLayer: (name: string) => void controller.addLayer(name),
     deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
     setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
     toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),

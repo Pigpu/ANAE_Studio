@@ -18,6 +18,10 @@ import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.v
 import EventsPanel from "../panels/EventsPanel.vue";
 import ModuleCatalogPanel from "../panels/ModuleCatalogPanel.vue";
 import ReservedPanel from "../panels/ReservedPanel.vue";
+import SamplesPanel from "../panels/SamplesPanel.vue";
+import LayersPanel from "../panels/LayersPanel.vue";
+import MonitorPanel from "../panels/MonitorPanel.vue";
+import TimelinePanel from "../panels/TimelinePanel.vue";
 import StudioModals, { type ActiveModalKind } from "../panels/StudioModals.vue";
 import {
   defaultAgentModelSettings,
@@ -88,6 +92,11 @@ const {
   addModuleAt,
   connectPorts,
   setOutput,
+  addSamplePlayer,
+  analyzeMix,
+  addTrigger,
+  removeTimelineEvent,
+  addLayer,
   deleteNodes,
   setNodesLocked,
   toggleNodeLock,
@@ -738,6 +747,44 @@ function onGlobalKeyDown(event: KeyboardEvent): void {
   }
 }
 
+/* ── Samples / Layers / Timeline projections from the authoritative graph ── */
+const samples = computed(() => snapshot.value.authoritative.samples);
+const layers = computed(() => snapshot.value.authoritative.graph?.layers ?? []);
+const nodeCounts = computed<Readonly<Record<string, number>>>(() => {
+  const counts: Record<string, number> = {};
+  for (const node of snapshot.value.authoritative.graph?.nodes ?? []) {
+    const layerId = node.layerId ?? "main";
+    counts[layerId] = (counts[layerId] ?? 0) + 1;
+  }
+  return counts;
+});
+const timelineEvents = computed(() =>
+  (snapshot.value.authoritative.graph?.timeline ?? []).flatMap((event) =>
+    event.type === "trigger"
+      ? [{ id: event.id, type: event.type, timeSeconds: event.timeSeconds, target: event.target }]
+      : [],
+  ),
+);
+const eventTargets = computed(() => {
+  const graph = snapshot.value.authoritative.graph;
+  const modules = snapshot.value.authoritative.modules;
+  if (graph === null) return [];
+  const targets: { nodeId: string; portId: string; label: string }[] = [];
+  for (const node of graph.nodes) {
+    const definition = modules.find((mod) => mod.id === node.moduleId && mod.version === node.moduleVersion)
+      ?? modules.find((mod) => mod.id === node.moduleId);
+    for (const port of definition?.inputs ?? []) {
+      if (port.kind === "event") targets.push({ nodeId: node.id, portId: port.id, label: node.id });
+    }
+  }
+  return targets;
+});
+
+function addSampleFromLibrary(assetId: string): void {
+  const sample = samples.value.find((item) => item.assetId === assetId);
+  addSamplePlayer(assetId, sample?.name ?? "sample.wav");
+}
+
 onMounted(() => {
   window.addEventListener("keydown", onGlobalKeyDown);
   window.addEventListener("resize", onWindowResize);
@@ -916,11 +963,12 @@ function onBottomTabSelect(id: string): void {
             :module-label="moduleLabel"
             @add="addModule"
           />
-          <ReservedPanel
+          <LayersPanel
             v-else-if="leftTab === 'layers'"
-            phase="P3"
-            :badge-text="t('placeholder.badge', { phase: 'P3' })"
-            :title="t('placeholder.layers.title')"
+            :layers="layers"
+            :node-counts="nodeCounts"
+            :t="t"
+            @add-layer="addLayer"
           />
           <ReservedPanel
             v-else-if="leftTab === 'subgraphs'"
@@ -928,11 +976,13 @@ function onBottomTabSelect(id: string): void {
             :badge-text="t('placeholder.badge', { phase: 'P3' })"
             :title="t('placeholder.subgraphs.title')"
           />
-          <ReservedPanel
+          <SamplesPanel
             v-else
-            phase="P3"
-            :badge-text="t('placeholder.badge', { phase: 'P3' })"
-            :title="t('placeholder.samples.title')"
+            :samples="samples"
+            :busy="snapshot.ephemeral.busy"
+            :t="t"
+            @import-file="importAudioFile"
+            @add-to-canvas="addSampleFromLibrary"
           />
         </div>
       </aside>
@@ -1081,17 +1131,23 @@ function onBottomTabSelect(id: string): void {
           :cursor="snapshot.cursor"
           :t="t"
         />
-        <ReservedPanel
+        <MonitorPanel
           v-else-if="bottomTab === 'monitor'"
-          phase="P2"
-          :badge-text="t('placeholder.badge', { phase: 'P2' })"
-          :title="t('placeholder.monitor.title')"
+          :wav="snapshot.monitor.wav"
+          :sha256="snapshot.monitor.sha256"
+          :frames="snapshot.monitor.frames"
+          :loading="snapshot.monitor.loading"
+          :duration-seconds="1"
+          :t="t"
+          @analyze="analyzeMix"
         />
-        <ReservedPanel
+        <TimelinePanel
           v-else
-          phase="P3"
-          :badge-text="t('placeholder.badge', { phase: 'P3' })"
-          :title="t('placeholder.timeline.title')"
+          :timeline="timelineEvents"
+          :event-targets="eventTargets"
+          :t="t"
+          @add-trigger="(payload) => addTrigger(payload.nodeId, payload.portId, payload.timeSeconds)"
+          @remove-event="removeTimelineEvent"
         />
       </div>
     </section>
