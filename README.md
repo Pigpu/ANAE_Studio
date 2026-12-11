@@ -2,7 +2,45 @@
 
 ![ANAE Studio](docs/assets/anae-studio-logo.png)
 
-This branch starts from the browser baseline for the Python authoring migration. The Python SDK is planned for this branch.
+This branch contains the Python authoring SDK for ANAE: the readable `anae`
+script facade, the graph ↔ Python code view and the HTTP code-editor backend.
+
+**Current version: 0.3.0** — see [VERSION](VERSION), [CHANGELOG](CHANGELOG.md) and
+[version rules](docs/versioning.md). SoundGraph schema stays `0.2.0`; the v4
+project format and published HTTP/TS/C ABI contracts are unchanged.
+
+## Install the Python SDK
+
+```bash
+# build the wheel, then install it (PyPI publication is pending)
+python -B scripts/build-python-sdk.py
+python -m pip install work/m2-5-sdk-facade/dist/anae_sdk-0.3.0-py3-none-any.whl
+```
+
+```bash
+# or install from the repository
+python -m pip install packages/anae-core/python
+```
+
+```python
+import anae
+
+project = anae.Project()
+with project.edit() as graph:
+    noise = graph.add("noise.white")
+    lowpass = graph.add("filter.lowpass", cutoff=1200)
+    gain = graph.add("gain", value=0.5)
+    graph.connect(noise, lowpass)
+    graph.connect(lowpass, gain)
+    graph.output(gain)
+
+audio = project.render(duration=5, sample_rate=48000)
+print(project.code)          # graph -> readable Python
+```
+
+Rendering needs the native engine library built for the host platform
+(`ANAE_NATIVE_LIBRARY`); editing, saving and the graph ↔ code view work without
+it. Full guide: [Python SDK](docs/python-sdk.md).
 
 ## Quick start
 

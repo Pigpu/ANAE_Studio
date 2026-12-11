@@ -419,6 +419,103 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         session = entry["session"]
         return value_response(graph_payload(session), revision_headers(session.revision()))
 
+    # -- Python code editor (M2.5-14 candidate) -----------------------------
+    # The graph stays authoritative; these routes are the editor backend for
+    # generated/user Python over the same ProjectSession.
+    from anae import Catalog as FacadeCatalog
+    from anae import Project as FacadeProject
+    from anae import editor as facade_editor
+    from anae.errors import AneError as FacadeError
+
+    def facade_for(session: Any) -> Any:
+        return FacadeProject.from_session(session, catalog=FacadeCatalog(catalog))
+
+    def editor_failure(error: BaseException) -> JSONResponse:
+        code = getattr(error, "code", "INTERNAL")
+        message = getattr(error, "message", str(error)) or str(error)
+        path = getattr(error, "path", None)
+        return result_response({"ok": False, "error": {
+            "code": code, "message": message, **({"path": path} if path else {})}})
+
+    @app.get("/api/anae/v1/projects/{session_id}/code")
+    def project_code(session_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        try:
+            payload = facade_editor.code_payload(facade_for(session))
+        except FacadeError as error:
+            return editor_failure(error)
+        return value_response(payload, revision_headers(session.revision()))
+
+    @app.post("/api/anae/v1/projects/{session_id}/code/validate")
+    def validate_project_code(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        source = body.get("source")
+        if not isinstance(source, str):
+            return _bad_request("code validate needs a `source` string.")
+        try:
+            payload = facade_editor.diagnose(facade_for(entry["session"]), source)
+        except FacadeError as error:
+            return editor_failure(error)
+        return value_response(payload)
+
+    @app.post("/api/anae/v1/projects/{session_id}/code/complete")
+    def complete_project_code(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        source = body.get("source")
+        offset = body.get("offset")
+        if not isinstance(source, str) or isinstance(offset, bool) or not isinstance(offset, int):
+            return _bad_request("code completion needs `source` and an integer `offset`.")
+        try:
+            payload = facade_editor.complete(facade_for(entry["session"]), source, offset)
+        except FacadeError as error:
+            return editor_failure(error)
+        return value_response(payload)
+
+    @app.post("/api/anae/v1/projects/{session_id}/code/preview")
+    def preview_project_code(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        source = body.get("source")
+        if not isinstance(source, str):
+            return _bad_request("code preview needs a `source` string.")
+        try:
+            payload = facade_editor.preview(facade_for(entry["session"]), source)
+        except FacadeError as error:
+            return editor_failure(error)
+        return value_response(payload, revision_headers(entry["session"].revision()))
+
+    @app.post("/api/anae/v1/projects/{session_id}/code/apply")
+    def apply_project_code(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        source = body.get("source")
+        if not isinstance(source, str):
+            return _bad_request("code apply needs a `source` string.")
+        expected = body.get("expectedRevision")
+        if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int)):
+            return _bad_request("expectedRevision must be an integer when present.")
+        command_id = body.get("commandId")
+        if command_id is not None and not isinstance(command_id, str):
+            return _bad_request("commandId must be a string when present.")
+        session = entry["session"]
+        with session_lock(entry):
+            try:
+                payload = facade_editor.apply_code(
+                    facade_for(session), source,
+                    expected_revision=expected, command_id=command_id)
+            except FacadeError as error:
+                return editor_failure(error)
+        return value_response(payload, revision_headers(session.revision()))
+
     @app.get("/api/anae/v1/projects/{session_id}/events")
     def project_events(session_id: str, after: int = Query(default=0)) -> JSONResponse:
         entry = session_for(session_id)

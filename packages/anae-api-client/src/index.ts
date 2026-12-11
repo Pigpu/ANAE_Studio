@@ -454,6 +454,131 @@ export class AneApiError extends Error {
 }
 
 /* ------------------------------------------------------------------ */
+/* Code editor payloads (candidate)                                    */
+/* ------------------------------------------------------------------ */
+
+/** One parameter in the editor completion/catalog metadata. */
+export interface CodeModuleParameter {
+  readonly id: Id;
+  readonly aliases: readonly string[];
+  readonly description: string | null;
+  readonly unit: string | null;
+  readonly minimum: number | null;
+  readonly maximum: number | null;
+  readonly default: number | null;
+  readonly automatable: boolean;
+}
+
+/** A module (or committed subgraph call shape) exposed to the editor. */
+export interface CodeModule {
+  readonly id: Id;
+  readonly version: string;
+  readonly key: string;
+  readonly names: readonly string[];
+  readonly description: string | null;
+  readonly parameters: readonly CodeModuleParameter[];
+  readonly inputs: readonly PortDefinition[];
+  readonly outputs: readonly PortDefinition[];
+}
+
+/** `GET /projects/{sid}/code` value. */
+export interface CodePayload {
+  readonly language: "python";
+  readonly dialect: string;
+  readonly source: string;
+  readonly revision: Revision;
+  readonly modules: readonly CodeModule[];
+}
+
+/** One editor diagnostic with source positions. */
+export interface CodeDiagnostic {
+  readonly severity: "error" | "warning";
+  readonly code: string;
+  readonly message: string;
+  readonly line: number;
+  readonly column: number;
+  readonly endLine: number;
+  readonly endColumn: number;
+  readonly path?: string | null;
+}
+
+/** `POST /code/validate` value. */
+export interface CodeValidation {
+  readonly valid: boolean;
+  readonly dialect: string;
+  readonly sourceLength: number;
+  readonly diagnostics: readonly CodeDiagnostic[];
+}
+
+/** One completion item returned by `POST /code/complete`. */
+export interface CodeCompletionItem {
+  readonly label: string;
+  readonly kind: string;
+  readonly detail: string;
+  readonly documentation: string;
+  readonly insertText: string;
+  readonly sortText: string;
+}
+
+/** `POST /code/complete` value (offsets are code-point indices). */
+export interface CodeCompletion {
+  readonly context: Readonly<Record<string, unknown>> & { readonly kind: string; readonly token: string };
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+  readonly items: readonly CodeCompletionItem[];
+}
+
+/** One embedded sample entry in a code preview. */
+export interface CodeSample {
+  readonly assetId: Id;
+  readonly name: string;
+  readonly mimeType: string | null;
+  readonly sampleRate: number | null;
+  readonly durationSeconds: number | null;
+  readonly channels: number | null;
+}
+
+/** `POST /code/preview` value: Python converted to visual graph data. */
+export interface CodePreview {
+  readonly valid: boolean;
+  readonly dialect: string;
+  readonly sourceLength: number;
+  readonly diagnostics: readonly CodeDiagnostic[];
+  readonly revision?: Revision;
+  readonly graphId?: Id | null;
+  readonly seed?: number | null;
+  readonly graph?: SoundGraph;
+  readonly definitions?: readonly Readonly<Record<string, unknown>>[];
+  readonly samples?: readonly CodeSample[];
+  readonly sampleBindings?: Readonly<Record<string, unknown>>;
+  readonly layout?: Readonly<Record<string, unknown>>;
+  readonly nodeNames?: Readonly<Record<string, string>>;
+  readonly stats?: {
+    readonly nodes: number;
+    readonly connections: number;
+    readonly definitions: number;
+    readonly samples: number;
+    readonly layers: number;
+  };
+}
+
+/** `POST /code/apply` request. */
+export interface CodeApplyRequest {
+  readonly source: string;
+  readonly expectedRevision?: number;
+  readonly commandId?: string;
+}
+
+/** `POST /code/apply` value (one atomic graph command). */
+export interface CodeApplyResult {
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly receipt: unknown;
+  readonly applied: { readonly operations: number };
+  readonly sourceRevision: Revision;
+}
+
+/* ------------------------------------------------------------------ */
 /* Client options / surface                                            */
 /* ------------------------------------------------------------------ */
 
@@ -475,6 +600,11 @@ export interface AneApiClient {
   listProjects(): Promise<readonly SessionSummary[]>;
   project(sessionId: string): Promise<ProjectInfo>;
   graph(sessionId: string): Promise<GraphPayload>;
+  code(sessionId: string): Promise<CodePayload>;
+  validateCode(sessionId: string, request: { readonly source: string }): Promise<CodeValidation>;
+  completeCode(sessionId: string, request: { readonly source: string; readonly offset: number }): Promise<CodeCompletion>;
+  previewCode(sessionId: string, request: { readonly source: string }): Promise<CodePreview>;
+  applyCode(sessionId: string, request: CodeApplyRequest): Promise<CodeApplyResult>;
   events(sessionId: string, after?: number): Promise<EventsPage>;
   applyCommand(sessionId: string, request: ApplyCommandRequest): Promise<CommandResult>;
   commitEdit(sessionId: string, request: CommitEditRequest): Promise<CommitEditResult>;
@@ -739,6 +869,55 @@ export function createAneApiClient(options: AneApiClientOptions = {}): AneApiCli
       if (!isRevision(payload["revision"])) throw protocolFailure("Malformed graph response: missing revision.");
       expectRecord(payload["graph"], "graph");
       return payload as unknown as GraphPayload;
+    },
+
+    async code(sessionId: string): Promise<CodePayload> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/code`, { method: "GET" });
+      const payload = expectRecord(value, "code");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed code response: missing revision.");
+      if (typeof payload["source"] !== "string") throw protocolFailure("Malformed code response: missing source.");
+      expectArray(payload["modules"], "code.modules");
+      return payload as unknown as CodePayload;
+    },
+
+    async validateCode(sessionId: string, request: { readonly source: string }): Promise<CodeValidation> {
+      if (typeof request.source !== "string") throw new TypeError("validateCode needs a source string.");
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/code/validate`, {
+        method: "POST",
+        body: { source: request.source },
+      });
+      return expectRecord(value, "validateCode") as unknown as CodeValidation;
+    },
+
+    async completeCode(sessionId: string, request: { readonly source: string; readonly offset: number }): Promise<CodeCompletion> {
+      if (typeof request.source !== "string") throw new TypeError("completeCode needs a source string.");
+      if (!Number.isInteger(request.offset) || request.offset < 0) throw new TypeError("completeCode needs a non-negative integer offset.");
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/code/complete`, {
+        method: "POST",
+        body: { source: request.source, offset: request.offset },
+      });
+      return expectRecord(value, "completeCode") as unknown as CodeCompletion;
+    },
+
+    async previewCode(sessionId: string, request: { readonly source: string }): Promise<CodePreview> {
+      if (typeof request.source !== "string") throw new TypeError("previewCode needs a source string.");
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/code/preview`, {
+        method: "POST",
+        body: { source: request.source },
+      });
+      return expectRecord(value, "previewCode") as unknown as CodePreview;
+    },
+
+    async applyCode(sessionId: string, request: CodeApplyRequest): Promise<CodeApplyResult> {
+      if (typeof request.source !== "string" || request.source.trim() === "") throw new TypeError("applyCode needs a non-empty source string.");
+      const body: Record<string, unknown> = { source: request.source };
+      if (request.expectedRevision !== undefined) body["expectedRevision"] = request.expectedRevision;
+      if (request.commandId !== undefined) body["commandId"] = request.commandId;
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/code/apply`, { method: "POST", body });
+      const payload = expectRecord(value, "applyCode");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed applyCode response: missing revision.");
+      expectRecord(payload["graph"], "applyCode.graph");
+      return payload as unknown as CodeApplyResult;
     },
 
     async events(sessionId: string, after = 0): Promise<EventsPage> {

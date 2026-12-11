@@ -96,6 +96,11 @@ as a migration comparison.
 | `GET /projects` | — | `{sessions:[{sessionId,revision,graphId,path,closed}]}` |
 | `GET /projects/{sid}` | — | `{sessionId,revision,graphId,path,snapshot,diagnostics,samples}` |
 | `GET /projects/{sid}/graph` | — | `{revision, graph, modules}` |
+| `GET /projects/{sid}/code` | — | code editor payload `{language:"python", dialect:"anae-python/1", source, revision, modules:[...]}` |
+| `POST /projects/{sid}/code/validate` | `{source}` | `{valid, dialect, sourceLength, diagnostics:[{severity,code,message,line,column,endLine,endColumn,path}]}` |
+| `POST /projects/{sid}/code/complete` | `{source, offset}` | `{context:{kind,token,...}, replaceStart, replaceEnd, items:[{label,kind,detail,documentation,insertText,sortText}]}` |
+| `POST /projects/{sid}/code/preview` | `{source}` | `{valid, diagnostics, revision, graphId, seed, graph, definitions, samples:[metadata], sampleBindings, layout, nodeNames, stats}` (does not mutate the session) |
+| `POST /projects/{sid}/code/apply` | `{source, expectedRevision?, commandId?}` | `{revision, graph, receipt, applied:{operations}, sourceRevision}`; one atomic graph command |
 | `GET /projects/{sid}/events` | `?after=N` | `{events, lastSequence, revision}` (cursor is page-based; empty page keeps `after`) |
 | `POST /projects/{sid}/commands` | `{operations, commandId?, expectedRevision?}` | `{revision, graph, replayed}` |
 | `POST /projects/{sid}/edits` | `{operations, editId?, expectedGraphRevision?, expectedDefinitionRevision?}` | `{revision, graph, definitions, receipt, replayed}` |
@@ -140,6 +145,27 @@ error envelope, not FastAPI's native `detail`). WAV responses carry
   the old Web Audio comparison entry.
 - Preview returns unscaled WAV; the browser applies user-gesture/low-volume
   playback. No audio device is opened by the service.
+- **Python code editor backend (M2.5-14 candidate)**：
+  - `GET /code` returns the same deterministic view as `project.to_code()` plus
+    module metadata for completion; the generated dialect is `anae-python/1`.
+  - `validate` is static only (syntax, restricted authoring subset, graph.add
+    module/parameter/range checks); it does not execute user code.
+  - `preview` executes the candidate script in a temporary project with bounded
+    user-line steps/time and materialised project assets; it returns the
+    resulting visual graph/definitions/samples metadata and never mutates the
+    session.
+  - `apply` executes/previews the candidate, rejects document-section changes
+    (subgraph definitions, samples, layout/names) for this P0, diffs the graph
+    and submits **one** `graph.apply` command with optional
+    `expectedRevision`/`commandId` semantics, so the canvas sees one graph
+    revision.
+  - This is not an OS sandbox and is not for untrusted/LLM-generated code
+    execution; the Agent draft pipeline must use an isolated process with
+    resource limits (M3). Only the documented authoring subset is accepted;
+    arbitrary file reads through `add_sample` are restricted to the project's
+    extracted `assets/<name>.wav` files.
+  - Completion offsets are Python string offsets (Unicode code points); the
+    Studio client converts from editor positions.
 
 ## Errors and retries
 

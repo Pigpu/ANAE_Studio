@@ -147,6 +147,26 @@ class EditingTests(unittest.TestCase):
                 with project.edit():
                     pass
 
+    def test_remove_existing_nodes_and_connections_by_id(self):
+        project = Project()
+        self.addCleanup(project.close)
+        with project.edit() as graph:
+            source = graph.add("sine", id="source")
+            gain = graph.add("gain", id="amplifier")
+            connection = graph.connect(source, gain, id="source-amplifier")
+            other = graph.add("gain", id="other")
+            graph.connect(source, other, id="source-other")
+            graph.output(gain)
+        with project.edit() as graph:
+            graph.remove("source-amplifier")
+        self.assertEqual(len(project.graph.connections), 1)
+        self.assertEqual(len(project.graph), 3)
+        with project.edit() as graph:
+            graph.remove("source")
+        self.assertEqual([node.id for node in project.graph], ["amplifier", "other"])
+        self.assertEqual(len(project.graph.connections), 0)
+        self.assertEqual(project.graph.output, {"nodeId": "amplifier", "portId": "audioOut"})
+
     def test_parameter_handles_inside_edit(self):
         project = Project()
         self.addCleanup(project.close)

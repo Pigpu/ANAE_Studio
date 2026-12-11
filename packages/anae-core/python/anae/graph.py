@@ -865,10 +865,36 @@ class Graph:
         self._operations.append({"type": "timeline.add", "event": copy.deepcopy(event)})
         return copy.deepcopy(event)
 
-    def remove(self, target: Node | Connection) -> None:
-        """Remove a node (with its connections) or a connection."""
+    def remove(self, target: Node | Connection | str) -> None:
+        """Remove a node (with its connections) or a connection.
+
+        ``target`` may be a handle from this edit or a node/connection id from
+        the current project document (so existing graphs can be edited too).
+        """
 
         self._require_editable()
+        if isinstance(target, str):
+            if target in self._nodes:
+                target = self._nodes[target]
+            elif target in self._connections:
+                target = self._connections[target]
+            else:
+                snapshot = self._project.session.read_graph()
+                node_ids = {str(node.get("id")) for node in snapshot.get("nodes") or []}
+                connection_ids = {str(item.get("id")) for item in
+                                  snapshot.get("connections") or []}
+                if target in node_ids:
+                    self._operations.append({"type": "node.remove", "nodeId": target})
+                    if self._output and self._output.get("nodeId") == target:
+                        self._output = None
+                        self._operations.append({"type": "output.set", "output": None})
+                    return
+                if target in connection_ids:
+                    self._operations.append({
+                        "type": "connection.remove", "connectionId": target})
+                    return
+                raise StaleHandle(
+                    f"no node or connection {target!r} in this edit or project graph")
         if isinstance(target, Connection):
             if target.id not in self._connections:
                 raise StaleHandle(f"connection {target.id!r} is not in this edit")
@@ -887,7 +913,7 @@ class Graph:
                 self._output = None
                 self._operations.append({"type": "output.set", "output": None})
             return
-        raise StaleHandle("remove() expects a node or connection from this edit")
+        raise StaleHandle("remove() expects a node, connection or their ids")
 
     # -- commit (called by the edit context manager) ------------------------
     @property
