@@ -243,6 +243,8 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "error.notFound": "Not found: {name}.",
   "status.triggerAdded": "Trigger added: {nodeId}.{portId} @ {seconds}s.",
   "status.layerAdded": "Layer \u201c{name}\u201d added.",
+  "status.action.importedAudioAsset": "Imported {name}; drag it from the Samples panel onto the canvas.",
+  "samples.dragHint": "Drag onto the canvas to create a sample-player node",
   "samples.import": "Import audio",
   "samples.empty": "No audio samples yet. Use “Import audio” to add a WAV.",
   "samples.addedAsNode": "Added as a sample-player node on the canvas",

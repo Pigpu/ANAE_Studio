@@ -234,7 +234,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     setOutput: (source: { readonly nodeId: string; readonly portId: string } | null) =>
       void controller.setOutput(source),
     refreshSamples: () => void controller.refreshSamples(),
-    addSamplePlayer: (assetId: string, name: string) => void controller.addSamplePlayer(assetId, name),
+    addSamplePlayer: (assetId: string, name: string, position?: { readonly x: number; readonly y: number }) =>
+      void controller.addSamplePlayer(assetId, name, position),
     analyzeMix: (durationSeconds?: number) => void controller.analyzeMix(durationSeconds),
     addTrigger: (nodeId: string, portId: string, timeSeconds: number) =>
       void controller.addTrigger(nodeId, portId, timeSeconds),

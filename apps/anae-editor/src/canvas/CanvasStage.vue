@@ -101,6 +101,7 @@ const emit = defineEmits<{
   ): void;
   (e: "connect-ports", payload: { from: { nodeId: string; portId: string }; to: { nodeId: string; portId: string } }): void;
   (e: "add-node-at", payload: { moduleId: string; x: number; y: number }): void;
+  (e: "add-sample-at", payload: { assetId: string; x: number; y: number }): void;
   (e: "set-output", payload: { source: { nodeId: string; portId: string } | null }): void;
 }>();
 
@@ -245,6 +246,7 @@ const wirePreview = ref<WirePreview | null>(null);
 const dragOverCanvas = ref(false);
 
 const MODULE_DRAG_MIME = "text/x-anae-module";
+const SAMPLE_DRAG_MIME = "text/x-anae-sample";
 
 const wirePreviewPath = computed<{ readonly d: string; readonly kind: WireView["kind"] } | null>(() => {
   const preview = wirePreview.value;
@@ -455,13 +457,10 @@ const OUTPUT_NODE_LABEL = "OUTPUT";
 const OUTPUT_NODE_HEIGHT = 96;
 
 const outputNodePosition = computed<CanvasPoint>(() => {
+  // The terminal keeps a stable spot: deriving it from the current producer made
+  // it jump every time the project output changed. Drag it once to pin it.
   const stored = props.localPositions[OUTPUT_NODE_ID];
   if (stored !== undefined) return { x: stored.x, y: stored.y };
-  const current = props.graph;
-  if (current !== null) {
-    const source = nodeViews.value.find((view) => view.id === current.output?.nodeId);
-    if (source !== undefined) return { x: source.x + NODE_WIDTH + COLUMN_GAP, y: source.y };
-  }
   return { x: 980, y: 210 };
 });
 
@@ -897,14 +896,17 @@ function onViewportDrop(e: DragEvent): void {
   const transfer = e.dataTransfer;
   if (transfer === null) return;
   const moduleId = transfer.getData(MODULE_DRAG_MIME);
-  if (moduleId === "") return;
+  const assetId = transfer.getData(SAMPLE_DRAG_MIME);
+  if (moduleId === "" && assetId === "") return;
 
   const world = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
-  emit("add-node-at", {
-    moduleId,
-    x: Math.round(world.x - 40),
-    y: Math.round(world.y - 20),
-  });
+  const x = Math.round(world.x - 40);
+  const y = Math.round(world.y - 20);
+  if (moduleId !== "") {
+    emit("add-node-at", { moduleId, x, y });
+  } else {
+    emit("add-sample-at", { assetId, x, y });
+  }
 }
 
 /* ── Node Card Pointer Interaction (Select, Multi-Select, Drag) ── */

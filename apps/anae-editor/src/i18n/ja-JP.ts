@@ -243,6 +243,8 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "error.notFound": "見つかりません：{name}",
   "status.triggerAdded": "トリガーを追加：{nodeId}.{portId} @ {seconds} 秒",
   "status.layerAdded": "レイヤー「{name}」を追加しました。",
+  "status.action.importedAudioAsset": "素材 {name} を取り込みました。素材パネルからキャンバスへドラッグしてください。",
+  "samples.dragHint": "キャンバスへドラッグしてサンプルプレイヤーを作成",
   "samples.import": "オーディオを取り込む",
   "samples.empty": "素材がありません。「オーディオを取り込む」で WAV を追加してください。",
   "samples.addedAsNode": "サンプルプレイヤーノードとして追加しました",

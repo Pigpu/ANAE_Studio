@@ -21,6 +21,13 @@ const emit = defineEmits<{
 
 const fileInput = ref<HTMLInputElement | null>(null);
 
+function onSampleDragStart(assetId: string, event: DragEvent): void {
+  const transfer = event.dataTransfer;
+  if (transfer === null) return;
+  transfer.setData("text/x-anae-sample", assetId);
+  transfer.effectAllowed = "copy";
+}
+
 function openFilePicker(): void {
   fileInput.value?.click();
 }
@@ -74,7 +81,15 @@ function metaFor(sample: {
     <p v-if="samples.length === 0" class="samples-empty">{{ t("samples.empty") }}</p>
 
     <ul v-else class="sample-list">
-      <li v-for="sample in samples" :key="sample.assetId" class="sample-row" :data-asset-id="sample.assetId">
+      <li
+        v-for="sample in samples"
+        :key="sample.assetId"
+        class="sample-row"
+        :data-asset-id="sample.assetId"
+        draggable="true"
+        :title="t('samples.dragHint')"
+        @dragstart="onSampleDragStart(sample.assetId, $event)"
+      >
         <span class="sample-body">
           <span class="sample-name" :title="sample.name">{{ sample.name }}</span>
           <span class="sample-meta">{{ metaFor(sample) }}</span>

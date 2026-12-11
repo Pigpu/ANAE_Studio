@@ -241,6 +241,8 @@ export const zhCN = {
   "error.notFound": "找不到「{name}」。",
   "status.triggerAdded": "已添加触发器 {nodeId}.{portId} @ {seconds} 秒。",
   "status.layerAdded": "已新增声层「{name}」。",
+  "status.action.importedAudioAsset": "已导入素材 {name}，从素材栏拖到画布即可使用。",
+  "samples.dragHint": "拖到画布创建采样播放器节点",
   "samples.import": "导入音频",
   "samples.empty": "还没有音频素材。点「导入音频」添加 WAV。",
   "samples.addedAsNode": "已作为采样播放器节点加入画布",

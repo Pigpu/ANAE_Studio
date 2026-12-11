@@ -790,6 +790,11 @@ const eventTargets = computed(() => {
   return targets;
 });
 
+function addSampleAt(payload: { readonly assetId: string; readonly x: number; readonly y: number }): void {
+  const sample = samples.value.find((item) => item.assetId === payload.assetId);
+  addSamplePlayer(payload.assetId, sample?.name ?? "sample.wav", { x: payload.x, y: payload.y });
+}
+
 function addSampleFromLibrary(assetId: string): void {
   const sample = samples.value.find((item) => item.assetId === assetId);
   addSamplePlayer(assetId, sample?.name ?? "sample.wav");
@@ -1048,6 +1053,7 @@ function onBottomTabSelect(id: string): void {
           @redo="redoLastCommand"
           @connect-ports="(payload) => studio.connectPorts(payload.from, payload.to)"
           @add-node-at="(payload) => studio.addModuleAt(payload.moduleId, { x: payload.x, y: payload.y })"
+          @add-sample-at="(payload) => addSampleAt(payload)"
           @set-output="(payload) => studio.setOutput(payload.source)"
           @update:canvas-mode="onCanvasModeChange"
           @trigger-agent-preview="triggerAgentFxPreview"
