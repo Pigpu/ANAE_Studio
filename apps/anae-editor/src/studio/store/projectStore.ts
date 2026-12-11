@@ -260,8 +260,18 @@ export function createStudioController(options: StudioControllerOptions): Studio
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
   let clipboard: ClipboardSnapshot | null = null;
+  // Client-side multi-level history: Core undo is a single step, so every
+  // accepted graph is kept and replayed through `diffGraphOperations`.
+  let undoStack: SoundGraph[] = [];
   let redoStack: SoundGraph[] = [];
   let historyOperation = false;
+  const MAX_HISTORY = 50;
+
+  function resetHistory(graph: SoundGraph | null): void {
+    undoStack = [];
+    redoStack = [];
+    if (graph !== null) undoStack.push(graph);
+  }
   let consecutivePasteCount = 0;
 
   let authoritative: AuthoritativeState = {
@@ -432,7 +442,14 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   function applyCommandResult(result: { revision: Revision; graph: SoundGraph }): void {
-    if (!historyOperation) redoStack = [];
+    if (!historyOperation) {
+      const previous = authoritative.graph;
+      if (previous !== null) {
+        undoStack.push(previous);
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      }
+      redoStack = [];
+    }
     authoritative = {
       ...authoritative,
       graph: result.graph,
@@ -775,6 +792,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       layoutDirty: false,
     };
     applyGraphPayload(payload);
+    resetHistory(payload.graph);
     await refreshEvents();
 
     const baseStatus = t(reopened ? "status.action.reopened" : "status.action.opened", {
@@ -1008,6 +1026,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         applyCommandResult(applied);
         const payload = await client.graph(created.sessionId);
         applyGraphPayload(payload);
+        resetHistory(payload.graph);
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
@@ -1431,36 +1450,39 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async undo(): Promise<void> {
+      const previous = undoStack[undoStack.length - 1];
+      if (previous === undefined) {
+        ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
+        emit();
+        return;
+      }
       await runAction(t("status.action.undoing"), async () => {
         const session = authoritative.sessionId;
-        const before = authoritative.graph;
+        const current = authoritative.graph;
         if (session === null) throw new Error(t("error.noSession"));
-        let undone;
-        try {
-          undone = await client.undo(session);
-        } catch (error) {
-          if (error instanceof AneApiError && (error.status === 404 || error.code === "NOT_FOUND")) {
-            ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
-            emit();
-            return;
-          }
-          throw error;
-        }
+        if (current === null) throw new Error(t("error.noGraph"));
+        const operations = diffGraphOperations(current, previous);
         historyOperation = true;
         try {
-          applyCommandResult(undone);
+          if (operations.length > 0) {
+            const applied = await client.applyCommand(session, {
+              operations,
+              commandId: nextCommandId("undo"),
+              ...expectedRevisionBody(),
+            });
+            applyCommandResult(applied);
+          }
+          undoStack.pop();
+          redoStack.push(current);
+          if (redoStack.length > MAX_HISTORY) redoStack.shift();
         } finally {
           historyOperation = false;
-        }
-        if (before !== null) {
-          redoStack.push(before);
-          if (redoStack.length > 20) redoStack.shift();
         }
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
-          status: t("status.action.undone", { rev: undone.revision.graphRevision }),
+          status: t("status.action.undone", { rev: authoritative.revision?.graphRevision ?? 0 }),
         };
         emit();
       });
@@ -1478,21 +1500,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (session === null) throw new Error(t("error.noSession"));
         if (current === null) throw new Error(t("error.noGraph"));
         const operations = diffGraphOperations(current, target);
-        if (operations.length === 0) {
-          redoStack.pop();
-          ephemeral = { ...ephemeral, status: t("status.action.redone", { rev: authoritative.revision?.graphRevision ?? 0 }) };
-          emit();
-          return;
-        }
         historyOperation = true;
         try {
-          const applied = await client.applyCommand(session, {
-            operations,
-            commandId: nextCommandId("redo"),
-            ...expectedRevisionBody(),
-          });
-          applyCommandResult(applied);
+          if (operations.length > 0) {
+            const applied = await client.applyCommand(session, {
+              operations,
+              commandId: nextCommandId("redo"),
+              ...expectedRevisionBody(),
+            });
+            applyCommandResult(applied);
+          }
           redoStack.pop();
+          undoStack.push(current);
+          if (undoStack.length > MAX_HISTORY) undoStack.shift();
         } finally {
           historyOperation = false;
         }
