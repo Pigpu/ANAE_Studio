@@ -1,0 +1,154 @@
+/* ANAE Studio · Liquid Glass & Obsidian Design Tokens
+ * Neutral carbon surfaces + hairline specular glass rims + Geist minimalist typography.
+ * All Studio components reference these tokens rather than hardcoded colors.
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Modern Minimalist Typography */
+  --anae-font-display: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+  --anae-font-sans: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+  --anae-font-mono: "Geist Mono", ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  /* Neutral Obsidian Surfaces */
+  --anae-bg-app: #08090c;
+  --anae-bg-topbar: rgba(16, 17, 22, 0.74);
+  --anae-bg-panel: rgba(14, 15, 20, 0.84);
+  --anae-bg-panel-alt: rgba(19, 21, 27, 0.72);
+  --anae-bg-canvas: #090a0e;
+  --anae-bg-card: rgba(23, 24, 28, 0.88);
+  --anae-bg-card-solid: #17181c;
+  --anae-glass-control-surface: #17181c;
+  --anae-glass-bar-surface: #13151b;
+  --anae-bg-card-header: rgba(255, 255, 255, 0.032);
+  --anae-bg-control: rgba(255, 255, 255, 0.055);
+  --anae-bg-control-hover: rgba(255, 255, 255, 0.1);
+  --anae-bg-well: rgba(0, 0, 0, 0.34);
+  --anae-bg-input: rgba(8, 9, 13, 0.76);
+  --anae-bg-statusbar: rgba(11, 12, 16, 0.92);
+
+  /* Ambient Canvas Depth & Grid */
+  --anae-canvas-dot: rgba(255, 255, 255, 0.085);
+  --anae-ambient-1: rgba(50, 145, 255, 0.12);
+  --anae-ambient-2: rgba(168, 85, 247, 0.09);
+  --anae-ambient-3: rgba(34, 211, 238, 0.07);
+
+  /* Hairline Architectural Borders & Specular Glass Lips */
+  --anae-border-subtle: rgba(255, 255, 255, 0.07);
+  --anae-border-default: rgba(255, 255, 255, 0.115);
+  --anae-border-strong: rgba(255, 255, 255, 0.22);
+  --anae-border-focus: #3291ff;
+  --anae-glass-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --anae-glass-rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --anae-glass-inner-depth: inset 0 -1px 0 rgba(0, 0, 0, 0.48);
+  --anae-glass-blur: blur(20px) saturate(160%);
+  --anae-glass-pill-active: linear-gradient(180deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0.075) 100%);
+  --anae-glass-pill-border: rgba(255, 255, 255, 0.22);
+
+  /* Text Hierarchy */
+  --anae-text-primary: #f4f5f8;
+  --anae-text-secondary: #a1a6b3;
+  --anae-text-muted: #6c7280;
+  --anae-text-inverse: #07140d;
+
+  /* Brand & Action Accents (aligned with Liquid Glass #3291ff) */
+  --anae-accent-primary: #3291ff;
+  --anae-accent-primary-soft: rgba(50, 145, 255, 0.16);
+  --anae-accent-play: #30d158;
+  --anae-accent-play-hover: #42e069;
+  --anae-accent-warn: #ff9f0a;
+  --anae-accent-danger: #ff453a;
+  --anae-accent-danger-bg: rgba(255, 69, 58, 0.14);
+
+  /* Signal Semantics (Audio / Control / Event / Agent) */
+  --anae-signal-audio: #38bdf8;
+  --anae-signal-audio-end: #3291ff;
+  --anae-signal-control: #bf5af2;
+  --anae-signal-control-end: #ff375f;
+  --anae-signal-event: #ff9f0a;
+  --anae-signal-event-end: #ff6b2c;
+  --anae-signal-agent-1: #3291ff;
+  --anae-signal-agent-2: #a855f7;
+  --anae-signal-agent-3: #ff375f;
+  --anae-signal-agent-4: #ff9f0a;
+
+  /* Selection & Shadows */
+  --anae-selected-ring: rgba(50, 145, 255, 0.9);
+  --anae-selected-glow: rgba(50, 145, 255, 0.24);
+  --anae-shadow-card: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --anae-shadow-elevated: 0 20px 50px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);
+
+  /* Radii & Layout Metrics */
+  --anae-radius-xs: 6px;
+  --anae-radius-sm: 10px;
+  --anae-radius-md: 14px;
+  --anae-radius-lg: 18px;
+  --anae-radius-pill: 9999px;
+  --anae-topbar-height: 54px;
+  --anae-statusbar-height: 28px;
+  --anae-left-dock-width: 266px;
+  --anae-right-dock-width: 332px;
+  --anae-bottom-dock-height: 190px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --anae-bg-app: #f4f5f8;
+  --anae-bg-topbar: rgba(255, 255, 255, 0.84);
+  --anae-bg-panel: rgba(249, 250, 253, 0.9);
+  --anae-bg-panel-alt: rgba(241, 243, 248, 0.88);
+  --anae-bg-canvas: #eef1f6;
+  --anae-bg-card: rgba(255, 255, 255, 0.94);
+  --anae-bg-card-solid: #f4f6f9;
+  --anae-glass-control-surface: #f4f6f9;
+  --anae-glass-bar-surface: #eceff5;
+  --anae-bg-card-header: rgba(15, 23, 42, 0.028);
+  --anae-bg-control: rgba(15, 23, 42, 0.048);
+  --anae-bg-control-hover: rgba(15, 23, 42, 0.09);
+  --anae-bg-well: rgba(15, 23, 42, 0.06);
+  --anae-bg-input: rgba(255, 255, 255, 0.9);
+  --anae-bg-statusbar: rgba(242, 244, 248, 0.94);
+
+  --anae-canvas-dot: rgba(15, 23, 42, 0.13);
+  --anae-ambient-1: rgba(50, 145, 255, 0.11);
+  --anae-ambient-2: rgba(168, 85, 247, 0.08);
+  --anae-ambient-3: rgba(14, 165, 233, 0.07);
+
+  --anae-border-subtle: rgba(15, 23, 42, 0.075);
+  --anae-border-default: rgba(15, 23, 42, 0.115);
+  --anae-border-strong: rgba(15, 23, 42, 0.22);
+  --anae-border-focus: #007aff;
+  --anae-glass-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --anae-glass-rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --anae-glass-inner-depth: inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  --anae-glass-pill-active: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 247, 250, 0.92) 100%);
+  --anae-glass-pill-border: rgba(15, 23, 42, 0.1);
+
+  --anae-text-primary: #111318;
+  --anae-text-secondary: #525763;
+  --anae-text-muted: #7c8290;
+  --anae-text-inverse: #ffffff;
+
+  --anae-accent-primary: #007aff;
+  --anae-accent-primary-soft: rgba(0, 122, 255, 0.12);
+  --anae-accent-play: #28a745;
+  --anae-accent-play-hover: #218838;
+  --anae-accent-warn: #d97706;
+  --anae-accent-danger: #dc2626;
+  --anae-accent-danger-bg: rgba(220, 38, 38, 0.1);
+
+  --anae-signal-audio: #0284c7;
+  --anae-signal-audio-end: #2563eb;
+  --anae-signal-control: #9333ea;
+  --anae-signal-control-end: #db2777;
+  --anae-signal-event: #d97706;
+  --anae-signal-event-end: #ea580c;
+
+  --anae-selected-ring: rgba(0, 122, 255, 0.85);
+  --anae-selected-glow: rgba(0, 122, 255, 0.18);
+  --anae-shadow-card: 0 8px 24px rgba(15, 23, 42, 0.075), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --anae-shadow-elevated: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+}

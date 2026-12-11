@@ -171,6 +171,76 @@ export interface CreateProjectRequest {
   readonly seed?: number;
 }
 
+export interface CanvasPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export type LayoutMap = Readonly<Record<Id, CanvasPoint>>;
+
+export interface DefinitionReference {
+  readonly id: Id;
+  readonly version: string;
+}
+
+export interface SampleBinding {
+  readonly assetId: Id;
+  readonly name?: string;
+}
+
+export interface EmbeddedAsset {
+  readonly assetId: Id;
+  readonly bytes: string;
+  readonly format?: string;
+  readonly name?: string;
+  readonly sampleRate?: number;
+  readonly channels?: number;
+  readonly durationSeconds?: number;
+  readonly [key: string]: unknown;
+}
+
+export interface SubgraphDefinitionRecord {
+  readonly id: Id;
+  readonly version: string;
+  readonly [key: string]: unknown;
+}
+
+export interface GraphApplyCommand {
+  readonly type: "graph.apply";
+  readonly graphId?: Id;
+  readonly commandId?: Id;
+  readonly expectedRevision?: number;
+  readonly operations: readonly GraphOperation[];
+}
+
+/** Document-level edit operations accepted by `POST /projects/{sid}/edits`. */
+export type DocumentEditOperation =
+  | { readonly type: "graph.apply"; readonly command: GraphApplyCommand }
+  | { readonly type: "definition.put"; readonly definition: SubgraphDefinitionRecord }
+  | {
+      readonly type: "definition.edit";
+      readonly id: Id;
+      readonly version: string;
+      readonly edits: readonly Readonly<Record<string, unknown>>[];
+    }
+  | { readonly type: "definition.remove"; readonly id: Id; readonly version: string }
+  | {
+      readonly type: "call.upgrade";
+      readonly to: DefinitionReference;
+      readonly callNodeIds?: readonly Id[];
+      readonly parameterValues?: Readonly<Record<Id, Readonly<Record<Id, number>>>>;
+    }
+  | { readonly type: "asset.put"; readonly asset: EmbeddedAsset }
+  | { readonly type: "asset.remove"; readonly assetId: Id }
+  | {
+      readonly type: "metadata.set";
+      readonly layout?: LayoutMap;
+      readonly nodeNames?: Readonly<Record<Id, string>>;
+      readonly sampleBindings?: Readonly<Record<Id, SampleBinding>>;
+    };
+
+export type CommitEditOperation = DocumentEditOperation | GraphOperation;
+
 export interface ApplyCommandRequest {
   readonly operations: readonly GraphOperation[];
   readonly commandId?: string;
@@ -178,7 +248,7 @@ export interface ApplyCommandRequest {
 }
 
 export interface CommitEditRequest {
-  readonly operations: readonly GraphOperation[];
+  readonly operations: readonly CommitEditOperation[];
   readonly editId?: string;
   readonly expectedGraphRevision?: number;
   readonly expectedDefinitionRevision?: number;
