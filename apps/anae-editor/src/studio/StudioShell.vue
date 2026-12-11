@@ -105,6 +105,9 @@ const {
   createSubgraphFromSelection,
   insertSubgraphCall,
   removeSubgraph,
+  openDefinitionEditor,
+  closeDefinitionEditor,
+  saveDefinitionEditor,
   moveSelectionToLayer,
   setActiveLayer,
   setLayerLocked,
@@ -775,6 +778,13 @@ function onGlobalKeyDown(event: KeyboardEvent): void {
 /* ── Samples / Layers / Timeline projections from the authoritative graph ── */
 const samples = computed(() => snapshot.value.authoritative.samples);
 const subgraphDefinitions = computed(() => snapshot.value.authoritative.subgraphDefinitions);
+const definitionEditor = computed(() => snapshot.value.ephemeral.definitionEditor);
+const canvasGraph = computed(() =>
+  definitionEditor.value?.graph ?? snapshot.value.authoritative.graph,
+);
+const canvasPositions = computed(() =>
+  definitionEditor.value?.positions ?? snapshot.value.ephemeral.localPositions,
+);
 const layers = computed(() => snapshot.value.authoritative.graph?.layers ?? []);
 const nodeCounts = computed<Readonly<Record<string, number>>>(() => {
   const counts: Record<string, number> = {};
@@ -1021,6 +1031,7 @@ function onBottomTabSelect(id: string): void {
             @create-subgraph="createSubgraphFromSelection"
             @insert-call="(id, version) => insertSubgraphCall(id, version)"
             @remove-definition="removeSubgraph"
+            @edit-definition="(id, version) => openDefinitionEditor(id, version)"
           />
           <SamplesPanel
             v-else
@@ -1035,13 +1046,27 @@ function onBottomTabSelect(id: string): void {
 
       <!-- Zone 3: Centered Canvas & Script Stage -->
       <main class="studio-center">
+        <div v-if="definitionEditor" class="definition-editor-bar" role="status">
+          <span class="definition-editor-label">
+            {{ t("subgraphs.editing") }}：{{ definitionEditor.label }} @{{ definitionEditor.version }}
+            <span v-if="definitionEditor.dirty" class="definition-editor-dirty">●</span>
+          </span>
+          <span class="definition-editor-actions">
+            <button type="button" class="definition-editor-btn primary" :disabled="snapshot.ephemeral.busy" @click="saveDefinitionEditor">
+              {{ t("subgraphs.saveVersion") }}
+            </button>
+            <button type="button" class="definition-editor-btn" @click="closeDefinitionEditor">
+              {{ t("subgraphs.exitEditor") }}
+            </button>
+          </span>
+        </div>
         <CanvasStage
           ref="canvasStageRef"
-          :graph="snapshot.authoritative.graph"
+          :graph="canvasGraph"
           :modules="snapshot.authoritative.modules"
           :selected-node-id="snapshot.ephemeral.selectedNodeId"
           :selected-node-ids="snapshot.ephemeral.selectedNodeIds"
-          :local-positions="snapshot.ephemeral.localPositions"
+          :local-positions="canvasPositions"
           :local-locked-ids="snapshot.ephemeral.localLockedIds"
           :hidden-layer-ids="snapshot.ephemeral.hiddenLayerIds"
           :solo-layer-id="snapshot.ephemeral.soloLayerId"
@@ -1645,4 +1670,11 @@ function onBottomTabSelect(id: string): void {
     padding: 6px 10px;
   }
 }
+.definition-editor-bar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; margin: 0 12px 8px; padding: 8px 12px; border: 1px solid var(--anae-accent-primary); border-radius: var(--anae-radius-md); background: var(--anae-accent-primary-soft); }
+.definition-editor-label { display: flex; align-items: center; gap: 6px; color: var(--anae-accent-primary); font-size: 11.5px; font-weight: 600; }
+.definition-editor-dirty { font-size: 9px; }
+.definition-editor-actions { display: flex; gap: 8px; }
+.definition-editor-btn { height: 28px; padding: 0 12px; border: 1px solid var(--anae-border-subtle); border-radius: var(--anae-radius-pill); background: var(--anae-bg-control); color: var(--anae-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; }
+.definition-editor-btn.primary { border-color: var(--anae-accent-primary); background: var(--anae-accent-primary); color: var(--anae-text-inverse); }
+.definition-editor-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 </style>

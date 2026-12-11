@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (e: "create-subgraph", name: string): void;
   (e: "insert-call", id: string, version: string): void;
   (e: "remove-definition", id: string, version: string): void;
+  (e: "edit-definition", id: string, version: string): void;
 }>();
 
 const draftName = ref("");
@@ -51,6 +52,12 @@ function createSubgraph(): void {
           <span class="subgraph-count">{{ t("subgraphs.outputCount", { count: definition.outputs.length }) }}</span>
         </div>
         <div class="subgraph-actions">
+          <button
+            type="button"
+            class="glass-chip"
+            :disabled="busy"
+            @click="emit('edit-definition', definition.id, definition.version)"
+          >{{ t("subgraphs.edit") }}</button>
           <button
             type="button"
             class="glass-chip primary"

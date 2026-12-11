@@ -16,7 +16,12 @@ import {
   type SoundGraph,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
-import { wrapSelectionForEditor } from "../../subgraph-adapter.ts";
+import {
+  definitionToGraph,
+  gridLayout,
+  saveEditedDefinition,
+  wrapSelectionForEditor,
+} from "../../subgraph-adapter.ts";
 import { translate, type Locale, type MessageKey } from "../../i18n/index.ts";
 import { diffGraphOperations } from "../graph-diff.ts";
 import { createEventSubscriber, type EventSubscriber } from "./eventSubscriber.ts";
@@ -50,6 +55,19 @@ export interface ProjectSampleBinding {
   readonly channels: number;
 }
 
+export interface DefinitionEditorState {
+  readonly id: string;
+  readonly version: string;
+  readonly label: string;
+  readonly base: unknown;
+  readonly graph: SoundGraph;
+  readonly positions: Readonly<Record<string, CanvasPoint>>;
+  readonly sampleSlots: Readonly<Record<string, string>>;
+  readonly dirty: boolean;
+  readonly undoStack: readonly SoundGraph[];
+  readonly redoStack: readonly SoundGraph[];
+}
+
 export interface SubgraphDefinitionSummary {
   readonly id: string;
   readonly version: string;
@@ -78,6 +96,7 @@ export interface AuthoritativeState {
   readonly samples: readonly ProjectSample[];
   readonly sampleBindings: Readonly<Record<string, ProjectSampleBinding>>;
   readonly subgraphDefinitions: readonly SubgraphDefinitionSummary[];
+  readonly definitionEditor: DefinitionEditorState | null;
 }
 
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
@@ -97,6 +116,7 @@ export interface EphemeralState {
   readonly activeLayerId: string;
   readonly hiddenLayerIds: readonly string[];
   readonly soloLayerId: string | null;
+  readonly definitionEditor: DefinitionEditorState | null;
 }
 
 /** Layer 3: Non-blocking visual animation / feedback state. */
@@ -178,6 +198,9 @@ export interface StudioController {
   createSubgraphFromSelection(name: string): Promise<void>;
   insertSubgraphCall(id: string, version: string, position?: CanvasPoint): Promise<void>;
   removeSubgraph(id: string, version: string): Promise<void>;
+  openDefinitionEditor(id: string, version: string): Promise<void>;
+  closeDefinitionEditor(): void;
+  saveDefinitionEditor(): Promise<void>;
   setLayerLocked(layerId: string, locked: boolean): Promise<void>;
   toggleLayerVisibility(layerId: string): void;
   toggleSoloLayer(layerId: string): void;
@@ -321,6 +344,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     samples: [],
     sampleBindings: {},
     subgraphDefinitions: [],
+    definitionEditor: null,
   };
 
   let monitor: MonitorState = {
@@ -347,6 +371,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     activeLayerId: "main",
     hiddenLayerIds: [],
     soloLayerId: null,
+    definitionEditor: null,
   };
 
   let animation: AnimationState = {
@@ -915,6 +940,187 @@ export function createStudioController(options: StudioControllerOptions): Studio
     });
   }
 
+  // ---- definition (subgraph internal) editor helpers ----------------------
+  function editorState(): DefinitionEditorState | null {
+    return ephemeral.definitionEditor;
+  }
+
+  function pushEditorHistory(editor: DefinitionEditorState, graph: SoundGraph): DefinitionEditorState {
+    return {
+      ...editor,
+      undoStack: [...editor.undoStack, editor.graph].slice(-40),
+      redoStack: [],
+      graph,
+      dirty: true,
+    };
+  }
+
+  function setEditorGraph(graph: SoundGraph): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    ephemeral = { ...ephemeral, definitionEditor: pushEditorHistory(editor, graph) };
+    syncSelectionAndParameter();
+    emit();
+  }
+
+  function editorModuleDefinition(moduleId: string, version?: string): ModuleDefinition | undefined {
+    if (version !== undefined) {
+      return authoritative.modules.find((module) => module.id === moduleId && module.version === version);
+    }
+    const matches = authoritative.modules.filter((module) => module.id === moduleId);
+    return matches[matches.length - 1];
+  }
+
+  function editorUniqueNodeId(moduleId: string): string {
+    const editor = ephemeral.definitionEditor;
+    const used = new Set((editor?.graph.nodes ?? []).map((node) => node.id));
+    const base = moduleId.split(".").pop() ?? "node";
+    let index = 1;
+    while (used.has(`${base}-${index}`)) index += 1;
+    return `${base}-${index}`;
+  }
+
+  function editorUniqueConnectionId(from: Endpoint, to: Endpoint): string {
+    const editor = ephemeral.definitionEditor;
+    const used = new Set((editor?.graph.connections ?? []).map((connection) => connection.id));
+    const base = `${from.nodeId}-${to.nodeId}`;
+    if (!used.has(base)) return base;
+    let index = 1;
+    while (used.has(`${base}-${index}`)) index += 1;
+    return `${base}-${index}`;
+  }
+
+  function editorNodeDefaults(definition: ModuleDefinition): Record<string, number> {
+    const parameters: Record<string, number> = {};
+    for (const parameter of definition.parameters) parameters[parameter.id] = parameter.default;
+    return parameters;
+  }
+
+  function addEditorNode(moduleId: string, position?: CanvasPoint): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const definition = editorModuleDefinition(moduleId);
+    if (definition === undefined) {
+      ephemeral = { ...ephemeral, status: t("error.moduleMissing", { moduleId }), error: t("error.moduleMissing", { moduleId }) };
+      emit();
+      return;
+    }
+    const nodeId = editorUniqueNodeId(moduleId);
+    const node = {
+      id: nodeId,
+      moduleId: definition.id,
+      moduleVersion: definition.version,
+      layerId: "main",
+      parameters: editorNodeDefaults(definition),
+    } as unknown as NodeInstance;
+    const spot = position ?? (gridLayout(editor.graph as never, 4)[nodeId] ?? { x: 80, y: 120 });
+    ephemeral = {
+      ...ephemeral,
+      selectedNodeId: nodeId,
+      selectedNodeIds: [nodeId],
+      definitionEditor: pushEditorHistory(editor, {
+        ...editor.graph,
+        nodes: [...editor.graph.nodes, node],
+      }),
+    };
+    ephemeral = {
+      ...ephemeral,
+      definitionEditor: {
+        ...(ephemeral.definitionEditor as DefinitionEditorState),
+        positions: { ...(ephemeral.definitionEditor as DefinitionEditorState).positions, [nodeId]: spot },
+      },
+    };
+    syncSelectionAndParameter();
+    emit();
+  }
+
+  function deleteEditorNodes(nodeIds: readonly string[]): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const remove = new Set(nodeIds);
+    const graph = editor.graph;
+    const output = graph.output !== null && remove.has(graph.output.nodeId) ? null : graph.output;
+    setEditorGraph({
+      ...graph,
+      nodes: graph.nodes.filter((node) => !remove.has(node.id)),
+      connections: graph.connections.filter(
+        (connection) => !remove.has(connection.from.nodeId) && !remove.has(connection.to.nodeId),
+      ),
+      output,
+    });
+    const remaining = nodeIds.filter((nodeId) => ephemeral.selectedNodeIds.includes(nodeId));
+    if (remaining.length > 0) {
+      ephemeral = { ...ephemeral, selectedNodeId: "", selectedNodeIds: [] };
+      emit();
+    }
+  }
+
+  function connectEditorPorts(from: Endpoint, to: Endpoint): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const graph = editor.graph;
+    const duplicate = graph.connections.some(
+      (connection) =>
+        connection.from.nodeId === from.nodeId &&
+        connection.from.portId === from.portId &&
+        connection.to.nodeId === to.nodeId &&
+        connection.to.portId === to.portId,
+    );
+    if (duplicate) return;
+    const connection = { id: editorUniqueConnectionId(from, to), from, to } as unknown as SoundGraph["connections"][number];
+    setEditorGraph({ ...graph, connections: [...graph.connections, connection] });
+    ephemeral = { ...ephemeral, status: t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }) };
+    emit();
+  }
+
+  function setEditorParameter(nodeId: string, parameterId: string, value: number): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const graph = editor.graph;
+    if (!Number.isFinite(value)) return;
+    setEditorGraph({
+      ...graph,
+      nodes: graph.nodes.map((node) =>
+        node.id === nodeId
+          ? { ...node, parameters: { ...(node.parameters ?? {}), [parameterId]: value } }
+          : node,
+      ),
+    });
+    ephemeral = {
+      ...ephemeral,
+      status: t("status.action.paramSet", { nodeId, parameterId, value }),
+    };
+    emit();
+  }
+
+  function addEditorSamplePlayer(assetId: string, position?: CanvasPoint): void {
+    const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const definition = editorModuleDefinition("anae.sample-player");
+    if (definition === undefined) return;
+    const nodeId = editorUniqueNodeId("anae.sample-player");
+    const node = {
+      id: nodeId,
+      moduleId: definition.id,
+      moduleVersion: definition.version,
+      layerId: "main",
+      parameters: editorNodeDefaults(definition),
+    } as unknown as NodeInstance;
+    const spot = position ?? (gridLayout(editor.graph as never, 4)[nodeId] ?? { x: 80, y: 120 });
+    ephemeral = {
+      ...ephemeral,
+      selectedNodeId: nodeId,
+      selectedNodeIds: [nodeId],
+      definitionEditor: {
+        ...pushEditorHistory(editor, { ...editor.graph, nodes: [...editor.graph.nodes, node] }),
+        sampleSlots: { ...editor.sampleSlots, [nodeId]: assetId },
+        positions: { ...editor.positions, [nodeId]: spot },
+      },
+    };
+    syncSelectionAndParameter();
+    emit();
+  }
+
   /** Bindings whose node is no longer in the graph must not be re-sent to Core. */
   function prunedSampleBindings(graph: SoundGraph | null): Record<string, ProjectSampleBinding> {
     if (graph === null) return {};
@@ -1038,6 +1244,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   /** Shared implementation for palette click-add and canvas drag-add (optional world position). */
   async function addModuleInternal(moduleId: string, position?: CanvasPoint): Promise<void> {
+    if (editorState() !== null) {
+      addEditorNode(moduleId, position);
+      return;
+    }
     await runAction(t("status.action.addingModule", { moduleId }), async () => {
       const session = authoritative.sessionId;
       const current = authoritative.graph;
@@ -1234,6 +1444,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
       emit();
     },
     updateLocalPositions(updates: Readonly<Record<string, CanvasPoint>>): void {
+      const editor = ephemeral.definitionEditor;
+      if (editor !== null) {
+        ephemeral = {
+          ...ephemeral,
+          definitionEditor: {
+            ...editor,
+            positions: { ...editor.positions, ...updates },
+            dirty: true,
+          },
+        };
+        emit();
+        return;
+      }
       ephemeral = {
         ...ephemeral,
         localPositions: { ...ephemeral.localPositions, ...updates },
@@ -1408,6 +1631,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await addModuleInternal(moduleId, position);
     },
     async connectPorts(from: Endpoint, to: Endpoint): Promise<void> {
+      if (editorState() !== null) {
+        connectEditorPorts(from, to);
+        return;
+      }
       const current = authoritative.graph;
       if (authoritative.sessionId === null) {
         await reportError(new Error(t("error.noSession")));
@@ -1471,6 +1698,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async setOutput(source: Endpoint | null): Promise<void> {
+      if (editorState() !== null) {
+        const editor = ephemeral.definitionEditor as DefinitionEditorState;
+        if (source !== null) {
+          const node = editor.graph.nodes.find((item) => item.id === source.nodeId);
+          const definition = node === undefined ? undefined : moduleDefinitionFor(node);
+          const port = definition?.outputs.find((item) => item.id === source.portId);
+          if (node === undefined || port === undefined) return;
+        }
+        setEditorGraph({ ...editor.graph, output: source });
+        ephemeral = { ...ephemeral, status: t("status.outputSet", { nodeId: source?.nodeId ?? "", portId: source?.portId ?? "" }) };
+        emit();
+        return;
+      }
       const session = authoritative.sessionId;
       const current = authoritative.graph;
       if (session === null) {
@@ -1510,6 +1750,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
     async deleteNodes(nodeIds?: readonly string[]): Promise<void> {
       const targetIds = nodeIds !== undefined ? [...nodeIds] : [...ephemeral.selectedNodeIds];
       if (targetIds.length === 0) return;
+      if (editorState() !== null) {
+        deleteEditorNodes(targetIds);
+        return;
+      }
       await runAction(t("status.action.deleting"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
@@ -1560,6 +1804,24 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void> {
+      const editor = editorState();
+      if (editor !== null) {
+        setEditorGraph({
+          ...editor.graph,
+          nodes: editor.graph.nodes.map((node) =>
+            nodeIds.includes(node.id) ? { ...node, locked } : node,
+          ),
+        });
+        ephemeral = {
+          ...ephemeral,
+          localLockedIds: locked
+            ? [...new Set([...ephemeral.localLockedIds, ...nodeIds])]
+            : ephemeral.localLockedIds.filter((id) => !nodeIds.includes(id)),
+          status: t(locked ? "status.action.localLocked" : "status.action.localUnlocked", { count: nodeIds.length }),
+        };
+        emit();
+        return;
+      }
       const current = authoritative.graph;
       if (current === null || nodeIds.length === 0) return;
       const validIds = nodeIds.filter((id) => current.nodes.some((n) => n.id === id));
@@ -1751,6 +2013,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async commitNodeParameter(nodeId: string, parameterId: string, rawValue: number): Promise<void> {
+      if (editorState() !== null) {
+        setEditorParameter(nodeId, parameterId, rawValue);
+        return;
+      }
       await runAction(t("status.action.applyingParam"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
@@ -1799,6 +2065,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async undo(): Promise<void> {
+      const editor = editorState();
+      if (editor !== null) {
+        const previous = editor.undoStack[editor.undoStack.length - 1];
+        if (previous === undefined) {
+          ephemeral = { ...ephemeral, status: t("status.nothingToUndo") };
+          emit();
+          return;
+        }
+        ephemeral = {
+          ...ephemeral,
+          definitionEditor: {
+            ...editor,
+            graph: previous,
+            undoStack: editor.undoStack.slice(0, -1),
+            redoStack: [...editor.redoStack, editor.graph],
+            dirty: true,
+          },
+        };
+        syncSelectionAndParameter();
+        ephemeral = { ...ephemeral, status: t("status.action.undone", { rev: 0 }) };
+        emit();
+        return;
+      }
       const previous = undoStack[undoStack.length - 1];
       if (previous === undefined) {
         ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
@@ -1838,6 +2127,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async redo(): Promise<void> {
+      const editor = editorState();
+      if (editor !== null) {
+        const next = editor.redoStack[editor.redoStack.length - 1];
+        if (next === undefined) {
+          ephemeral = { ...ephemeral, status: t("status.nothingToRedo") };
+          emit();
+          return;
+        }
+        ephemeral = {
+          ...ephemeral,
+          definitionEditor: {
+            ...editor,
+            graph: next,
+            redoStack: editor.redoStack.slice(0, -1),
+            undoStack: [...editor.undoStack, editor.graph],
+            dirty: true,
+          },
+        };
+        syncSelectionAndParameter();
+        ephemeral = { ...ephemeral, status: t("status.action.redone", { rev: 0 }) };
+        emit();
+        return;
+      }
       const target = redoStack[redoStack.length - 1];
       if (target === undefined) {
         ephemeral = { ...ephemeral, error: null, status: t("status.nothingToRedo") };
@@ -1934,6 +2246,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await refreshSamplesInternal();
     },
     async addSamplePlayer(assetId: string, name: string, position?: CanvasPoint): Promise<void> {
+      if (editorState() !== null) {
+        addEditorSamplePlayer(assetId, position);
+        ephemeral = { ...ephemeral, status: t("samples.addedAsNode") };
+        emit();
+        return;
+      }
       await runAction(t("samples.addedAsNode"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
@@ -2420,6 +2738,123 @@ export function createStudioController(options: StudioControllerOptions): Studio
             rev: rendered.revision.graphRevision,
             frames: rendered.frames,
             sha: sha256.slice(0, 12),
+          }),
+        };
+        emit();
+      });
+    },
+    async openDefinitionEditor(id: string, version: string): Promise<void> {
+      await runAction(t("status.action.openingDefinition"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const info = await client.project(session);
+        const raw = ((info.snapshot as unknown as {
+          readonly subgraphDefinitions?: readonly Record<string, unknown>[];
+        } | undefined)?.subgraphDefinitions ?? []);
+        const found = raw.find(
+          (definition) => definition["id"] === id && definition["version"] === version,
+        );
+        if (found === undefined) throw new Error(t("error.definitionNotFound", { id, version }));
+        const graph = definitionToGraph(found as never) as unknown as SoundGraph;
+        const positions = gridLayout(graph as never) as unknown as Record<string, CanvasPoint>;
+        const slots: Record<string, string> = {};
+        const samples = Array.isArray(found["samples"]) ? found["samples"] : [];
+        for (const sample of samples) {
+          const entry = sample as Record<string, unknown>;
+          if (typeof entry["localNodeId"] === "string" && typeof entry["assetId"] === "string") {
+            slots[entry["localNodeId"]] = entry["assetId"];
+          }
+        }
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: "",
+          selectedNodeIds: [],
+          localLockedIds: [],
+          definitionEditor: {
+            id,
+            version,
+            label: String(found["description"] ?? id),
+            base: found,
+            graph,
+            positions,
+            sampleSlots: slots,
+            dirty: false,
+            undoStack: [],
+            redoStack: [],
+          },
+          status: t("status.action.editingDefinition", { id, version }),
+        };
+        syncSelectionAndParameter();
+        emit();
+      });
+    },
+    closeDefinitionEditor(): void {
+      if (ephemeral.definitionEditor === null) return;
+      ephemeral = {
+        ...ephemeral,
+        definitionEditor: null,
+        selectedNodeId: "",
+        selectedNodeIds: [],
+        localLockedIds: [],
+        status: t("status.action.leftDefinition"),
+      };
+      syncSelectionAndParameter();
+      emit();
+    },
+    async saveDefinitionEditor(): Promise<void> {
+      const editor = ephemeral.definitionEditor;
+      if (editor === null) return;
+      await runAction(t("status.action.savingDefinition"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        const revision = authoritative.revision;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null || revision === null) throw new Error(t("error.noGraph"));
+        const info = await client.project(session);
+        const catalog = ((info.snapshot as unknown as {
+          readonly subgraphDefinitions?: readonly unknown[];
+        } | undefined)?.subgraphDefinitions ?? []) as never[];
+        const saved = saveEditedDefinition({
+          base: editor.base as never,
+          internalGraph: editor.graph as never,
+          sampleSlots: editor.sampleSlots,
+          mainGraph: current as never,
+          catalog,
+          modules: authoritative.modules as never,
+        });
+        if (!saved.ok) throw new Error(saved.error.message);
+        const { nextDefinition, plan } = saved.value;
+        const committed = await client.commitEdit(session, {
+          operations: [{ type: "definition.put", definition: nextDefinition } as never],
+          editId: nextCommandId("definition-save"),
+          expectedGraphRevision: revision.graphRevision,
+          expectedDefinitionRevision: revision.definitionRevision,
+        });
+        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        if (plan.operations.length > 0) {
+          const applied = await client.applyCommand(session, {
+            operations: plan.operations as unknown as GraphOperation[],
+            commandId: nextCommandId("definition-upgrade"),
+            ...expectedRevisionBody(),
+          });
+          applyCommandResult(applied);
+        }
+        ephemeral = {
+          ...ephemeral,
+          definitionEditor: null,
+          selectedNodeId: "",
+          selectedNodeIds: [],
+          localLockedIds: [],
+        };
+        await repairLayoutMetadata();
+        await refreshModules();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.definitionSaved", {
+            id: nextDefinition.id,
+            version: nextDefinition.version,
           }),
         };
         emit();
