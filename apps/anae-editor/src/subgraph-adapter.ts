@@ -541,11 +541,15 @@ export interface WrapInput {
   readonly definitions: readonly SubgraphDefinition[];
   readonly sampleBindings: Readonly<Record<string, string>>;
   readonly version?: string;
+  readonly id?: string;
+  readonly description?: string;
 }
 
 export function wrapSelectionForEditor(input: WrapInput): Result<WrapSelectionResult> {
   return wrapSelection(input.graph, input.selectedIds, input.modules, {
     version: input.version ?? "0.1.0",
+    ...(input.id === undefined ? {} : { id: input.id }),
+    ...(input.description === undefined ? {} : { description: input.description }),
     definitions: input.definitions,
     sampleBindings: input.sampleBindings,
     rewriteHost: true,

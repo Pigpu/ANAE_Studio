@@ -16,6 +16,7 @@ import {
   type SoundGraph,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
+import { wrapSelectionForEditor } from "../../subgraph-adapter.ts";
 import { translate, type Locale, type MessageKey } from "../../i18n/index.ts";
 import { diffGraphOperations } from "../graph-diff.ts";
 import { createEventSubscriber, type EventSubscriber } from "./eventSubscriber.ts";
@@ -521,12 +522,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
    * does not support document edits the local positions stay dirty so the next
    * save retries.
    */
+  /** Layout entries for nodes that no longer exist invalidate the whole document. */
+  function liveLayout(
+    layout: Readonly<Record<string, CanvasPoint>>,
+    graph: SoundGraph | null,
+  ): Record<string, CanvasPoint> {
+    const ids = new Set<string>((graph?.nodes ?? []).map((node) => node.id));
+    ids.delete("$output");
+    const result: Record<string, CanvasPoint> = {};
+    for (const [nodeId, position] of Object.entries(layout)) {
+      if (ids.has(nodeId)) result[nodeId] = position;
+    }
+    return result;
+  }
+
   async function persistLayoutMetadata(): Promise<void> {
     const session = authoritative.sessionId;
     const revision = authoritative.revision;
     if (!ephemeral.layoutDirty || session === null || revision === null) return;
-    const layout = ephemeral.localPositions;
-    if (Object.keys(layout).length === 0) return;
+    const layout = liveLayout(ephemeral.localPositions, authoritative.graph);
+    if (Object.keys(layout).length === 0) {
+      ephemeral = { ...ephemeral, layoutDirty: false };
+      return;
+    }
     try {
       const committed = await client.commitEdit(session, {
         operations: [{ type: "metadata.set", layout }],
@@ -539,6 +557,44 @@ export function createStudioController(options: StudioControllerOptions): Studio
       emit();
     } catch {
       // Layout metadata is optional; keep the dirty flag so a later save persists it.
+    }
+  }
+
+  /**
+   * The server stores layout and sample bindings as document metadata. When nodes
+   * disappear (wrap, delete, undo) stale keys invalidate the whole document, so
+   * rebuild both maps from live nodes and write them back in one edit.
+   */
+  async function repairLayoutMetadata(): Promise<void> {
+    const session = authoritative.sessionId;
+    const revision = authoritative.revision;
+    const graph = authoritative.graph;
+    if (session === null || revision === null || graph === null) return;
+    let serverLayout: Record<string, CanvasPoint> = {};
+    try {
+      const info = await client.project(session);
+      const snapshot = info.snapshot as unknown as {
+        readonly metadata?: { readonly layout?: Record<string, CanvasPoint> };
+      } | undefined;
+      serverLayout = snapshot?.metadata?.layout ?? {};
+    } catch {
+      // Fall back to local positions only.
+    }
+    const merged = liveLayout({ ...serverLayout, ...ephemeral.localPositions }, graph);
+    const bindings = prunedSampleBindings(graph);
+    try {
+      const committed = await client.commitEdit(session, {
+        operations: [{ type: "metadata.set", layout: merged, sampleBindings: bindings }],
+        editId: nextCommandId("metadata-repair"),
+        expectedGraphRevision: revision.graphRevision,
+        expectedDefinitionRevision: revision.definitionRevision,
+      });
+      authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+      ephemeral = { ...ephemeral, localPositions: merged, layoutDirty: false };
+      emit();
+    } catch {
+      ephemeral = { ...ephemeral, localPositions: merged };
+      emit();
     }
   }
 
@@ -1491,26 +1547,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           selectedNodeId: unlockedIds.includes(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
         };
         applyCommandResult(applied);
-        // Drop bindings of deleted sample players so later metadata edits stay valid.
-        if (unlockedIds.some((id) => authoritative.sampleBindings[id] !== undefined)) {
-          const revision = authoritative.revision;
-          if (revision !== null) {
-            try {
-              const cleaned = await client.commitEdit(session, {
-                operations: [{
-                  type: "metadata.set",
-                  sampleBindings: prunedSampleBindings(authoritative.graph),
-                }],
-                editId: nextCommandId("binding-cleanup"),
-                expectedGraphRevision: revision.graphRevision,
-                expectedDefinitionRevision: revision.definitionRevision,
-              });
-              authoritative = { ...authoritative, revision: cleaned.revision, graph: cleaned.graph };
-            } catch {
-              // Cleanup is best-effort; the import path prunes again before writing.
-            }
-          }
-        }
+        await repairLayoutMetadata();
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
@@ -1790,6 +1827,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         } finally {
           historyOperation = false;
         }
+        await repairLayoutMetadata();
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
@@ -1828,6 +1866,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         } finally {
           historyOperation = false;
         }
+        await repairLayoutMetadata();
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
@@ -2159,8 +2198,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const current = authoritative.graph;
         if (session === null) throw new Error(t("error.noSession"));
         if (current === null) throw new Error(t("error.noGraph"));
-        const selected = new Set(ephemeral.selectedNodeIds);
-        if (selected.size === 0) throw new Error(t("error.noSelection"));
+        const selectedIds = ephemeral.selectedNodeIds;
+        if (selectedIds.length === 0) throw new Error(t("error.noSelection"));
         const label = name.trim();
         if (label === "") throw new Error(t("error.subgraphNameRequired"));
         const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "subgraph";
@@ -2171,60 +2210,54 @@ export function createStudioController(options: StudioControllerOptions): Studio
           counter += 1;
           id = `anae.subgraph.${slug}-${counter}`;
         }
-        const nodes = current.nodes.filter((node) => selected.has(node.id));
-        const connections = current.connections.filter(
-          (connection) => selected.has(connection.from.nodeId) && selected.has(connection.to.nodeId),
-        );
-        if (nodes.length === 0) throw new Error(t("error.noSelection"));
-        const audioOutput = (nodeId: string, portId: string): { nodeId: string; portId: string } => {
-          const node = nodes.find((item) => item.id === nodeId);
-          const definition = node === undefined ? undefined : moduleDefinitionFor(node);
-          const port = definition?.outputs.find((item) => item.id === portId);
-          return port?.kind === "audio" ? { nodeId, portId } : { nodeId, portId };
-        };
-        const definition = {
-          schemaVersion: "0.2.0",
-          id,
+        // Internal WAV sample players travel by content identity (0.3.0 slots).
+        const sampleBindings: Record<string, string> = {};
+        for (const [nodeId, binding] of Object.entries(authoritative.sampleBindings)) {
+          sampleBindings[nodeId] = binding.assetId;
+        }
+        const wrapped = wrapSelectionForEditor({
+          graph: current as never,
+          selectedIds,
+          modules: authoritative.modules as never,
+          definitions: [],
+          sampleBindings,
           version: "0.1.0",
+          id,
           description: label,
-          inputs: [] as Record<string, unknown>[],
-          outputs: [{
-            id: "audioOut",
-            kind: "audio",
-            source: audioOutput(
-              connections[connections.length - 1]?.to.nodeId ?? nodes[nodes.length - 1]!.id,
-              "audioOut",
-            ),
-          }],
-          parameters: [] as Record<string, unknown>[],
-          nodes: nodes.map((node) => ({
-            id: node.id,
-            moduleId: node.moduleId,
-            moduleVersion: node.moduleVersion,
-            layerId: "local",
-            parameters: node.parameters,
-            ...(node.envelopes === undefined ? {} : { envelopes: node.envelopes }),
-          })),
-          connections: connections.map((connection) => ({
-            id: connection.id,
-            from: connection.from,
-            to: connection.to,
-          })),
-        };
+        });
+        if (!wrapped.ok) {
+          throw new Error(wrapped.error.message);
+        }
+        const { definition, operations, callNodeId } = wrapped.value;
         const rev = authoritative.revision;
         if (rev === null) throw new Error(t("error.noGraph"));
+
         const committed = await client.commitEdit(session, {
-          operations: [{ type: "definition.put", definition }],
+          operations: [{ type: "definition.put", definition } as never],
           editId: nextCommandId("subgraph-put"),
           expectedGraphRevision: rev.graphRevision,
           expectedDefinitionRevision: rev.definitionRevision,
         });
         authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+
+        // Replace the selection with the wrapped call node.
+        const graphOps = operations as unknown as GraphOperation[];
+        if (graphOps.length > 0) {
+          const applied = await client.applyCommand(session, {
+            operations: graphOps,
+            commandId: nextCommandId("subgraph-wrap"),
+            ...expectedRevisionBody(),
+          });
+          applyCommandResult(applied);
+        }
+        await repairLayoutMetadata();
         await refreshModules();
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
+          selectedNodeId: callNodeId,
+          selectedNodeIds: [callNodeId],
           status: t("status.action.subgraphCreated", { name: label }),
         };
         emit();
