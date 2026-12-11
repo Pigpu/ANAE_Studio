@@ -1,11 +1,19 @@
 import { enUS } from "./en-US.ts";
+import { jaJP } from "./ja-JP.ts";
 import { zhCN, type MessageKey } from "./zh-CN.ts";
 
-export type Locale = "zh-CN" | "en-US";
+export type Locale = "zh-CN" | "ja-JP" | "en-US";
 export type { MessageKey };
+
+export const SUPPORTED_LOCALES: readonly { readonly id: Locale; readonly label: string; readonly shortLabel: string }[] = [
+  { id: "zh-CN", label: "简体中文", shortLabel: "中文" },
+  { id: "ja-JP", label: "日本語", shortLabel: "日本語" },
+  { id: "en-US", label: "English", shortLabel: "EN" },
+];
 
 const MESSAGES: Readonly<Record<Locale, Readonly<Record<MessageKey, string>>>> = {
   "zh-CN": zhCN,
+  "ja-JP": jaJP,
   "en-US": enUS,
 };
 
@@ -43,6 +51,35 @@ const MODULE_DISPLAY_LABELS: Readonly<Record<Locale, Readonly<Record<string, str
     "anae.lfo": "低频振荡器",
     "anae.event-source": "事件源",
     "anae.sample-player": "采样播放器",
+  },
+  "ja-JP": {
+    "anae.sine": "サイン波",
+    "anae.triangle": "三角波",
+    "anae.square": "矩形波",
+    "anae.sawtooth": "ノコギリ波",
+    "anae.fm": "FM オシレーター",
+    "anae.white-noise": "ホワイトノイズ",
+    "anae.pink-noise": "ピンクノイズ",
+    "anae.noise-burst": "ノイズバースト",
+    "anae.lowpass": "ローパス",
+    "anae.highpass": "ハイパス",
+    "anae.bandpass": "バンドパス",
+    "anae.notch": "ノッチフィルター",
+    "anae.parametric-eq": "パラメトリック EQ",
+    "anae.distortion": "ディストーション",
+    "anae.saturation": "サチュレーション",
+    "anae.delay": "ディレイ",
+    "anae.reverb": "リバーブ",
+    "anae.modal-resonator": "モーダル共振",
+    "anae.compressor": "コンプレッサー",
+    "anae.limiter": "リミッター",
+    "anae.gain": "ゲイン",
+    "anae.pan": "パン",
+    "anae.mixer": "ミキサー",
+    "anae.gate": "ゲート",
+    "anae.lfo": "LFO",
+    "anae.event-source": "イベントソース",
+    "anae.sample-player": "サンプルプレーヤー",
   },
   "en-US": {
     "anae.sine": "Sine Oscillator",
@@ -93,7 +130,9 @@ export function formatModuleDisplayName(locale: Locale, moduleId: string): strin
   if (explicit !== undefined) return explicit;
   if (moduleId.startsWith("anae.subgraph.")) {
     const suffix = moduleId.slice("anae.subgraph.".length);
-    return locale === "zh-CN" ? `子图 · ${suffix}` : `Subgraph · ${suffix}`;
+    if (locale === "zh-CN") return `子图 · ${suffix}`;
+    if (locale === "ja-JP") return `サブグラフ · ${suffix}`;
+    return `Subgraph · ${suffix}`;
   }
   return moduleId
     .replace(/^anae\./, "")

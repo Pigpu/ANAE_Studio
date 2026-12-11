@@ -96,15 +96,15 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --anae-bg-app: #f3f4f7;
-  --anae-bg-topbar: rgba(255, 255, 255, 0.76);
-  --anae-bg-panel: rgba(248, 249, 252, 0.84);
-  --anae-bg-panel-alt: rgba(238, 240, 246, 0.72);
-  --anae-bg-canvas: #eef0f5;
-  --anae-bg-card: rgba(236, 238, 242, 0.88);
-  --anae-bg-card-solid: #eceef2;
-  --anae-glass-control-surface: #eceef2;
-  --anae-glass-bar-surface: #e8ebf1;
+  --anae-bg-app: #f4f5f8;
+  --anae-bg-topbar: rgba(255, 255, 255, 0.84);
+  --anae-bg-panel: rgba(249, 250, 253, 0.9);
+  --anae-bg-panel-alt: rgba(241, 243, 248, 0.88);
+  --anae-bg-canvas: #eef1f6;
+  --anae-bg-card: rgba(255, 255, 255, 0.94);
+  --anae-bg-card-solid: #f4f6f9;
+  --anae-glass-control-surface: #f4f6f9;
+  --anae-glass-bar-surface: #eceff5;
   --anae-bg-card-header: rgba(15, 23, 42, 0.028);
   --anae-bg-control: rgba(15, 23, 42, 0.048);
   --anae-bg-control-hover: rgba(15, 23, 42, 0.09);

@@ -60,7 +60,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
   const initialLocale: Locale = (() => {
     try {
       const saved = window.localStorage.getItem("anae.locale");
-      return saved === "en-US" ? "en-US" : "zh-CN";
+      if (saved === "en-US" || saved === "ja-JP" || saved === "zh-CN") return saved;
+      return "zh-CN";
     } catch {
       return "zh-CN";
     }
@@ -69,10 +70,10 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
   const theme = ref<StudioTheme>(
     (() => {
       try {
-        const saved = window.localStorage.getItem("anae.theme");
-        return saved === "light" ? "light" : "dark";
+        const saved = window.localStorage.getItem("anae.theme.v2");
+        return saved === "dark" ? "dark" : "light";
       } catch {
-        return "dark";
+        return "light";
       }
     })(),
   );
@@ -109,7 +110,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     (nextTheme) => {
       document.documentElement.setAttribute("data-theme", nextTheme);
       try {
-        window.localStorage.setItem("anae.theme", nextTheme);
+        window.localStorage.setItem("anae.theme.v2", nextTheme);
       } catch {
         // Ignore storage errors in restricted environments.
       }
@@ -125,14 +126,24 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     return formatModuleDisplayName(snapshot.value.locale, moduleId);
   }
 
-  function toggleLocale(): void {
-    const next: Locale = snapshot.value.locale === "zh-CN" ? "en-US" : "zh-CN";
+  function setLocale(next: Locale): void {
     controller.setLocale(next);
+    document.documentElement.lang = next;
     try {
       window.localStorage.setItem("anae.locale", next);
     } catch {
       // Ignore storage errors.
     }
+  }
+
+  function toggleLocale(): void {
+    const order: readonly Locale[] = ["zh-CN", "ja-JP", "en-US"];
+    const idx = order.indexOf(snapshot.value.locale);
+    setLocale(order[(idx + 1) % order.length] ?? "zh-CN");
+  }
+
+  function setTheme(next: StudioTheme): void {
+    theme.value = next;
   }
 
   function toggleTheme(): void {
@@ -165,6 +176,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
   );
 
   onMounted(() => {
+    document.documentElement.lang = snapshot.value.locale;
     harnessWindow.__migrationClient = client;
     harnessWindow.__migrationApiBase = client.baseUrl;
     publishHarnessState(snapshot.value);
@@ -189,18 +201,37 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     t,
     moduleLabel,
     moduleDefinitionFor,
+    setLocale,
     toggleLocale,
+    setTheme,
     toggleTheme,
+    setStatusNote: (message: string) => controller.setStatusNote(message),
     selectNode: (nodeId: string) => controller.selectNode(nodeId),
+    setSelection: (nodeIds: readonly string[]) => controller.setSelection(nodeIds),
+    toggleNodeSelection: (nodeId: string) => controller.toggleNodeSelection(nodeId),
+    selectAllNodes: () => controller.selectAllNodes(),
+    clearSelection: () => controller.clearSelection(),
     selectParameter: (paramId: string) => controller.selectParameter(paramId),
     setParamInput: (value: string) => controller.setParamInput(value),
+    updateLocalPositions: (updates: Readonly<Record<string, { readonly x: number; readonly y: number }>>) =>
+      controller.updateLocalPositions(updates),
     setAgentPhase: (phase: StudioStateSnapshot["animation"]["agentPhase"]) => controller.setAgentPhase(phase),
     createPlainProject: () => void controller.createPlainProject(),
     openPlainProject: () => void controller.openProjectPath(PLAIN_PROJECT_PATH),
     openCombinedProject: () => void controller.openProjectPath(COMBINED_PROJECT_PATH),
+    openProjectPath: (path: string) => void controller.openProjectPath(path),
     saveProject: () => void controller.saveProject(),
+    saveProjectAs: (path: string) => void controller.saveProject(path),
     reopenProject: () => void controller.reopenProject(),
+    importAudioFile: (file: File) => void controller.importAudioFile(file),
     addModule: (moduleId: string) => void controller.addModule(moduleId),
+    deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
+    setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
+    toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),
+    copySelectedNodes: (positions: Readonly<Record<string, { readonly x: number; readonly y: number }>>) =>
+      controller.copySelectedNodes(positions),
+    pasteClipboard: (targetCenter: { readonly x: number; readonly y: number }) =>
+      void controller.pasteClipboard(targetCenter),
     applyParameter: () => void controller.applyParameter(),
     commitNodeParameter: (nodeId: string, parameterId: string, value: number) =>
       void controller.commitNodeParameter(nodeId, parameterId, value),

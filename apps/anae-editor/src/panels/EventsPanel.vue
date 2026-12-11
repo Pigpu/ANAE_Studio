@@ -16,7 +16,6 @@ defineProps<{
         <span class="events-label">{{ t("events.title") }}</span>
         <code class="events-cursor">{{ t("events.cursor", { cursor }) }}</code>
       </div>
-      <span class="events-hint">{{ t("events.hint") }}</span>
     </div>
 
     <ol id="event-log" class="event-log">
@@ -68,11 +67,6 @@ defineProps<{
   background: var(--anae-bg-control);
   font-size: 10.5px;
   color: var(--anae-accent-primary);
-}
-
-.events-hint {
-  font-size: 11px;
-  color: var(--anae-text-muted);
 }
 
 .event-log {

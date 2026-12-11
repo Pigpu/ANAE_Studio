@@ -12,6 +12,7 @@ import {
   type Revision,
   type SoundGraph,
 } from "../../../../../packages/anae-api-client/src/index.ts";
+import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
 import { translate, type Locale, type MessageKey } from "../../i18n/index.ts";
 import { createEventSubscriber, type EventSubscriber } from "./eventSubscriber.ts";
 import {
@@ -40,9 +41,13 @@ export interface AuthoritativeState {
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
 export interface EphemeralState {
   readonly selectedNodeId: string;
+  readonly selectedNodeIds: readonly string[];
   readonly selectedParameterId: string;
   readonly paramInput: string;
   readonly localPositions: Readonly<Record<string, CanvasPoint>>;
+  readonly localLockedIds: readonly string[];
+  readonly layoutDirty: boolean;
+  readonly hasClipboard: boolean;
   readonly busy: boolean;
   readonly status: string;
   readonly error: string | null;
@@ -79,19 +84,31 @@ export interface StudioController {
   snapshot(): StudioStateSnapshot;
   subscribe(listener: (state: StudioStateSnapshot) => void): () => void;
   setLocale(locale: Locale): void;
+  setStatusNote(message: string): void;
   setAgentPhase(phase: AgentVisualPhase): void;
   selectNode(nodeId: string): void;
+  setSelection(nodeIds: readonly string[]): void;
+  toggleNodeSelection(nodeId: string): void;
+  selectAllNodes(): void;
+  clearSelection(): void;
   selectParameter(parameterId: string): void;
   setParamInput(value: string): void;
+  updateLocalPositions(updates: Readonly<Record<string, CanvasPoint>>): void;
   bootstrap(): Promise<void>;
   createPlainProject(): Promise<void>;
   openProjectPath(path: string, reopened?: boolean): Promise<void>;
   saveProject(path?: string): Promise<void>;
   reopenProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
+  deleteNodes(nodeIds?: readonly string[]): Promise<void>;
+  setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void>;
+  toggleNodeLock(nodeId: string): Promise<void>;
+  copySelectedNodes(positions: Readonly<Record<string, CanvasPoint>>): boolean;
+  pasteClipboard(targetCenter: CanvasPoint): Promise<void>;
   applyParameter(): Promise<void>;
   commitNodeParameter(nodeId: string, parameterId: string, value: number): Promise<void>;
   undo(): Promise<void>;
+  importAudioFile(file: File): Promise<void>;
   preview(): Promise<void>;
   stopPreview(): void;
   exportWav(): Promise<void>;
@@ -102,7 +119,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function nextNodeId(moduleId: string, current: SoundGraph): string {
+function nextNodeId(moduleId: string, current: SoundGraph, extraReserved?: ReadonlySet<string>): string {
   const base =
     moduleId
       .replace(/^anae\./, "")
@@ -111,9 +128,40 @@ function nextNodeId(moduleId: string, current: SoundGraph): string {
       .replace(/^-|-$/g, "")
       .toLowerCase() || "node";
   const existing = new Set(current.nodes.map((node) => node.id));
+  if (extraReserved !== undefined) {
+    for (const id of extraReserved) existing.add(id);
+  }
   let index = 1;
   while (existing.has(`${base}-${index}`)) index += 1;
   return `${base}-${index}`;
+}
+
+function nextConnectionId(current: SoundGraph, extraReserved: ReadonlySet<string>): string {
+  const existing = new Set(current.connections.map((c) => c.id));
+  for (const id of extraReserved) existing.add(id);
+  let index = 1;
+  while (existing.has(`wire-${index}`)) index += 1;
+  return `wire-${index}`;
+}
+
+function extractLayoutFromSnapshot(snapshot: unknown): Record<string, CanvasPoint> {
+  if (snapshot === null || typeof snapshot !== "object") return {};
+  const snapObj = snapshot as Record<string, unknown>;
+  const meta =
+    snapObj["metadata"] !== null && typeof snapObj["metadata"] === "object"
+      ? (snapObj["metadata"] as Record<string, unknown>)
+      : snapObj;
+  const rawLayout = meta["layout"];
+  if (rawLayout === null || typeof rawLayout !== "object") return {};
+  const result: Record<string, CanvasPoint> = {};
+  for (const [id, point] of Object.entries(rawLayout as Record<string, unknown>)) {
+    if (id.startsWith("$") || point === null || typeof point !== "object") continue;
+    const p = point as Record<string, unknown>;
+    if (typeof p["x"] === "number" && Number.isFinite(p["x"]) && typeof p["y"] === "number" && Number.isFinite(p["y"])) {
+      result[id] = { x: p["x"], y: p["y"] };
+    }
+  }
+  return result;
 }
 
 function renderProfileFor(current: SoundGraph): { durationSeconds: number; channels: number } {
@@ -134,6 +182,17 @@ async function defaultSha256Hex(blob: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
 export function createStudioController(options: StudioControllerOptions): StudioController {
   const { client, audioHost } = options;
   const sha256Fn = options.sha256Hex ?? defaultSha256Hex;
@@ -141,6 +200,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
+  let clipboard: ClipboardSnapshot | null = null;
+  let consecutivePasteCount = 0;
 
   let authoritative: AuthoritativeState = {
     health: null,
@@ -154,9 +215,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   let ephemeral: EphemeralState = {
     selectedNodeId: "",
+    selectedNodeIds: [],
     selectedParameterId: "",
     paramInput: "",
     localPositions: {},
+    localLockedIds: [],
+    layoutDirty: false,
+    hasClipboard: false,
     busy: false,
     status: translate(locale, "status.initializing"),
     error: null,
@@ -242,11 +307,22 @@ export function createStudioController(options: StudioControllerOptions): Studio
     return matches[matches.length - 1];
   }
 
-  function syncSelectionAndParameter(): void {
+  function isNodeLocked(node: NodeInstance): boolean {
+    return node.locked === true || ephemeral.localLockedIds.includes(node.id);
+  }
+
+  function syncSelectionAndParameter(fallbackToFirst = true): void {
     const nodes = authoritative.graph?.nodes ?? [];
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const filteredLocked = ephemeral.localLockedIds.filter((id) => nodeIds.has(id));
+    let selectedNodeIds = ephemeral.selectedNodeIds.filter((id) => nodeIds.has(id));
     let selectedNodeId = ephemeral.selectedNodeId;
-    if (!nodes.some((node) => node.id === selectedNodeId)) {
-      selectedNodeId = nodes[0]?.id ?? "";
+
+    if (!nodeIds.has(selectedNodeId)) {
+      selectedNodeId = selectedNodeIds[selectedNodeIds.length - 1] ?? (fallbackToFirst ? (nodes[0]?.id ?? "") : "");
+    }
+    if (selectedNodeId !== "" && !selectedNodeIds.includes(selectedNodeId)) {
+      selectedNodeIds = [...selectedNodeIds, selectedNodeId];
     }
 
     const node = nodes.find((item) => item.id === selectedNodeId) ?? null;
@@ -265,6 +341,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
     ephemeral = {
       ...ephemeral,
       selectedNodeId,
+      selectedNodeIds,
+      localLockedIds: filteredLocked,
       selectedParameterId,
       paramInput: paramValue === null ? "" : String(paramValue),
     };
@@ -305,9 +383,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
     ephemeral = {
       ...ephemeral,
       selectedNodeId: "",
+      selectedNodeIds: [],
       selectedParameterId: "",
       paramInput: "",
       localPositions: {},
+      localLockedIds: [],
+      layoutDirty: false,
       lastWavSha: "",
     };
     animation = {
@@ -502,6 +583,18 @@ export function createStudioController(options: StudioControllerOptions): Studio
     };
 
     const payload = await client.graph(opened.sessionId);
+    let savedLayout: Record<string, CanvasPoint> = {};
+    try {
+      const info = await client.project(opened.sessionId);
+      savedLayout = extractLayoutFromSnapshot(info.snapshot);
+    } catch {
+      // Optional metadata read; keep auto-layout fallback if unavailable.
+    }
+    ephemeral = {
+      ...ephemeral,
+      localPositions: savedLayout,
+      layoutDirty: false,
+    };
     applyGraphPayload(payload);
     await refreshEvents();
 
@@ -530,24 +623,113 @@ export function createStudioController(options: StudioControllerOptions): Studio
       locale = nextLocale;
       emit();
     },
+    setStatusNote(message: string): void {
+      ephemeral = { ...ephemeral, error: null, status: message };
+      emit();
+    },
     setAgentPhase(phase: AgentVisualPhase): void {
       if (animation.agentPhase === phase) return;
       animation = { ...animation, agentPhase: phase };
       emit();
     },
     selectNode(nodeId: string): void {
-      if (ephemeral.selectedNodeId === nodeId) return;
-      ephemeral = { ...ephemeral, selectedNodeId: nodeId, selectedParameterId: "" };
-      syncSelectionAndParameter();
+      if (nodeId === "") {
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: "",
+          selectedNodeIds: [],
+          selectedParameterId: "",
+          paramInput: "",
+        };
+        emit();
+        return;
+      }
+      if (
+        ephemeral.selectedNodeId === nodeId &&
+        ephemeral.selectedNodeIds.length === 1 &&
+        ephemeral.selectedNodeIds[0] === nodeId
+      ) {
+        return;
+      }
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: nodeId,
+        selectedNodeIds: [nodeId],
+        selectedParameterId: "",
+      };
+      syncSelectionAndParameter(false);
+      emit();
+    },
+    setSelection(nodeIds: readonly string[]): void {
+      const nodes = authoritative.graph?.nodes ?? [];
+      const valid = new Set(nodes.map((n) => n.id));
+      const deduped: string[] = [];
+      for (const id of nodeIds) {
+        if (valid.has(id) && !deduped.includes(id)) deduped.push(id);
+      }
+      const primary = deduped[deduped.length - 1] ?? "";
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: primary,
+        selectedNodeIds: deduped,
+        selectedParameterId: primary === ephemeral.selectedNodeId ? ephemeral.selectedParameterId : "",
+      };
+      syncSelectionAndParameter(false);
+      emit();
+    },
+    toggleNodeSelection(nodeId: string): void {
+      if (nodeId === "") return;
+      const exists = ephemeral.selectedNodeIds.includes(nodeId);
+      const next = exists
+        ? ephemeral.selectedNodeIds.filter((id) => id !== nodeId)
+        : [...ephemeral.selectedNodeIds, nodeId];
+      const primary = next[next.length - 1] ?? "";
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: primary,
+        selectedNodeIds: next,
+        selectedParameterId: primary === ephemeral.selectedNodeId ? ephemeral.selectedParameterId : "",
+      };
+      syncSelectionAndParameter(false);
+      emit();
+    },
+    selectAllNodes(): void {
+      const ids = (authoritative.graph?.nodes ?? []).map((node) => node.id);
+      const primary = ids[ids.length - 1] ?? "";
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: primary,
+        selectedNodeIds: ids,
+      };
+      syncSelectionAndParameter(false);
+      emit();
+    },
+    clearSelection(): void {
+      if (ephemeral.selectedNodeIds.length === 0 && ephemeral.selectedNodeId === "") return;
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: "",
+        selectedNodeIds: [],
+        selectedParameterId: "",
+        paramInput: "",
+      };
       emit();
     },
     selectParameter(parameterId: string): void {
       ephemeral = { ...ephemeral, selectedParameterId: parameterId };
-      syncSelectionAndParameter();
+      syncSelectionAndParameter(false);
       emit();
     },
     setParamInput(value: string): void {
       ephemeral = { ...ephemeral, paramInput: value };
+      emit();
+    },
+    updateLocalPositions(updates: Readonly<Record<string, CanvasPoint>>): void {
+      ephemeral = {
+        ...ephemeral,
+        localPositions: { ...ephemeral.localPositions, ...updates },
+        layoutDirty: true,
+      };
       emit();
     },
     async bootstrap(): Promise<void> {
@@ -641,6 +823,23 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
         const targetPath = pathOverride ?? authoritative.projectPath ?? PLAIN_PROJECT_PATH;
+
+        // Flush custom dragged canvas layout into project metadata before writing to disk.
+        if (ephemeral.layoutDirty && Object.keys(ephemeral.localPositions).length > 0 && authoritative.revision !== null) {
+          try {
+            const committed = await client.commitEdit(session, {
+              operations: [{ type: "metadata.set", layout: ephemeral.localPositions }],
+              editId: nextCommandId("layout-save"),
+              expectedGraphRevision: authoritative.revision.graphRevision,
+              expectedDefinitionRevision: authoritative.revision.definitionRevision,
+            });
+            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+            ephemeral = { ...ephemeral, layoutDirty: false };
+          } catch {
+            // Do not block saving audio graph if metadata commit is unsupported by a fake transport.
+          }
+        }
+
         const saved = await client.save(session, { path: targetPath });
         authoritative = {
           ...authoritative,
@@ -687,9 +886,204 @@ export function createStudioController(options: StudioControllerOptions): Studio
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
+          selectedNodeId: planned.nodeId,
+          selectedNodeIds: [planned.nodeId],
           status: t("status.action.addedModule", {
             nodeId: planned.nodeId,
             note: planned.note,
+            rev: applied.revision.graphRevision,
+          }),
+        };
+        syncSelectionAndParameter(false);
+        emit();
+      });
+    },
+    async deleteNodes(nodeIds?: readonly string[]): Promise<void> {
+      const targetIds = nodeIds !== undefined ? [...nodeIds] : [...ephemeral.selectedNodeIds];
+      if (targetIds.length === 0) return;
+      await runAction(t("status.action.deleting"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+
+        const unlockedIds = targetIds.filter((id) => {
+          const node = current.nodes.find((item) => item.id === id);
+          return node !== undefined && !isNodeLocked(node);
+        });
+        if (unlockedIds.length === 0) {
+          ephemeral = { ...ephemeral, status: t("status.action.allLockedSkipDelete") };
+          emit();
+          return;
+        }
+
+        const operations: GraphOperation[] = unlockedIds.map((nodeId) => ({
+          type: "node.remove",
+          nodeId,
+        }));
+        const applied = await client.applyCommand(session, {
+          operations,
+          commandId: nextCommandId("node-remove"),
+          ...expectedRevisionBody(),
+        });
+
+        const nextPositions = { ...ephemeral.localPositions };
+        for (const id of unlockedIds) {
+          delete nextPositions[id];
+        }
+        ephemeral = {
+          ...ephemeral,
+          localPositions: nextPositions,
+          selectedNodeIds: ephemeral.selectedNodeIds.filter((id) => !unlockedIds.includes(id)),
+          selectedNodeId: unlockedIds.includes(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
+        };
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.deleted", {
+            count: unlockedIds.length,
+            rev: applied.revision.graphRevision,
+          }),
+        };
+        emit();
+      });
+    },
+    async setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void> {
+      const current = authoritative.graph;
+      if (current === null || nodeIds.length === 0) return;
+      const validIds = nodeIds.filter((id) => current.nodes.some((n) => n.id === id));
+      if (validIds.length === 0) return;
+
+      await runAction(t("status.action.locking"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const operations: GraphOperation[] = validIds.map((nodeId) => ({
+          type: "node.lock.set",
+          nodeId,
+          locked,
+        }));
+        try {
+          const applied = await client.applyCommand(session, {
+            operations,
+            commandId: nextCommandId("node-lock"),
+            ...expectedRevisionBody(),
+          });
+          // Clear any redundant local lock entries now that server holds authoritative lock state.
+          const nextLocal = ephemeral.localLockedIds.filter((id) => !validIds.includes(id));
+          ephemeral = { ...ephemeral, localLockedIds: nextLocal };
+          applyCommandResult(applied);
+          await refreshEvents();
+          ephemeral = {
+            ...ephemeral,
+            status: t(locked ? "status.action.locked" : "status.action.unlocked", {
+              count: validIds.length,
+              rev: applied.revision.graphRevision,
+            }),
+          };
+          emit();
+        } catch (error) {
+          // Graceful fallback when backend host has allow_node_lock=False (423 LOCKED_SCOPE).
+          if (
+            error instanceof AneApiError &&
+            error.code === "LOCKED_SCOPE" &&
+            /not allowed for this host/i.test(error.message)
+          ) {
+            const nextSet = new Set(ephemeral.localLockedIds);
+            for (const id of validIds) {
+              if (locked) nextSet.add(id);
+              else nextSet.delete(id);
+            }
+            ephemeral = {
+              ...ephemeral,
+              localLockedIds: [...nextSet],
+              error: null,
+              status: t(locked ? "status.action.localLocked" : "status.action.localUnlocked", {
+                count: validIds.length,
+              }),
+            };
+            emit();
+            return;
+          }
+          throw error;
+        }
+      });
+    },
+    async toggleNodeLock(nodeId: string): Promise<void> {
+      const node = authoritative.graph?.nodes.find((item) => item.id === nodeId);
+      if (node === undefined) return;
+      await this.setNodesLocked([nodeId], !isNodeLocked(node));
+    },
+    copySelectedNodes(positions: Readonly<Record<string, CanvasPoint>>): boolean {
+      const current = authoritative.graph;
+      if (current === null || ephemeral.selectedNodeIds.length === 0) return false;
+      const snapshot = copyNodes(
+        current as unknown as Parameters<typeof copyNodes>[0],
+        ephemeral.selectedNodeIds,
+        positions,
+        {},
+      );
+      if (snapshot === null) return false;
+      clipboard = snapshot;
+      consecutivePasteCount = 0;
+      ephemeral = {
+        ...ephemeral,
+        hasClipboard: true,
+        status: t("status.action.copied", { count: snapshot.nodes.length }),
+      };
+      emit();
+      return true;
+    },
+    async pasteClipboard(targetCenter: CanvasPoint): Promise<void> {
+      if (clipboard === null) return;
+      const snap = clipboard;
+      await runAction(t("status.action.pasting"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+
+        const reservedNodes = new Set<string>();
+        const reservedConns = new Set<string>();
+        const cascade = consecutivePasteCount * 36;
+        const plan = planPaste(
+          snap,
+          { x: targetCenter.x + cascade, y: targetCenter.y + cascade },
+          (node) => {
+            const id = nextNodeId(node.moduleId, current, reservedNodes);
+            reservedNodes.add(id);
+            return id;
+          },
+          () => {
+            const id = nextConnectionId(current, reservedConns);
+            reservedConns.add(id);
+            return id;
+          },
+        );
+        if (plan === null) return;
+
+        const applied = await client.applyCommand(session, {
+          operations: plan.operations as unknown as readonly GraphOperation[],
+          commandId: nextCommandId("paste"),
+          ...expectedRevisionBody(),
+        });
+        consecutivePasteCount += 1;
+
+        const pastedPrimary = plan.nodeIds[plan.nodeIds.length - 1] ?? "";
+        ephemeral = {
+          ...ephemeral,
+          localPositions: { ...ephemeral.localPositions, ...plan.positions },
+          layoutDirty: true,
+          selectedNodeId: pastedPrimary,
+          selectedNodeIds: [...plan.nodeIds],
+        };
+        applyCommandResult(applied);
+        animation = { ...animation, highlightedNodeIds: [...plan.nodeIds] };
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.pasted", {
+            count: plan.nodeIds.length,
             rev: applied.revision.graphRevision,
           }),
         };
@@ -755,6 +1149,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
         const node = current.nodes.find((item) => item.id === nodeId) ?? null;
         if (node === null) throw new Error(t("error.noSelectedNode"));
+        if (isNodeLocked(node)) return;
         const definition = moduleDefinitionFor(node);
         const parameter: ParameterDefinition | null =
           definition?.parameters.find((item) => item.id === parameterId) ?? null;
@@ -804,6 +1199,83 @@ export function createStudioController(options: StudioControllerOptions): Studio
           ...ephemeral,
           status: t("status.action.undone", { rev: undone.revision.graphRevision }),
         };
+        emit();
+      });
+    },
+    async importAudioFile(file: File): Promise<void> {
+      await runAction(t("status.action.importingAudio", { name: file.name }), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+
+        let assetId = `asset-${Date.now()}`;
+        try {
+          assetId = await sha256Fn(file);
+        } catch {
+          // Keep timestamp ID if subtle crypto is unavailable.
+        }
+        const bytes = await blobToBase64(file);
+        const ext = file.name.split(".").pop()?.toLowerCase() ?? "wav";
+        const sampleDef = moduleDefinitionById("anae.sample-player");
+
+        let createdNodeId: string | null = null;
+        if (sampleDef !== undefined) {
+          const planned = planModuleAdd(sampleDef, current);
+          const applied = await client.applyCommand(session, {
+            operations: planned.operations,
+            commandId: nextCommandId("import-audio-node"),
+            ...expectedRevisionBody(),
+          });
+          applyCommandResult(applied);
+          createdNodeId = planned.nodeId;
+          animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        }
+
+        const rev = authoritative.revision;
+        let embeddedOk = false;
+        if (rev !== null) {
+          try {
+            const editOps = [
+              {
+                type: "asset.put" as const,
+                asset: { assetId, bytes, name: file.name, format: ext },
+              },
+              ...(createdNodeId === null
+                ? []
+                : [
+                    {
+                      type: "metadata.set" as const,
+                      sampleBindings: { [createdNodeId]: { assetId, name: file.name } },
+                    },
+                  ]),
+            ];
+            const committed = await client.commitEdit(session, {
+              operations: editOps,
+              editId: nextCommandId("import-audio-asset"),
+              expectedGraphRevision: rev.graphRevision,
+              expectedDefinitionRevision: rev.definitionRevision,
+            });
+            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+            embeddedOk = true;
+          } catch {
+            // Non-WAV or restricted asset payload still keeps the sample-player node ready.
+          }
+        }
+
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          ...(createdNodeId === null ? {} : { selectedNodeId: createdNodeId, selectedNodeIds: [createdNodeId] }),
+          status:
+            embeddedOk && authoritative.revision !== null
+              ? t("status.action.importedAudio", {
+                  name: file.name,
+                  rev: authoritative.revision.graphRevision,
+                })
+              : t("status.action.importedAudioLocal", { name: file.name }),
+        };
+        syncSelectionAndParameter(false);
         emit();
       });
     },

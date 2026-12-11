@@ -24,6 +24,7 @@ const props = withDefaults(
     unit?: string;
     disabled?: boolean;
     dark?: boolean;
+    compact?: boolean;
     accentColor?: string;
     ariaLabel?: string;
   }>(),
@@ -31,6 +32,7 @@ const props = withDefaults(
     unit: "",
     disabled: false,
     dark: true,
+    compact: false,
     accentColor: "#3291FF",
     ariaLabel: "Parameter slider",
   },
@@ -45,12 +47,12 @@ const trackRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const webglReady = ref(false);
 const dragging = ref(false);
-const areaW = ref(240);
+const areaW = ref(160);
 
-const TRACK_PX = 9;
-const UNIT = TRACK_PX / SLIDER_DESIGN.TRACK;
-const LENS_SCALE = 0.78;
-const AREA_H = Math.round(SLIDER_DESIGN.REST.h * UNIT + 10);
+const trackPx = computed(() => (props.compact ? 7 : 9));
+const unitScale = computed(() => trackPx.value / SLIDER_DESIGN.TRACK);
+const lensScale = computed(() => (props.compact ? 0.64 : 0.78));
+const areaH = computed(() => Math.round(SLIDER_DESIGN.REST.h * unitScale.value + (props.compact ? 8 : 10)));
 
 const logarithmic = computed(() => isLogarithmicParameter(props.min, props.max, props.unit));
 const bipolar = computed(() => isBipolarParameter(props.min, props.max));
@@ -65,12 +67,15 @@ let viewHandle: SharedGlassViewHandle | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let latestEmittedValue = props.modelValue;
 
-const canvasStyle = computed(() => ({
-  left: `${-SLIDER_DESIGN.MARGIN.x * UNIT}px`,
-  top: `${AREA_H / 2 - SLIDER_DESIGN.MARGIN.top * UNIT}px`,
-  width: `${areaW.value + SLIDER_DESIGN.MARGIN.x * 2 * UNIT}px`,
-  height: `${(SLIDER_DESIGN.MARGIN.top + SLIDER_DESIGN.MARGIN.bottom) * UNIT}px`,
-}));
+const canvasStyle = computed(() => {
+  const u = unitScale.value;
+  return {
+    left: `${-SLIDER_DESIGN.MARGIN.x * u}px`,
+    top: `${areaH.value / 2 - SLIDER_DESIGN.MARGIN.top * u}px`,
+    width: `${areaW.value + SLIDER_DESIGN.MARGIN.x * 2 * u}px`,
+    height: `${(SLIDER_DESIGN.MARGIN.top + SLIDER_DESIGN.MARGIN.bottom) * u}px`,
+  };
+});
 
 const fallbackFillStyle = computed(() => {
   const n = Math.min(1, Math.max(0, targetNorm.value));
@@ -87,14 +92,16 @@ const fallbackThumbStyle = computed(() => ({
 }));
 
 function buildSpec() {
+  const u = unitScale.value;
+  const ls = lensScale.value;
   const w = Math.max(40, areaW.value);
-  const length = Math.max(w / UNIT, 1);
+  const length = Math.max(w / u, 1);
   const palette = props.dark ? GLASS_SURFACE_TOKENS.dark : GLASS_SURFACE_TOKENS.light;
 
   return {
-    width: w + SLIDER_DESIGN.MARGIN.x * 2 * UNIT,
-    height: (SLIDER_DESIGN.MARGIN.top + SLIDER_DESIGN.MARGIN.bottom) * UNIT,
-    unit: UNIT,
+    width: w + SLIDER_DESIGN.MARGIN.x * 2 * u,
+    height: (SLIDER_DESIGN.MARGIN.top + SLIDER_DESIGN.MARGIN.bottom) * u,
+    unit: u,
     step(dt: number, reducedMotion: boolean): boolean {
       const pressTarget = dragging.value ? 1 : 0;
       if (reducedMotion) {
@@ -119,9 +126,9 @@ function buildSpec() {
       return moving || pressing || Math.abs(stretchVal) > 1e-4;
     },
     draw(bg: CanvasRenderingContext2D) {
-      const trackX = SLIDER_DESIGN.MARGIN.x * UNIT;
-      const trackY = SLIDER_DESIGN.MARGIN.top * UNIT;
-      const trackH = SLIDER_DESIGN.TRACK * UNIT;
+      const trackX = SLIDER_DESIGN.MARGIN.x * u;
+      const trackY = SLIDER_DESIGN.MARGIN.top * u;
+      const trackH = SLIDER_DESIGN.TRACK * u;
       const r = trackH / 2;
 
       // Inactive track pill (matching bilalgursen/liquid-glass exact look)
@@ -157,12 +164,12 @@ function buildSpec() {
         bg.fill();
       }
 
-      const lens = computePressedLens(springPress.value, LENS_SCALE);
+      const lens = computePressedLens(springPress.value, ls);
       const pc = Math.max(0, Math.min(1, springPress.value));
       const inset = lens.hx * (1 - 0.44 * pc);
       const gx = Math.min(
         length - inset,
-        Math.max(inset, springVal.value * length - SLIDER_DESIGN.PRESS_LEAD * LENS_SCALE * pc),
+        Math.max(inset, springVal.value * length - SLIDER_DESIGN.PRESS_LEAD * ls * pc),
       );
 
       return {
@@ -201,7 +208,9 @@ function updateFromClientX(clientX: number): number {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (props.disabled || event.button !== 0) return;
+  if (event.button !== 0) return;
+  event.stopPropagation();
+  if (props.disabled) return;
   const el = trackRef.value;
   if (el === null) return;
   el.setPointerCapture(event.pointerId);
@@ -285,9 +294,10 @@ onMounted(() => {
   if (track === null || canvas === null) return;
 
   const measure = () => {
-    const rect = track.getBoundingClientRect();
-    if (rect.width > 0) {
-      areaW.value = rect.width;
+    // Use CSS layout clientWidth so parent canvas zoom transforms never double-scale the WebGL canvas.
+    const layoutW = track.clientWidth;
+    if (layoutW > 0 && layoutW !== areaW.value) {
+      areaW.value = layoutW;
       viewHandle?.invalidate();
     }
   };
@@ -313,12 +323,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="liquid-slider-shell">
+  <div class="liquid-slider-shell" :class="{ compact }">
     <div
       ref="trackRef"
       class="liquid-slider"
-      :class="{ dragging, disabled }"
-      :style="{ height: `${AREA_H}px` }"
+      :class="{ dragging, disabled, compact }"
+      :style="{ height: `${areaH}px` }"
       role="slider"
       :tabindex="disabled ? -1 : 0"
       :aria-label="ariaLabel"
@@ -330,7 +340,7 @@ onBeforeUnmount(() => {
       @pointermove="onPointerMove"
       @pointerup="(e) => finishDrag(e, true)"
       @pointercancel="(e) => finishDrag(e, false)"
-      @dblclick="onDoubleClick"
+      @dblclick.stop="onDoubleClick"
       @keydown="onKeyDown"
     >
       <canvas
@@ -353,6 +363,10 @@ onBeforeUnmount(() => {
 .liquid-slider-shell {
   padding: 2px 12px;
   overflow: visible;
+}
+
+.liquid-slider-shell.compact {
+  padding: 0 5px;
 }
 
 .liquid-slider {

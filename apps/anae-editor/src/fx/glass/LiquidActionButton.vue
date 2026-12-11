@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /**
- * Vue 3 port of `GlassActionButton` from `bilalgursen/liquid-glass` (MIT).
+ * Unified Single-Pill Liquid Glass Action Button.
  *
- * States:
- * - idle    : [ Label ] ( → ) — separated circular glass droplet
- * - pending : [ Label  ◌ ]    — droplet melts smoothly into pill; spinner rotates; letters blur-fade in
- * - success : [ Label  ✓ ]    — merged pill swells with stroke-drawn checkmark
+ * One unmistakable frosted glass pill housing both label and animated status icon:
+ * - idle    : [ 生成音效 → ]
+ * - pending : [ 工作中…  ◌ ] (letters blur-fade in, spinner rotates, soft accent rim glow)
+ * - success : [ 待审批   ✓ ] (pill swells gently, checkmark stroke draws in)
  *
- * Emits click origin `{ x, y }` so full-screen expanding waves launch directly from the button.
+ * Emits click origin `{ x, y }` so Canvas-scoped Sweep-to-Halo waves launch directly from the button.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
@@ -54,7 +54,6 @@ const activeText = computed(() => {
 });
 
 const chars = computed(() => Array.from(activeText.value));
-const merged = computed(() => props.status !== "idle");
 
 function measureLabel(): void {
   if (sizerRef.value !== null) {
@@ -103,7 +102,7 @@ function onClick(event: MouseEvent): void {
   <button
     type="button"
     class="liquid-action-btn"
-    :class="[`state-${status}`, { merged, compact }]"
+    :class="[`state-${status}`, { compact }]"
     :disabled="disabled"
     :style="{
       '--mx': `${pointerX}%`,
@@ -112,37 +111,59 @@ function onClick(event: MouseEvent): void {
     @pointermove="onPointerMove"
     @click="onClick"
   >
-    <span class="action-body">
-      <span
-        class="label-window"
-        :style="labelWidth !== undefined ? { width: `${labelWidth}px` } : undefined"
-      >
-        <span ref="sizerRef" class="label-sizer" aria-hidden="true">{{ activeText }}</span>
-        <span :key="`${status}-${activeText}`" class="label-chars">
-          <span
-            v-for="(ch, idx) in chars"
-            :key="`${idx}-${ch}`"
-            class="action-char"
-            :class="{ animate: touched }"
-            :style="{ '--char-i': idx }"
-          >{{ ch === " " ? "\u00A0" : ch }}</span>
-        </span>
+    <span
+      class="label-window"
+      :style="labelWidth !== undefined ? { width: `${labelWidth}px` } : undefined"
+    >
+      <span ref="sizerRef" class="label-sizer" aria-hidden="true">{{ activeText }}</span>
+      <span :key="`${status}-${activeText}`" class="label-chars">
+        <span
+          v-for="(ch, idx) in chars"
+          :key="`${idx}-${ch}`"
+          class="action-char"
+          :class="{ animate: touched }"
+          :style="{ '--char-i': idx }"
+        >{{ ch === " " ? "\u00A0" : ch }}</span>
       </span>
     </span>
 
-    <span class="droplet-spacer" aria-hidden="true"></span>
-
-    <span class="action-droplet" aria-hidden="true">
-      <svg v-if="status === 'idle'" class="icon-svg icon-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 12h14" />
-        <path d="m11 5 7 7-7 7" />
+    <span class="action-icon" aria-hidden="true">
+      <svg
+        v-if="status === 'idle'"
+        class="icon-svg icon-arrow"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.1"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M5 12h13" />
+        <path d="m12 6 6 6-6 6" />
       </svg>
 
-      <svg v-else-if="status === 'pending'" class="icon-svg icon-spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      <svg
+        v-else-if="status === 'pending'"
+        class="icon-svg icon-spinner"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.4"
+        stroke-linecap="round"
+      >
         <path d="M21 12a9 9 0 1 1-6.22-8.56" />
       </svg>
 
-      <svg v-else class="icon-svg icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg
+        v-else
+        class="icon-svg icon-check"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
         <path class="check-path" d="M4.5 12.75l6 6 9-13.5" />
       </svg>
     </span>
@@ -156,117 +177,58 @@ function onClick(event: MouseEvent): void {
   position: relative;
   display: inline-flex;
   align-items: center;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 16px;
+  border-radius: 9999px;
+  border: 1px solid var(--anae-glass-pill-border);
+  background:
+    radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.22), transparent 64%),
+    var(--anae-glass-pill-active);
   color: var(--anae-text-primary);
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  box-shadow: var(--anae-glass-rim-top), var(--anae-glass-inner-depth), 0 4px 14px rgba(15, 23, 42, 0.14);
+  backdrop-filter: blur(20px) saturate(170%);
   outline: none;
   flex-shrink: 0;
-  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    transform 0.24s cubic-bezier(0.2, 0.85, 0.25, 1),
+    border-color 0.22s ease,
+    box-shadow 0.26s ease,
+    color 0.2s ease;
+}
+
+.liquid-action-btn.compact {
+  height: 32px;
+  padding: 0 12px 0 14px;
+  gap: 6px;
+}
+
+.liquid-action-btn:hover:not(:disabled) {
+  border-color: var(--anae-border-strong);
+  box-shadow: var(--anae-glass-rim-top), 0 6px 20px rgba(50, 145, 255, 0.2);
 }
 
 .liquid-action-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
+.liquid-action-btn.state-pending {
+  border-color: rgba(50, 145, 255, 0.56);
+  box-shadow: var(--anae-glass-rim-top), 0 0 22px rgba(50, 145, 255, 0.24);
+}
+
 .liquid-action-btn.state-success {
+  border-color: rgba(48, 209, 88, 0.56);
+  color: var(--anae-accent-play);
+  box-shadow: var(--anae-glass-rim-top), 0 0 20px rgba(48, 209, 88, 0.2);
   animation: glass-swell 0.6s cubic-bezier(0.2, 0.85, 0.25, 1);
 }
 
-.action-body,
-.action-droplet {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 36px;
-  border: 1px solid var(--anae-glass-pill-border);
-  background:
-    radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.18), transparent 62%),
-    var(--anae-glass-pill-active);
-  box-shadow: var(--anae-glass-rim-top), var(--anae-glass-inner-depth), 0 6px 18px rgba(0, 0, 0, 0.24);
-  backdrop-filter: blur(20px) saturate(170%);
-  transition:
-    border-radius 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
-    border-color 0.24s ease,
-    padding 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 0.28s ease;
-}
-
-.liquid-action-btn.compact .action-body,
-.liquid-action-btn.compact .action-droplet {
-  height: 32px;
-}
-
-.action-body {
-  padding: 0 16px;
-  border-radius: 9999px;
-  white-space: nowrap;
-}
-
-.liquid-action-btn.compact .action-body {
-  padding: 0 14px;
-}
-
-.action-droplet {
-  width: 36px;
-  border-radius: 9999px;
-  color: var(--anae-text-primary);
-}
-
-.liquid-action-btn.compact .action-droplet {
-  width: 32px;
-}
-
-.droplet-spacer {
-  width: 7px;
-  height: 10px;
-  transition: width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.liquid-action-btn:hover:not(:disabled) .action-body,
-.liquid-action-btn:hover:not(:disabled) .action-droplet {
-  border-color: var(--anae-border-strong);
-  box-shadow: var(--anae-glass-rim-top), 0 8px 24px rgba(50, 145, 255, 0.2);
-}
-
-/* Merged droplet state (bilalgursen/liquid-glass exact cubic-bezier) */
-.liquid-action-btn.merged .droplet-spacer {
-  width: 0;
-}
-
-.liquid-action-btn.merged .action-body {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-right-color: transparent;
-  padding-right: 4px;
-}
-
-.liquid-action-btn.merged .action-droplet {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left-color: transparent;
-  width: 30px;
-  padding-right: 4px;
-}
-
-.liquid-action-btn.state-pending .action-body,
-.liquid-action-btn.state-pending .action-droplet {
-  border-color: rgba(50, 145, 255, 0.52);
-  box-shadow: var(--anae-glass-rim-top), 0 0 22px rgba(50, 145, 255, 0.26);
-}
-
-.liquid-action-btn.state-success .action-body,
-.liquid-action-btn.state-success .action-droplet {
-  border-color: rgba(48, 209, 88, 0.55);
-  color: var(--anae-accent-play);
-  box-shadow: var(--anae-glass-rim-top), 0 0 20px rgba(48, 209, 88, 0.22);
-}
-
-/* Soft edge mask so blurred letters are never hard-clipped (from GlassActionButton) */
 .label-window {
   position: relative;
   display: inline-flex;
@@ -301,6 +263,15 @@ function onClick(event: MouseEvent): void {
   animation-delay: calc(var(--char-i, 0) * 10ms);
 }
 
+.action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
 .icon-svg {
   width: 15px;
   height: 15px;
@@ -308,11 +279,11 @@ function onClick(event: MouseEvent): void {
 }
 
 .icon-arrow {
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.22s cubic-bezier(0.2, 0.85, 0.25, 1);
 }
 
 .liquid-action-btn:hover:not(:disabled) .icon-arrow {
-  transform: translateX(1.5px);
+  transform: translateX(2px);
 }
 
 .icon-spinner {

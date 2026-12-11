@@ -3,7 +3,7 @@ defineProps<{
   phase: string;
   badgeText: string;
   title: string;
-  description: string;
+  description?: string;
   previewTabs?: readonly string[];
 }>();
 </script>
@@ -12,7 +12,7 @@ defineProps<{
   <div class="reserved-panel">
     <span class="reserved-badge" :data-phase="phase">{{ badgeText }}</span>
     <h3 class="reserved-title">{{ title }}</h3>
-    <p class="reserved-desc">{{ description }}</p>
+    <p v-if="description" class="reserved-desc">{{ description }}</p>
     <div v-if="previewTabs && previewTabs.length > 0" class="reserved-tabs" aria-hidden="true">
       <span v-for="(tab, idx) in previewTabs" :key="tab" class="reserved-tab-chip" :class="{ active: idx === 0 }">
         {{ tab }}

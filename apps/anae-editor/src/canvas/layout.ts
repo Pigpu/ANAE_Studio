@@ -1,12 +1,14 @@
 import type { CanvasPoint, SoundGraph } from "../../../../packages/anae-api-client/src/index.ts";
 
-export const NODE_WIDTH = 228;
-export const PORT_TOP = 84;
-export const PORT_GAP = 22;
-export const COLUMN_GAP = 96;
+export const NODE_WIDTH = 248;
+export const PORT_TOP = 60;
+export const PORT_GAP = 19;
+export const COLUMN_GAP = 84;
 export const ROW_GAP = 36;
-export const CANVAS_MARGIN = 44;
-export const NODE_MIN_HEIGHT = 152;
+export const CANVAS_MARGIN = 48;
+export const NODE_MIN_HEIGHT = 118;
+export const PARAM_ROW_HEIGHT = 40;
+export const AUTO_ROW_STRIDE = 206;
 
 export function portTop(index: number): number {
   return PORT_TOP + index * PORT_GAP;
@@ -14,6 +16,13 @@ export function portTop(index: number): number {
 
 export function portCenter(index: number): number {
   return portTop(index) + 6;
+}
+
+export function estimateNodeHeight(inputCount: number, outputCount: number, paramCount: number): number {
+  const portRows = Math.max(inputCount, outputCount, 1);
+  const portsEnd = PORT_TOP + portRows * PORT_GAP + 6;
+  const paramsBlock = paramCount > 0 ? paramCount * PARAM_ROW_HEIGHT + 12 : 10;
+  return Math.max(NODE_MIN_HEIGHT, portsEnd + paramsBlock);
 }
 
 export function computeAutoLayout(current: SoundGraph | null): Record<string, CanvasPoint> {
@@ -74,10 +83,10 @@ export function computeAutoLayout(current: SoundGraph | null): Record<string, Ca
   const sorted = [...columns.entries()].sort((left, right) => left[0] - right[0]);
   for (const [column, ids] of sorted) {
     ids.forEach((id, row) => {
-      const verticalOffset = ((maxRows - ids.length) * (NODE_MIN_HEIGHT + ROW_GAP)) / 2;
+      const verticalOffset = ((maxRows - ids.length) * (AUTO_ROW_STRIDE + ROW_GAP)) / 2;
       positions[id] = {
         x: CANVAS_MARGIN + column * (NODE_WIDTH + COLUMN_GAP),
-        y: CANVAS_MARGIN + verticalOffset + row * (NODE_MIN_HEIGHT + ROW_GAP),
+        y: CANVAS_MARGIN + verticalOffset + row * (AUTO_ROW_STRIDE + ROW_GAP),
       };
     });
   }

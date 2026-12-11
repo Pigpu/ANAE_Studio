@@ -249,7 +249,16 @@ const elapsedLabel = computed(() =>
 
 .agent-chat-card.compact {
   padding: 12px;
-  box-shadow: var(--anae-glass-rim-subtle), 0 8px 22px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--anae-glass-rim-top), var(--anae-shadow-card);
+}
+
+.agent-chat-card.compact .chat-top {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.agent-chat-card.compact .thinking-body {
+  max-height: 180px;
 }
 
 .chat-top {

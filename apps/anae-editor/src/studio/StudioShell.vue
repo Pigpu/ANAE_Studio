@@ -1,63 +1,95 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CanvasStage, { type CanvasViewMode } from "../canvas/CanvasStage.vue";
-import type { ScriptSubView } from "../canvas/ScriptStage.vue";
+import BrandLogo from "../components/BrandLogo.vue";
 import type { AuraOrigin } from "../fx/glass/AgentScreenAura.vue";
-import LiquidActionButton, {
-  type ActionButtonClickPayload,
-  type ActionButtonStatus,
+import type {
+  ActionButtonClickPayload,
+  ActionButtonStatus,
 } from "../fx/glass/LiquidActionButton.vue";
-import LiquidSegmentedTabs, { type SegmentedTabOption } from "../fx/glass/LiquidSegmentedTabs.vue";
-import AgentProgressCard, {
-  type AgentProgressStep,
-  type AgentRunSummaryState,
+import LiquidGlassMenu, { type LiquidMenuItem } from "../fx/glass/LiquidGlassMenu.vue";
+import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
+import { SUPPORTED_LOCALES, type Locale } from "../i18n/index.ts";
+import type {
+  AgentProgressStep,
+  AgentRunSummaryState,
 } from "../panels/AgentProgressCard.vue";
+import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.vue";
 import EventsPanel from "../panels/EventsPanel.vue";
-import InspectorPanel from "../panels/InspectorPanel.vue";
 import ModuleCatalogPanel from "../panels/ModuleCatalogPanel.vue";
 import ReservedPanel from "../panels/ReservedPanel.vue";
-import type { AgentAttachment, AgentThoughtItem } from "./agent/types.ts";
-import { generateAgentPreviewPython, generateProjectPython } from "./script/soundGraphToPython.ts";
+import StudioModals, { type ActiveModalKind } from "../panels/StudioModals.vue";
+import {
+  defaultAgentModelSettings,
+  type AgentAttachment,
+  type AgentHistoryEntry,
+  type AgentModelSettings,
+  type AgentThoughtItem,
+} from "./agent/types.ts";
+import {
+  BOTTOM_DOCK_DEFAULT_HEIGHT,
+  clampAllDockSizes,
+  clampBottomDockHeight,
+  clampLeftDockWidth,
+  clampRightDockWidth,
+  defaultDockLayoutSizes,
+  LEFT_DOCK_DEFAULT_WIDTH,
+  RIGHT_DOCK_DEFAULT_WIDTH,
+  type DockLayoutSizes,
+} from "./layout/dockResize.ts";
+import { generateAgentPreviewPython } from "./script/soundGraphToPython.ts";
+import { COMBINED_PROJECT_PATH, PLAIN_PROJECT_PATH } from "./store/projectStore.ts";
 import { useStudio } from "./store/useStudio.ts";
 
 type LeftTab = "modules" | "layers" | "subgraphs" | "samples";
-type RightTab = "inspector" | "code" | "agent";
 type BottomTab = "events" | "monitor" | "timeline";
 
+const RECENT_STORAGE_KEY = "anae.recentPaths";
+const AGENT_SETTINGS_STORAGE_KEY = "anae.agentSettings";
+const LAYOUT_SIZES_STORAGE_KEY = "anae.layoutSizes";
+const DEFAULT_RECENT_PATHS: readonly string[] = [PLAIN_PROJECT_PATH, COMBINED_PROJECT_PATH];
+
 const previewPlayer = ref<HTMLAudioElement | null>(null);
+const importAudioInputRef = ref<HTMLInputElement | null>(null);
 const leftTab = ref<LeftTab>("modules");
-const rightTab = ref<RightTab>("inspector");
+const rightTab = ref<RightAgentTab>("thinking");
 const bottomTab = ref<BottomTab>("events");
 const bottomExpanded = ref(true);
+const activeModal = ref<ActiveModalKind>(null);
 
 // Center stage mode: Liquid Glass Draw / Script switcher
 const canvasMode = ref<CanvasViewMode>("draw");
-const scriptSubView = ref<ScriptSubView>("generated");
+const scriptViewSource = ref<"graph" | "agent">("graph");
 
 const studio = useStudio(previewPlayer);
 const {
   snapshot,
   theme,
-  selectedNode,
-  selectedDefinition,
-  selectedParameters,
-  selectedParameter,
   t,
   moduleLabel,
   moduleDefinitionFor,
-  toggleLocale,
+  setLocale,
+  setTheme,
   toggleTheme,
+  setStatusNote,
   selectNode,
-  selectParameter,
-  setParamInput,
+  setSelection,
+  toggleNodeSelection,
+  selectAllNodes,
+  clearSelection,
+  updateLocalPositions,
   setAgentPhase,
   createPlainProject,
-  openPlainProject,
-  openCombinedProject,
+  openProjectPath,
   saveProject,
-  reopenProject,
+  saveProjectAs,
+  importAudioFile,
   addModule,
-  applyParameter,
+  deleteNodes,
+  setNodesLocked,
+  toggleNodeLock,
+  copySelectedNodes,
+  pasteClipboard,
   commitNodeParameter,
   undoLastCommand,
   previewProject,
@@ -65,23 +97,190 @@ const {
   exportProject,
 } = studio;
 
-/* Pure frontend visual preview choreography:
- * 1) Click ActionButton at (x,y) -> canvas-scoped expanding wave -> breathing canvas halo
- *    + live Agent Thinking reasoning stream + 4-step workflow checklist
- * 2) Step 3 populates Agent's preview Python SDK script (`脚本 -> Agent 代码`)
- * 3) All steps done -> draft-ready (canvas halo stops breathing and holds steady awaiting approval)
- * 4) Human clicks Approve / Discard / Stop -> halo fades away completely (human takes over)
- */
+/* ── Recent Projects & Persisted Agent Model Settings ── */
+const recentPaths = ref<string[]>(
+  (() => {
+    try {
+      const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+          for (const sample of DEFAULT_RECENT_PATHS) {
+            if (!valid.includes(sample)) valid.push(sample);
+          }
+          return valid.slice(0, 6);
+        }
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    return [...DEFAULT_RECENT_PATHS];
+  })(),
+);
+
+function rememberRecentPath(path: string): void {
+  const trimmed = path.trim();
+  if (trimmed === "") return;
+  const next = [trimmed, ...recentPaths.value.filter((p) => p !== trimmed)].slice(0, 6);
+  recentPaths.value = next;
+  try {
+    window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+const agentSettings = ref<AgentModelSettings>(
+  (() => {
+    const fallback = defaultAgentModelSettings();
+    try {
+      const raw = window.localStorage.getItem(AGENT_SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AgentModelSettings>;
+        const mode =
+          parsed.mode === "manual" || parsed.mode === "agent" || parsed.mode === "advanced"
+            ? parsed.mode
+            : fallback.mode;
+        return {
+          mode,
+          provider: typeof parsed.provider === "string" ? (parsed.provider as AgentModelSettings["provider"]) : fallback.provider,
+          modelName: typeof parsed.modelName === "string" ? parsed.modelName : fallback.modelName,
+          apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+          baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+        };
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    return fallback;
+  })(),
+);
+
+function updateAgentSettings(patch: Partial<AgentModelSettings>): void {
+  agentSettings.value = { ...agentSettings.value, ...patch };
+  try {
+    window.localStorage.setItem(AGENT_SETTINGS_STORAGE_KEY, JSON.stringify(agentSettings.value));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+// Keep recent list synced when authoritative projectPath updates
+watch(
+  () => snapshot.value.authoritative.projectPath,
+  (path) => {
+    if (path) rememberRecentPath(path);
+  },
+);
+
+/* ── Desktop TopBar Liquid Glass Menus ── */
+const fileMenuItems = computed<readonly LiquidMenuItem[]>(() => {
+  const items: LiquidMenuItem[] = [
+    { id: "new", label: t("menu.file.new") },
+    { id: "open", label: t("menu.file.open") },
+  ];
+
+  recentPaths.value.forEach((path, idx) => {
+    items.push({
+      id: `recent:${path}`,
+      label: path,
+      active: snapshot.value.authoritative.projectPath === path,
+      ...(idx === 0 ? { dividerBefore: true, sectionTitle: t("menu.file.recent") } : {}),
+    });
+  });
+
+  items.push(
+    { id: "save", label: t("menu.file.save"), dividerBefore: true, disabled: snapshot.value.authoritative.sessionId === null },
+    { id: "saveAs", label: t("menu.file.saveAs"), disabled: snapshot.value.authoritative.sessionId === null },
+    { id: "importAudio", label: t("menu.file.importAudio"), dividerBefore: true, disabled: snapshot.value.authoritative.sessionId === null },
+  );
+  return items;
+});
+
+function onFileMenuSelect(itemId: string): void {
+  if (itemId === "new") {
+    createPlainProject();
+  } else if (itemId === "open") {
+    activeModal.value = "open";
+  } else if (itemId.startsWith("recent:")) {
+    const path = itemId.slice("recent:".length);
+    rememberRecentPath(path);
+    openProjectPath(path);
+  } else if (itemId === "save") {
+    saveProject();
+  } else if (itemId === "saveAs") {
+    activeModal.value = "saveAs";
+  } else if (itemId === "importAudio") {
+    importAudioInputRef.value?.click();
+  }
+}
+
+function handleOpenPathFromModal(path: string): void {
+  rememberRecentPath(path);
+  openProjectPath(path);
+}
+
+function handleSaveAsFromModal(path: string): void {
+  rememberRecentPath(path);
+  saveProjectAs(path);
+}
+
+function onImportAudioChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) {
+    importAudioFile(file);
+  }
+  input.value = "";
+}
+
+const exportMenuItems = computed<readonly LiquidMenuItem[]>(() => [
+  { id: "wav", label: t("topbar.export.audio") },
+  { id: "daw", label: t("topbar.export.daw"), badge: t("topbar.export.soon") },
+  { id: "runtime", label: t("topbar.export.runtime"), badge: t("topbar.export.soon") },
+]);
+
+function onExportMenuSelect(itemId: string): void {
+  if (itemId === "wav") {
+    exportProject();
+  } else if (itemId === "daw") {
+    setStatusNote(t("status.action.exportSoon", { target: t("topbar.export.daw") }));
+  } else if (itemId === "runtime") {
+    setStatusNote(t("status.action.exportSoon", { target: t("topbar.export.runtime") }));
+  }
+}
+
+const currentLocaleMeta = computed(
+  () => SUPPORTED_LOCALES.find((item) => item.id === snapshot.value.locale) ?? SUPPORTED_LOCALES[0]!,
+);
+
+const languageMenuItems = computed<readonly LiquidMenuItem[]>(() =>
+  SUPPORTED_LOCALES.map((loc) => ({
+    id: loc.id,
+    label: loc.label,
+    active: loc.id === snapshot.value.locale,
+  })),
+);
+
+function onLanguageSelect(itemId: string): void {
+  if (itemId === "zh-CN" || itemId === "ja-JP" || itemId === "en-US") {
+    setLocale(itemId as Locale);
+  }
+}
+
+/* ── Agent Visual Choreography (Centered Canvas Sweep-to-Halo + Right Panel Thinking Stream) ── */
 const agentButtonStatus = ref<ActionButtonStatus>("idle");
 const agentRunState = ref<AgentRunSummaryState>("idle");
 const agentPromptHistory = ref("");
 const agentAttachmentsHistory = ref<AgentAttachment[]>([]);
 const agentActiveStepIndex = ref(-1);
-const agentChatOpen = ref(false);
 const agentThinkingSeconds = ref(0);
 const agentGeneratedScript = ref("");
+const agentHistory = ref<AgentHistoryEntry[]>([]);
 const auraOrigin = ref<AuraOrigin | null>(null);
 
+let historyCounter = 0;
 let auraTimers: ReturnType<typeof setTimeout>[] = [];
 let thinkingClock: ReturnType<typeof setInterval> | null = null;
 let thinkingStartedAt = 0;
@@ -102,8 +301,12 @@ function stopThinkingClock(): void {
   }
 }
 
+const isAdvancedMode = computed(() => agentSettings.value.mode === "advanced");
+
 const agentSteps = computed<readonly AgentProgressStep[]>(() => {
-  const labels = [t("agent.step1"), t("agent.step2"), t("agent.step3"), t("agent.step4")];
+  const labels = isAdvancedMode.value
+    ? [t("agent.step1"), t("agent.step2"), t("agent.step3"), t("agent.step4"), t("agent.stepAdvanced")]
+    : [t("agent.step1"), t("agent.step2"), t("agent.step3"), t("agent.step4")];
   const idx = agentActiveStepIndex.value;
   const completedAll =
     agentRunState.value === "draft-ready" ||
@@ -120,7 +323,7 @@ const agentThoughts = computed<readonly AgentThoughtItem[]>(() => {
   const idx = agentActiveStepIndex.value;
   if (idx < 0 || agentRunState.value === "idle") return [];
 
-  const isZh = snapshot.value.locale === "zh-CN";
+  const loc = snapshot.value.locale;
   const graph = snapshot.value.authoritative.graph;
   const nodeCount = graph?.nodes.length ?? 0;
   const graphName = graph?.graphId ?? "untitled";
@@ -138,15 +341,23 @@ const agentThoughts = computed<readonly AgentThoughtItem[]>(() => {
 
   const items: AgentThoughtItem[] = [];
 
-  // Thought 1: Topology + Multimodal Input Analysis
   let detail0: string;
-  if (isZh) {
-    const parts = [`检查当前工程「${graphName}」（${nodeCount} 个节点）与服务端模块目录。`];
+  if (loc === "zh-CN") {
+    const parts = [`检查当前工程「${graphName}」（${nodeCount} 个节点）与模块库能力。`];
     if (images.length > 0) {
-      parts.push(`解析上传图片 ${images.map((i) => i.name).join("、")} 的材质张力与高频瞬态特征。`);
+      parts.push(`解析图片 ${images.map((i) => i.name).join("、")} 的材质张力与高频瞬态。`);
     }
     if (audios.length > 0) {
-      parts.push(`提取参考音频 ${audios.map((a) => a.name).join("、")} 的频谱重心与响度包络。`);
+      parts.push(`提取参考音频 ${audios.map((a) => a.name).join("、")} 的频谱重心与包络。`);
+    }
+    detail0 = parts.join(" ");
+  } else if (loc === "ja-JP") {
+    const parts = [`プロジェクト「${graphName}」（${nodeCount} ノード）とモジュール定義を確認しています。`];
+    if (images.length > 0) {
+      parts.push(`画像 ${images.map((i) => i.name).join("、")} の質感とトランジェント特徴を解析。`);
+    }
+    if (audios.length > 0) {
+      parts.push(`参照音声 ${audios.map((a) => a.name).join("、")} のスペクトルとエンベロープを抽出。`);
     }
     detail0 = parts.join(" ");
   } else {
@@ -159,55 +370,105 @@ const agentThoughts = computed<readonly AgentThoughtItem[]>(() => {
     }
     detail0 = parts.join(" ");
   }
+
   items.push({
     id: "thought-0",
-    title: isZh ? "上下文与多模态感知" : "Context & Multimodal Perception",
+    title: loc === "zh-CN" ? "上下文与多模态感知" : loc === "ja-JP" ? "コンテキスト・マルチモーダル解析" : "Context & Multimodal Perception",
     detail: detail0,
     status: statusFor(0),
   });
 
-  // Thought 2: SoundPlan Design
   if (idx >= 1 || completedAll) {
     items.push({
       id: "thought-1",
-      title: isZh ? "声学分层与 SoundPlan 规划" : "SoundPlan & Layer Design",
-      detail: isZh
-        ? "拆分「白噪声滤波空气感层 + 双算子 FM 金属核心层」，通过 LFO 控制调制增益构建呼吸脉冲曲线。"
-        : "Splitting texture into filtered white-noise air layer + 2-op FM metallic core, modulated by a 1.4 Hz LFO for breathing pulse.",
+      title: loc === "zh-CN" ? "声学分层与 SoundPlan 规划" : loc === "ja-JP" ? "音響レイヤーと SoundPlan 設計" : "SoundPlan & Layer Design",
+      detail:
+        loc === "zh-CN"
+          ? "拆分白噪声空气感层与双算子 FM 金属核心层，通过 LFO 调制构建呼吸脉冲包络。"
+          : loc === "ja-JP"
+            ? "ホワイトノイズの空気感レイヤーと 2-op FM 金属コア層に分離し、LFO 変調でパルス感を設計します。"
+            : "Splitting texture into filtered white-noise air layer + 2-op FM metallic core, modulated by a 1.4 Hz LFO.",
       status: statusFor(1),
     });
   }
 
-  // Thought 3: Python SDK Synthesis Authoring
   if (idx >= 2 || completedAll) {
     items.push({
       id: "thought-2",
-      title: isZh ? "编写 Python SDK 合成脚本" : "Authoring Python SDK Graph",
-      detail: isZh
-        ? '调用 graph.add("anae.white-noise") / anae.lowpass / anae.fm / anae.mixer 并连接至 output，可切换顶部「脚本」视图查看完整代码。'
-        : 'Constructing graph.add("anae.white-noise"), anae.lowpass, anae.fm, and anae.mixer routed to output; inspect full script in the Script tab.',
+      title: loc === "zh-CN" ? "编写 Python 合成脚本" : loc === "ja-JP" ? "Python 合成スクリプト生成" : "Authoring Python SDK Graph",
+      detail:
+        loc === "zh-CN"
+          ? '构建 anae.white-noise / anae.lowpass / anae.fm / anae.mixer 节点链，可点击「查看脚本」检视代码。'
+          : loc === "ja-JP"
+            ? 'anae.white-noise / anae.lowpass / anae.fm / anae.mixer を接続。「スクリプトを見る」で確認できます。'
+            : 'Constructing anae.white-noise, anae.lowpass, anae.fm, and anae.mixer routed to output.',
       status: statusFor(2),
     });
   }
 
-  // Thought 4: Draft Verification
   if (idx >= 3 || completedAll) {
     items.push({
       id: "thought-3",
-      title: isZh ? "草稿试听与峰值安全校验" : "Draft Verification & Headroom Check",
-      detail: isZh
-        ? "确认主输出增益 ≤ 0.42 避免削波，草稿图与脚本已就绪，光环已静止并交回人工审批。"
-        : "Verified output headroom (gain 0.42, no clipping). Draft graph and Python script are ready for human approval.",
+      title: loc === "zh-CN" ? "草稿渲染与峰值安全校验" : loc === "ja-JP" ? "ドラフト試聴・ヘッドルーム検証" : "Draft Verification & Headroom Check",
+      detail:
+        loc === "zh-CN"
+          ? "确认输出增益余量安全无削波，草稿图与脚本已就绪。"
+          : loc === "ja-JP"
+            ? "出力ゲインのクリッピング回避を確認しました。ドラフトが準備完了です。"
+            : "Verified output headroom (gain 0.42, no clipping). Draft graph and script are ready.",
       status: statusFor(3),
+    });
+  }
+
+  if (isAdvancedMode.value && (idx >= 4 || completedAll)) {
+    items.push({
+      id: "thought-4",
+      title: loc === "zh-CN" ? "CLAP 听感评价与迭代优化" : loc === "ja-JP" ? "CLAP 音質評価・反復最適化" : "CLAP Evaluation & Optimizer Loop",
+      detail:
+        loc === "zh-CN"
+          ? "已结合 CLAP 语义相似度微调滤波截止频率与 FM 调制深度，准备交回审批。"
+          : loc === "ja-JP"
+            ? "CLAP 類似度に基づきフィルターカットオフと FM 変調深度を微調整しました。"
+            : "Refined cutoff frequency and FM index against CLAP audio-text similarity before handing back for approval.",
+      status: statusFor(4),
     });
   }
 
   return items;
 });
 
-const livePythonPreviewSnippet = computed(() =>
-  generateProjectPython(snapshot.value.authoritative.graph, snapshot.value.authoritative.modules),
-);
+function statusLabelFor(state: AgentRunSummaryState): string {
+  if (state === "approved") return t("agent.stateApproved");
+  if (state === "discarded") return t("agent.stateDiscarded");
+  if (state === "cancelled") return t("agent.stateCancelled");
+  return t("agent.stateDraftReady");
+}
+
+function archiveCurrentTurnIfFinished(): void {
+  if (
+    agentRunState.value === "approved" ||
+    agentRunState.value === "discarded" ||
+    agentRunState.value === "cancelled"
+  ) {
+    historyCounter += 1;
+    agentHistory.value = [
+      ...agentHistory.value,
+      {
+        id: `turn-${historyCounter}`,
+        prompt: agentPromptHistory.value,
+        attachments: [...agentAttachmentsHistory.value],
+        mode: agentSettings.value.mode,
+        thoughts: agentThoughts.value.map((item) => ({ ...item, status: "done" })),
+        elapsedSeconds: agentThinkingSeconds.value,
+        statusLabel: statusLabelFor(agentRunState.value),
+      },
+    ];
+    agentAttachmentsHistory.value = [];
+  } else {
+    revokeAttachments(agentAttachmentsHistory.value);
+    agentAttachmentsHistory.value = [];
+  }
+}
 
 function clearAuraTimers(): void {
   for (const timer of auraTimers) clearTimeout(timer);
@@ -241,13 +502,31 @@ function discardAgentFxPreview(): void {
   setAgentPhase("idle");
 }
 
-function openAgentScriptView(): void {
-  scriptSubView.value = "agent";
-  canvasMode.value = "script";
+function clearAgentPanel(): void {
+  clearAuraTimers();
+  for (const entry of agentHistory.value) {
+    revokeAttachments(entry.attachments);
+  }
+  revokeAttachments(agentAttachmentsHistory.value);
+  agentHistory.value = [];
+  agentAttachmentsHistory.value = [];
+  agentPromptHistory.value = "";
+  agentGeneratedScript.value = "";
+  agentActiveStepIndex.value = -1;
+  agentRunState.value = "idle";
+  agentButtonStatus.value = "idle";
+  setAgentPhase("idle");
 }
 
-function openGeneratedScriptView(): void {
-  scriptSubView.value = "generated";
+function onCanvasModeChange(mode: CanvasViewMode): void {
+  if (mode === "script") {
+    scriptViewSource.value = "graph";
+  }
+  canvasMode.value = mode;
+}
+
+function openAgentScriptView(): void {
+  scriptViewSource.value = "agent";
   canvasMode.value = "script";
 }
 
@@ -262,7 +541,7 @@ function triggerAgentFxPreview(payload?: {
   }
 
   clearAuraTimers();
-  revokeAttachments(agentAttachmentsHistory.value);
+  archiveCurrentTurnIfFinished();
 
   const nextAttachments = payload?.attachments ? [...payload.attachments] : [];
   agentAttachmentsHistory.value = nextAttachments;
@@ -276,9 +555,11 @@ function triggerAgentFxPreview(payload?: {
         ? t("agent.attachDefaultPrompt")
         : t("agent.defaultPrompt");
 
+  // Surface live thinking stream immediately in the Right Panel while Canvas plays Sweep-to-Halo unobstructed
+  rightTab.value = "thinking";
+
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  // Brief unobstructed window so the user clearly sees the Sweep wave & stardust cross the Canvas into the halo
-  agentChatOpen.value = reducedMotion;
+  const advanced = isAdvancedMode.value;
   agentRunState.value = "working";
   agentButtonStatus.value = "pending";
   agentActiveStepIndex.value = 0;
@@ -297,18 +578,10 @@ function triggerAgentFxPreview(payload?: {
     }, reducedMotion ? 20 : 240),
   );
 
-  if (!reducedMotion) {
-    auraTimers.push(
-      setTimeout(() => {
-        agentChatOpen.value = true;
-      }, 860),
-    );
-  }
-
   auraTimers.push(
     setTimeout(() => {
       agentActiveStepIndex.value = 1;
-    }, 1350),
+    }, 1200),
   );
 
   auraTimers.push(
@@ -319,46 +592,172 @@ function triggerAgentFxPreview(payload?: {
         agentAttachmentsHistory.value,
         snapshot.value.authoritative.graph,
       );
-    }, 2500),
+    }, 2350),
   );
 
   auraTimers.push(
     setTimeout(() => {
       agentActiveStepIndex.value = 3;
-    }, 3700),
+    }, 3500),
   );
+
+  if (advanced) {
+    auraTimers.push(
+      setTimeout(() => {
+        agentActiveStepIndex.value = 4;
+      }, 4500),
+    );
+  }
 
   auraTimers.push(
     setTimeout(() => {
       stopThinkingClock();
       agentThinkingSeconds.value = Math.max(0.1, (performance.now() - thinkingStartedAt) / 1000);
-      agentActiveStepIndex.value = 4;
+      agentActiveStepIndex.value = advanced ? 5 : 4;
       agentRunState.value = "draft-ready";
       agentButtonStatus.value = "success";
       setAgentPhase("draft-ready");
-    }, 4900),
+    }, advanced ? 5600 : 4600),
   );
 }
 
+/* ── Resizable Docks (Clamped to Baseline Minimums: Left >= 248, Right >= 316, Bottom >= 190) ── */
+type ActiveResizer = "left" | "right" | "bottom" | null;
+
+const dockSizes = ref<DockLayoutSizes>(
+  (() => {
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+    try {
+      const raw = window.localStorage.getItem(LAYOUT_SIZES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<DockLayoutSizes>;
+        return clampAllDockSizes(parsed, vw, vh);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    return defaultDockLayoutSizes();
+  })(),
+);
+
+const activeResizer = ref<ActiveResizer>(null);
+let resizeDrag: {
+  axis: Exclude<ActiveResizer, null>;
+  pointerId: number;
+  startCoord: number;
+  startSize: number;
+} | null = null;
+
+function persistDockSizes(): void {
+  try {
+    window.localStorage.setItem(LAYOUT_SIZES_STORAGE_KEY, JSON.stringify(dockSizes.value));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function startDockResize(axis: Exclude<ActiveResizer, null>, event: PointerEvent): void {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const handle = event.currentTarget as HTMLElement | null;
+  handle?.setPointerCapture(event.pointerId);
+  activeResizer.value = axis;
+  resizeDrag = {
+    axis,
+    pointerId: event.pointerId,
+    startCoord: axis === "bottom" ? event.clientY : event.clientX,
+    startSize:
+      axis === "left"
+        ? dockSizes.value.leftWidth
+        : axis === "right"
+          ? dockSizes.value.rightWidth
+          : dockSizes.value.bottomHeight,
+  };
+}
+
+function moveDockResize(event: PointerEvent): void {
+  if (resizeDrag === null || event.pointerId !== resizeDrag.pointerId) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  if (resizeDrag.axis === "left") {
+    const delta = event.clientX - resizeDrag.startCoord;
+    const nextLeft = clampLeftDockWidth(resizeDrag.startSize + delta, vw, dockSizes.value.rightWidth);
+    dockSizes.value = { ...dockSizes.value, leftWidth: nextLeft };
+  } else if (resizeDrag.axis === "right") {
+    const delta = resizeDrag.startCoord - event.clientX;
+    const nextRight = clampRightDockWidth(resizeDrag.startSize + delta, vw, dockSizes.value.leftWidth);
+    dockSizes.value = { ...dockSizes.value, rightWidth: nextRight };
+  } else {
+    const delta = resizeDrag.startCoord - event.clientY;
+    const nextBottom = clampBottomDockHeight(resizeDrag.startSize + delta, vh);
+    dockSizes.value = { ...dockSizes.value, bottomHeight: nextBottom };
+  }
+}
+
+function finishDockResize(event: PointerEvent): void {
+  if (resizeDrag === null || event.pointerId !== resizeDrag.pointerId) return;
+  const handle = event.currentTarget as HTMLElement | null;
+  if (handle !== null && handle.hasPointerCapture(event.pointerId)) {
+    handle.releasePointerCapture(event.pointerId);
+  }
+  resizeDrag = null;
+  activeResizer.value = null;
+  persistDockSizes();
+}
+
+function resetDockSize(axis: Exclude<ActiveResizer, null>): void {
+  if (axis === "left") {
+    dockSizes.value = { ...dockSizes.value, leftWidth: LEFT_DOCK_DEFAULT_WIDTH };
+  } else if (axis === "right") {
+    dockSizes.value = { ...dockSizes.value, rightWidth: RIGHT_DOCK_DEFAULT_WIDTH };
+  } else {
+    dockSizes.value = { ...dockSizes.value, bottomHeight: BOTTOM_DOCK_DEFAULT_HEIGHT };
+  }
+  persistDockSizes();
+}
+
+function onWindowResize(): void {
+  dockSizes.value = clampAllDockSizes(dockSizes.value, window.innerWidth, window.innerHeight);
+}
+
+const mainGridStyle = computed(() => ({
+  gridTemplateColumns: `${dockSizes.value.leftWidth}px minmax(0, 1fr) ${dockSizes.value.rightWidth}px`,
+}));
+
+const bottomDockStyle = computed(() =>
+  bottomExpanded.value ? { height: `${dockSizes.value.bottomHeight}px` } : undefined,
+);
+
+function onGlobalKeyDown(event: KeyboardEvent): void {
+  if (event.key === "Escape" && activeModal.value !== null) {
+    activeModal.value = null;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onGlobalKeyDown);
+  window.addEventListener("resize", onWindowResize);
+});
+
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onGlobalKeyDown);
+  window.removeEventListener("resize", onWindowResize);
   clearAuraTimers();
+  for (const entry of agentHistory.value) {
+    revokeAttachments(entry.attachments);
+  }
   revokeAttachments(agentAttachmentsHistory.value);
 });
 
-const leftTabOptions = computed<readonly SegmentedTabOption[]>(() => [
+const leftTabOptions = computed<readonly LiquidGlassTabOption[]>(() => [
   { id: "modules", label: t("dock.left.modules") },
   { id: "layers", label: t("dock.left.layers") },
   { id: "subgraphs", label: t("dock.left.subgraphs") },
   { id: "samples", label: t("dock.left.samples") },
 ]);
 
-const rightTabOptions = computed<readonly SegmentedTabOption[]>(() => [
-  { id: "inspector", label: t("dock.right.inspector") },
-  { id: "code", label: t("dock.right.code") },
-  { id: "agent", label: t("dock.right.agent") },
-]);
-
-const bottomTabOptions = computed<readonly SegmentedTabOption[]>(() => [
+const bottomTabOptions = computed<readonly LiquidGlassTabOption[]>(() => [
   { id: "events", label: t("dock.bottom.events"), badge: String(snapshot.value.events.length) },
   { id: "monitor", label: t("dock.bottom.monitor") },
   { id: "timeline", label: t("dock.bottom.timeline") },
@@ -371,35 +770,42 @@ function onBottomTabSelect(id: string): void {
 </script>
 
 <template>
-  <div class="studio-shell">
-    <!-- Zone 1: Floating Frosted TopBar -->
+  <div
+    class="studio-shell"
+    :class="{
+      'is-resizing-col': activeResizer === 'left' || activeResizer === 'right',
+      'is-resizing-row': activeResizer === 'bottom',
+    }"
+  >
+    <!-- Zone 1: Desktop TopBar (File / Settings / Plugins / About | Transport + Export | Theme | Language) -->
     <header class="studio-topbar">
-      <div class="topbar-group brand-group">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <strong class="brand-title">{{ t("app.title") }}</strong>
-        <span class="brand-badge">{{ t("app.badge") }}</span>
-      </div>
+      <div class="topbar-left">
+        <div class="brand-group">
+          <BrandLogo :height="20" />
+          <span class="brand-sep" aria-hidden="true"></span>
+          <strong class="brand-title">{{ t("app.title") }}</strong>
+        </div>
 
-      <div class="topbar-cluster">
-        <button id="new-plain" type="button" :disabled="snapshot.ephemeral.busy" @click="createPlainProject">
-          {{ t("topbar.newPlain") }}
-        </button>
-        <button id="open-plain" type="button" :disabled="snapshot.ephemeral.busy" @click="openPlainProject">
-          {{ t("topbar.openPlain") }}
-        </button>
-        <button id="open-combined" type="button" :disabled="snapshot.ephemeral.busy" @click="openCombinedProject">
-          {{ t("topbar.openCombined") }}
-        </button>
-        <span class="topbar-divider" aria-hidden="true"></span>
-        <button id="save" type="button" :disabled="snapshot.ephemeral.busy" @click="saveProject">
-          {{ t("topbar.save") }}
-        </button>
-        <button id="reopen" type="button" :disabled="snapshot.ephemeral.busy" @click="reopenProject">
-          {{ t("topbar.reopen") }}
-        </button>
-        <button id="undo" type="button" :disabled="snapshot.ephemeral.busy" @click="undoLastCommand">
-          {{ t("topbar.undo") }}
-        </button>
+        <nav class="menu-bar" aria-label="Application menu">
+          <LiquidGlassMenu
+            variant="dropdown"
+            align="left"
+            :min-width="216"
+            :label="t('menu.file')"
+            :items="fileMenuItems"
+            :disabled="snapshot.ephemeral.busy"
+            @select="onFileMenuSelect"
+          />
+          <button id="menu-settings" type="button" class="menu-btn" @click="activeModal = 'settings'">
+            {{ t("menu.settings") }}
+          </button>
+          <button id="menu-plugins" type="button" class="menu-btn" @click="activeModal = 'plugins'">
+            {{ t("menu.plugins") }}
+          </button>
+          <button id="menu-about" type="button" class="menu-btn" @click="activeModal = 'about'">
+            {{ t("menu.about") }}
+          </button>
+        </nav>
       </div>
 
       <div class="topbar-cluster transport-cluster">
@@ -410,29 +816,82 @@ function onBottomTabSelect(id: string): void {
         <button id="stop" type="button" @click="stopPreview">
           ■ {{ t("topbar.stop") }}
         </button>
-        <button id="export" type="button" :disabled="snapshot.ephemeral.busy" @click="exportProject">
-          {{ t("topbar.exportWav") }}
-        </button>
+        <span class="topbar-divider" aria-hidden="true"></span>
+        <LiquidGlassMenu
+          variant="select"
+          align="left"
+          :min-width="206"
+          :label="t('topbar.export')"
+          :items="exportMenuItems"
+          :disabled="snapshot.ephemeral.busy"
+          @select="onExportMenuSelect"
+        />
       </div>
 
-      <div class="topbar-cluster utility-cluster">
-        <button type="button" class="btn-ghost" @click="toggleTheme">
-          {{ theme === "dark" ? t("topbar.themeDark") : t("topbar.themeLight") }}
+      <!-- Independent Utility Controls: Theme Toggle + Globe Language Liquid Glass Dropdown -->
+      <div class="topbar-right">
+        <button id="theme-toggle" type="button" class="util-btn" @click="toggleTheme">
+          <svg v-if="theme === 'light'" class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" />
+            <path
+              d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"
+              stroke="currentColor"
+              stroke-width="1.35"
+              stroke-linecap="round"
+            />
+          </svg>
+          <svg v-else class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M12.9 10.2A5.2 5.2 0 0 1 5.8 3.1a5.3 5.3 0 1 0 7.1 7.1Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>{{ theme === "dark" ? t("topbar.themeDark") : t("topbar.themeLight") }}</span>
         </button>
-        <button type="button" class="btn-ghost" @click="toggleLocale">
-          {{ t("topbar.langToggle") }}
-        </button>
+
+        <LiquidGlassMenu
+          variant="dropdown"
+          align="right"
+          :min-width="148"
+          :label="currentLocaleMeta.shortLabel"
+          :aria-label="t('topbar.languageAria')"
+          :items="languageMenuItems"
+          @select="onLanguageSelect"
+        >
+          <template #icon>
+            <svg class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.35" />
+              <ellipse cx="8" cy="8" rx="2.8" ry="6" stroke="currentColor" stroke-width="1.25" />
+              <path d="M2.4 6h11.2M2.4 10h11.2" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+          </template>
+        </LiquidGlassMenu>
       </div>
     </header>
 
-    <!-- Middle Workbench: Left Dock / Center Canvas / Right Dock -->
-    <div class="studio-main">
+    <!-- Hidden Audio File Input for File -> Import Audio -->
+    <input
+      ref="importAudioInputRef"
+      type="file"
+      accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a"
+      class="sr-hidden"
+      @change="onImportAudioChange"
+    />
+
+    <!-- Balanced 3-Column Resizable Workbench: Categorized Left Dock | Centered Canvas | Right Agent Dock -->
+    <div class="studio-main" :style="mainGridStyle">
       <!-- Zone 2: Left Dock -->
       <aside class="studio-dock dock-left">
         <div class="dock-header">
-          <LiquidSegmentedTabs
+          <LiquidGlassTabs
+            compact
             :model-value="leftTab"
             :options="leftTabOptions"
+            :dark="theme === 'dark'"
+            :surface-hex="theme === 'dark' ? '#13151b' : '#f1f3f8'"
+            :max-width="dockSizes.leftWidth - 20"
             aria-label="Left workspace panels"
             @update:model-value="(id) => (leftTab = id as LeftTab)"
           />
@@ -452,154 +911,147 @@ function onBottomTabSelect(id: string): void {
             phase="P3"
             :badge-text="t('placeholder.badge', { phase: 'P3' })"
             :title="t('placeholder.layers.title')"
-            :description="t('placeholder.layers.desc')"
           />
           <ReservedPanel
             v-else-if="leftTab === 'subgraphs'"
             phase="P3"
             :badge-text="t('placeholder.badge', { phase: 'P3' })"
             :title="t('placeholder.subgraphs.title')"
-            :description="t('placeholder.subgraphs.desc')"
           />
           <ReservedPanel
             v-else
             phase="P3"
             :badge-text="t('placeholder.badge', { phase: 'P3' })"
             :title="t('placeholder.samples.title')"
-            :description="t('placeholder.samples.desc')"
           />
         </div>
       </aside>
 
-      <!-- Zone 3: Center Canvas & Script Stage (hosts Canvas-Scoped Aura) -->
+      <!-- Zone 3: Centered Canvas & Script Stage -->
       <main class="studio-center">
         <CanvasStage
           :graph="snapshot.authoritative.graph"
           :modules="snapshot.authoritative.modules"
           :selected-node-id="snapshot.ephemeral.selectedNodeId"
+          :selected-node-ids="snapshot.ephemeral.selectedNodeIds"
+          :local-positions="snapshot.ephemeral.localPositions"
+          :local-locked-ids="snapshot.ephemeral.localLockedIds"
+          :has-clipboard="snapshot.ephemeral.hasClipboard"
+          :busy="snapshot.ephemeral.busy"
           :playing="snapshot.animation.playing"
           :dark="theme === 'dark'"
           :canvas-mode="canvasMode"
-          :script-sub-view="scriptSubView"
+          :show-agent-bar="agentSettings.mode !== 'manual'"
+          :script-view-source="scriptViewSource"
           :agent-phase="snapshot.animation.agentPhase"
           :aura-origin="auraOrigin"
           :agent-button-status="agentButtonStatus"
-          :agent-run-state="agentRunState"
-          :agent-prompt-history="agentPromptHistory"
-          :agent-attachments-history="agentAttachmentsHistory"
-          :agent-thoughts="agentThoughts"
-          :agent-thinking-seconds="agentThinkingSeconds"
           :agent-generated-script="agentGeneratedScript"
-          :agent-steps="agentSteps"
-          :agent-chat-open="agentChatOpen"
           :t="t"
           :module-label="moduleLabel"
           :module-definition-for="moduleDefinitionFor"
           @select-node="selectNode"
-          @update:canvas-mode="(mode) => (canvasMode = mode)"
-          @update:script-sub-view="(view) => (scriptSubView = view)"
+          @set-selection="setSelection"
+          @toggle-node-selection="toggleNodeSelection"
+          @select-all="selectAllNodes"
+          @clear-selection="clearSelection"
+          @update-positions="updateLocalPositions"
+          @commit-parameter="commitNodeParameter"
+          @delete-nodes="deleteNodes"
+          @set-nodes-locked="setNodesLocked"
+          @toggle-node-lock="toggleNodeLock"
+          @copy-selection="copySelectedNodes"
+          @paste-selection="pasteClipboard"
+          @undo="undoLastCommand"
+          @update:canvas-mode="onCanvasModeChange"
           @trigger-agent-preview="triggerAgentFxPreview"
-          @stop-agent-preview="stopAgentFxPreview"
-          @approve-agent-preview="approveAgentFxPreview"
-          @discard-agent-preview="discardAgentFxPreview"
-          @close-agent-chat="agentChatOpen = false"
-          @view-agent-script="openAgentScriptView"
         />
       </main>
 
-      <!-- Zone 4: Right Dock -->
-      <aside class="studio-dock dock-right">
-        <div class="dock-header">
-          <LiquidSegmentedTabs
-            :model-value="rightTab"
-            :options="rightTabOptions"
-            aria-label="Right inspector and collaboration panels"
-            @update:model-value="(id) => (rightTab = id as RightTab)"
-          />
-        </div>
+      <!-- Zone 4: Right Dock (2 Tabs: Thinking Process & Chat History | Model Settings) -->
+      <AgentRightPanel
+        :active-tab="rightTab"
+        :dark="theme === 'dark'"
+        :max-tab-width="dockSizes.rightWidth - 20"
+        :settings="agentSettings"
+        :history="agentHistory"
+        :prompt="agentPromptHistory"
+        :attachments="agentAttachmentsHistory"
+        :thoughts="agentThoughts"
+        :thinking-seconds="agentThinkingSeconds"
+        :has-agent-script="agentGeneratedScript.length > 0"
+        :run-state="agentRunState"
+        :steps="agentSteps"
+        :t="t"
+        @update:active-tab="(tab) => (rightTab = tab)"
+        @update-settings="updateAgentSettings"
+        @stop="stopAgentFxPreview"
+        @approve="approveAgentFxPreview"
+        @discard="discardAgentFxPreview"
+        @clear="clearAgentPanel"
+        @view-agent-script="openAgentScriptView"
+      />
 
-        <div class="dock-body">
-          <InspectorPanel
-            v-if="rightTab === 'inspector'"
-            :node="selectedNode"
-            :definition="selectedDefinition"
-            :parameters="selectedParameters"
-            :selected-parameter="selectedParameter"
-            :selected-parameter-id="snapshot.ephemeral.selectedParameterId"
-            :param-input="snapshot.ephemeral.paramInput"
-            :busy="snapshot.ephemeral.busy"
-            :dark="theme === 'dark'"
-            :t="t"
-            :module-label="moduleLabel"
-            @select-parameter="selectParameter"
-            @update-input="setParamInput"
-            @apply="applyParameter"
-            @commit-parameter="commitNodeParameter"
-          />
-          <ReservedPanel
-            v-else-if="rightTab === 'code'"
-            phase="P4"
-            :badge-text="t('placeholder.badge', { phase: 'P4' })"
-            :title="t('placeholder.code.title')"
-            :description="t('placeholder.code.desc')"
-            :preview-tabs="[
-              t('placeholder.code.tabGenerated'),
-              t('placeholder.code.tabUser'),
-              t('placeholder.code.tabAgent'),
-            ]"
-          >
-            <div class="code-mini-preview">
-              <pre class="code-mini-pre"><code>{{ livePythonPreviewSnippet }}</code></pre>
-              <button type="button" class="open-script-btn" @click="openGeneratedScriptView">
-                {{ t("script.openInStage") }}
-              </button>
-            </div>
-          </ReservedPanel>
-          <ReservedPanel
-            v-else
-            phase="P4"
-            :badge-text="t('placeholder.badge', { phase: 'P4' })"
-            :title="t('placeholder.agent.title')"
-            :description="t('placeholder.agent.desc')"
-          >
-            <div class="agent-fx-demo">
-              <p class="agent-fx-note">{{ t("agent.previewHint") }}</p>
-              <AgentProgressCard
-                v-if="agentRunState !== 'idle'"
-                compact
-                :prompt="agentPromptHistory"
-                :attachments="agentAttachmentsHistory"
-                :thoughts="agentThoughts"
-                :thinking-seconds="agentThinkingSeconds"
-                :has-agent-script="agentGeneratedScript.length > 0"
-                :run-state="agentRunState"
-                :steps="agentSteps"
-                :t="t"
-                @stop="stopAgentFxPreview"
-                @approve="approveAgentFxPreview"
-                @discard="discardAgentFxPreview"
-                @close="agentRunState = 'idle'"
-                @view-agent-script="openAgentScriptView"
-              />
-              <LiquidActionButton
-                :label="t('agent.send')"
-                :pending-label="t('agent.working')"
-                :success-label="t('agent.ready')"
-                :status="agentButtonStatus"
-                @click="(origin) => triggerAgentFxPreview({ origin })"
-              />
-            </div>
-          </ReservedPanel>
-        </div>
-      </aside>
+      <!-- Draggable Vertical Splitters (Left & Right Docks) -->
+      <div
+        class="dock-resizer dock-resizer-col"
+        :class="{ active: activeResizer === 'left' }"
+        data-resizer="left"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize left dock"
+        :style="{ left: `${dockSizes.leftWidth - 4}px` }"
+        @pointerdown="startDockResize('left', $event)"
+        @pointermove="moveDockResize"
+        @pointerup="finishDockResize"
+        @pointercancel="finishDockResize"
+        @dblclick="resetDockSize('left')"
+      ></div>
+
+      <div
+        class="dock-resizer dock-resizer-col"
+        :class="{ active: activeResizer === 'right' }"
+        data-resizer="right"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize right dock"
+        :style="{ right: `${dockSizes.rightWidth - 4}px` }"
+        @pointerdown="startDockResize('right', $event)"
+        @pointermove="moveDockResize"
+        @pointerup="finishDockResize"
+        @pointercancel="finishDockResize"
+        @dblclick="resetDockSize('right')"
+      ></div>
     </div>
 
-    <!-- Zone 5: Collapsible Bottom Dock -->
-    <section class="studio-bottom-dock" :class="{ collapsed: !bottomExpanded }">
+    <!-- Zone 5: Collapsible & Resizable Bottom Dock -->
+    <section
+      class="studio-bottom-dock"
+      :class="{ collapsed: !bottomExpanded }"
+      :style="bottomDockStyle"
+    >
+      <div
+        v-if="bottomExpanded"
+        class="dock-resizer dock-resizer-row"
+        :class="{ active: activeResizer === 'bottom' }"
+        data-resizer="bottom"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize bottom dock"
+        @pointerdown="startDockResize('bottom', $event)"
+        @pointermove="moveDockResize"
+        @pointerup="finishDockResize"
+        @pointercancel="finishDockResize"
+        @dblclick="resetDockSize('bottom')"
+      ></div>
+
       <div class="bottom-dock-bar">
-        <LiquidSegmentedTabs
+        <LiquidGlassTabs
+          compact
           :model-value="bottomTab"
           :options="bottomTabOptions"
+          :dark="theme === 'dark'"
+          :surface-hex="theme === 'dark' ? '#13151b' : '#f1f3f8'"
           aria-label="Bottom diagnostic and audio panels"
           @update:model-value="onBottomTabSelect"
         />
@@ -621,14 +1073,12 @@ function onBottomTabSelect(id: string): void {
           phase="P2"
           :badge-text="t('placeholder.badge', { phase: 'P2' })"
           :title="t('placeholder.monitor.title')"
-          :description="t('placeholder.monitor.desc')"
         />
         <ReservedPanel
           v-else
           phase="P3"
           :badge-text="t('placeholder.badge', { phase: 'P3' })"
           :title="t('placeholder.timeline.title')"
-          :description="t('placeholder.timeline.desc')"
         />
       </div>
     </section>
@@ -663,6 +1113,24 @@ function onBottomTabSelect(id: string): void {
       <span v-else id="error" class="status-error-empty"></span>
     </footer>
 
+    <!-- Studio Modals (Open / Save As / General+Model Settings / Plugins / About) -->
+    <StudioModals
+      :kind="activeModal"
+      :recent-paths="recentPaths"
+      :current-path="snapshot.authoritative.projectPath"
+      :module-count="snapshot.authoritative.modules.length"
+      :theme="theme"
+      :locale="snapshot.locale"
+      :model-settings="agentSettings"
+      :t="t"
+      @close="activeModal = null"
+      @open-path="handleOpenPathFromModal"
+      @save-as="handleSaveAsFromModal"
+      @set-theme="setTheme"
+      @set-locale="setLocale"
+      @update-model-settings="updateAgentSettings"
+    />
+
     <!-- Hidden browser audio element managed exclusively by PreviewController -->
     <audio id="preview-player" ref="previewPlayer" preload="none"></audio>
   </div>
@@ -680,12 +1148,24 @@ function onBottomTabSelect(id: string): void {
   color: var(--anae-text-primary);
 }
 
-/* Zone 1: TopBar */
+.sr-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Zone 1: Desktop TopBar (3-column grid so Transport+Export sits at exact 50% horizontal center) */
 .studio-topbar {
-  display: flex;
+  position: relative;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   min-height: var(--anae-topbar-height);
   padding: 6px 14px;
   border-bottom: 1px solid var(--anae-border-subtle);
@@ -693,28 +1173,29 @@ function onBottomTabSelect(id: string): void {
   box-shadow: var(--anae-glass-rim-subtle);
   backdrop-filter: var(--anae-glass-blur);
   flex: 0 0 auto;
-  overflow-x: auto;
+  overflow: visible;
 }
 
-.topbar-group {
+.topbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
+  min-width: 0;
+  justify-self: start;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   flex-shrink: 0;
 }
 
-.brand-mark {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    var(--anae-signal-audio),
-    var(--anae-signal-control),
-    var(--anae-signal-event),
-    var(--anae-signal-audio)
-  );
-  box-shadow: 0 0 12px rgba(50, 145, 255, 0.65);
+.brand-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--anae-border-default);
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -722,38 +1203,49 @@ function onBottomTabSelect(id: string): void {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
-.brand-badge {
-  padding: 2px 8px;
-  border-radius: var(--anae-radius-pill);
-  border: 1px solid var(--anae-border-subtle);
-  background: var(--anae-bg-control);
-  color: var(--anae-text-muted);
-  font-family: var(--anae-font-mono);
-  font-size: 10px;
+.menu-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .topbar-cluster {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px;
+  gap: 4px;
+  padding: 3px 4px;
   border-radius: var(--anae-radius-pill);
   border: 1px solid var(--anae-border-subtle);
   background: var(--anae-bg-well);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
   flex-shrink: 0;
+}
+
+.transport-cluster {
+  justify-self: center;
 }
 
 .topbar-divider {
   width: 1px;
   height: 14px;
-  margin: 0 3px;
+  margin: 0 2px;
   background: var(--anae-border-subtle);
 }
 
-.studio-topbar button {
+.topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.menu-btn,
+.topbar-cluster > button,
+.util-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -768,35 +1260,60 @@ function onBottomTabSelect(id: string): void {
   transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.studio-topbar button:hover:not(:disabled) {
+.util-btn {
+  border-color: var(--anae-border-subtle);
+  background: var(--anae-bg-control);
+}
+
+.menu-btn:hover:not(:disabled),
+.topbar-cluster > button:hover:not(:disabled),
+.util-btn:hover:not(:disabled) {
   color: var(--anae-text-primary);
   background: var(--anae-bg-control-hover);
-  border-color: var(--anae-border-subtle);
+  border-color: var(--anae-glass-pill-border);
   box-shadow: var(--anae-glass-rim-subtle);
 }
 
-.studio-topbar .btn-play {
+.util-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.topbar-cluster > .btn-play {
   border-color: color-mix(in srgb, var(--anae-accent-play) 65%, transparent);
   background: linear-gradient(180deg, var(--anae-accent-play-hover) 0%, var(--anae-accent-play) 100%);
   color: var(--anae-text-inverse);
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 14px rgba(48, 209, 88, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px rgba(40, 167, 69, 0.25);
 }
 
-.studio-topbar .btn-play:hover:not(:disabled) {
+.topbar-cluster > .btn-play:hover:not(:disabled) {
   color: var(--anae-text-inverse);
   background: var(--anae-accent-play-hover);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 20px rgba(48, 209, 88, 0.38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px rgba(40, 167, 69, 0.34);
 }
 
 .play-icon {
   font-size: 10px;
 }
 
-/* Middle 3-column workbench */
+.studio-shell.is-resizing-col {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.studio-shell.is-resizing-row {
+  user-select: none;
+  cursor: row-resize;
+}
+
+/* Balanced 3-Column Resizable Workbench: Left Categorized Catalog | Centered Canvas | Right Agent Panel */
 .studio-main {
+  position: relative;
   display: grid;
-  grid-template-columns: var(--anae-left-dock-width) minmax(0, 1fr) var(--anae-right-dock-width);
+  grid-template-columns: 248px minmax(0, 1fr) 316px;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
@@ -822,17 +1339,16 @@ function onBottomTabSelect(id: string): void {
   border-right: 1px solid var(--anae-border-subtle);
 }
 
-.dock-right {
-  border-left: 1px solid var(--anae-border-subtle);
-}
-
 .dock-header {
+  position: relative;
+  z-index: 4;
   display: flex;
   align-items: center;
   padding: 8px 10px;
   border-bottom: 1px solid var(--anae-border-subtle);
   background: var(--anae-bg-panel-alt);
   flex: 0 0 auto;
+  overflow: visible;
 }
 
 .dock-body {
@@ -842,63 +1358,59 @@ function onBottomTabSelect(id: string): void {
   overflow: hidden;
 }
 
-.code-mini-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 100%;
-  margin-top: 6px;
+/* Interactive Resize Splitters */
+.dock-resizer {
+  position: absolute;
+  z-index: 30;
+  touch-action: none;
 }
 
-.code-mini-pre {
-  margin: 0;
-  max-height: 220px;
-  padding: 10px 12px;
-  border-radius: var(--anae-radius-sm);
-  border: 1px solid var(--anae-border-subtle);
-  background: var(--anae-bg-well);
-  color: var(--anae-text-secondary);
-  font-family: var(--anae-font-mono);
-  font-size: 10.5px;
-  line-height: 1.55;
-  overflow: auto;
-  text-align: left;
+.dock-resizer::after {
+  content: "";
+  position: absolute;
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.open-script-btn {
-  align-self: flex-start;
-  padding: 6px 12px;
-  border-radius: var(--anae-radius-pill);
-  border: 1px solid color-mix(in srgb, var(--anae-accent-primary) 50%, transparent);
-  background: var(--anae-accent-primary-soft);
-  color: var(--anae-accent-primary);
-  font-size: 11.5px;
-  font-weight: 600;
+.dock-resizer-col {
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
 }
 
-.open-script-btn:hover {
-  background: color-mix(in srgb, var(--anae-accent-primary) 24%, transparent);
+.dock-resizer-col::after {
+  top: 0;
+  bottom: 0;
+  left: 3.5px;
+  width: 2px;
 }
 
-.agent-fx-demo {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  margin-top: 4px;
-  padding-top: 10px;
-  border-top: 1px solid var(--anae-border-subtle);
+.dock-resizer-row {
+  left: 0;
+  right: 0;
+  top: -5px;
+  height: 9px;
+  cursor: row-resize;
 }
 
-.agent-fx-note {
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--anae-text-muted);
+.dock-resizer-row::after {
+  left: 0;
+  right: 0;
+  top: 3.5px;
+  height: 2px;
 }
 
-/* Zone 5: Bottom Dock */
+.dock-resizer:hover::after,
+.dock-resizer.active::after {
+  background: color-mix(in srgb, var(--anae-accent-primary) 75%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--anae-accent-primary) 45%, transparent);
+}
+
+/* Collapsible & Resizable Bottom Dock */
 .studio-bottom-dock {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: var(--anae-bottom-dock-height);
@@ -906,6 +1418,7 @@ function onBottomTabSelect(id: string): void {
   background: var(--anae-bg-panel);
   backdrop-filter: var(--anae-glass-blur);
   flex: 0 0 auto;
+  overflow: visible;
 }
 
 .studio-bottom-dock.collapsed {
@@ -913,6 +1426,8 @@ function onBottomTabSelect(id: string): void {
 }
 
 .bottom-dock-bar {
+  position: relative;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -920,6 +1435,7 @@ function onBottomTabSelect(id: string): void {
   border-bottom: 1px solid var(--anae-border-subtle);
   background: var(--anae-bg-panel-alt);
   flex: 0 0 auto;
+  overflow: visible;
 }
 
 .btn-collapse {
@@ -940,7 +1456,7 @@ function onBottomTabSelect(id: string): void {
 .bottom-dock-body {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 10px 14px;
+  padding: 8px 14px;
   overflow: hidden;
 }
 
@@ -1013,23 +1529,8 @@ function onBottomTabSelect(id: string): void {
 
 @media (max-width: 1280px) {
   .studio-topbar {
-    gap: 6px;
+    gap: 8px;
     padding: 6px 10px;
-  }
-
-  .studio-topbar button {
-    padding: 4px 8px;
-    font-size: 11.5px;
-  }
-
-  .brand-badge {
-    display: none;
-  }
-}
-
-@media (max-width: 1080px) {
-  .studio-main {
-    grid-template-columns: 224px minmax(0, 1fr) 280px;
   }
 }
 </style>

@@ -6,8 +6,10 @@
  * "The selection travels as a lens that magnifies what it passes."
  *
  * Uses ANAE Studio's shared single-context WebGL2 UBO runtime (`getSharedGlassRuntime`)
- * so zero extra WebGL contexts are allocated. Supports click, drag-scrub across tabs,
- * keyboard arrow navigation, dark/light themes, and graceful CSS fallback.
+ * so zero extra WebGL contexts are allocated regardless of how many tab bars exist.
+ * Supports fixed-width tabs (e.g. Draw/Script) OR dynamic per-tab widths with optional
+ * count badges (e.g. Events 2, Left/Right/Bottom Dock tabs), smooth dual-spring X & Width
+ * morphing, click & drag-scrubbing, keyboard arrow navigation, dark/light themes, and CSS fallback.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
@@ -20,6 +22,7 @@ import {
 export interface LiquidGlassTabOption {
   readonly id: string;
   readonly label: string;
+  readonly badge?: string;
 }
 
 const props = withDefaults(
@@ -27,15 +30,17 @@ const props = withDefaults(
     modelValue: string;
     options: readonly LiquidGlassTabOption[];
     dark?: boolean;
-    ariaLabel?: string;
-    tabWidth?: number;
-    height?: number;
+    ariaLabel?: string | undefined;
+    tabWidth?: number | undefined;
+    height?: number | undefined;
+    compact?: boolean | undefined;
+    surfaceHex?: string | undefined;
+    maxWidth?: number | undefined;
   }>(),
   {
-    dark: true,
-    ariaLabel: "View mode",
-    tabWidth: 74,
-    height: 32,
+    dark: false,
+    ariaLabel: "Tabs",
+    compact: false,
   },
 );
 
@@ -46,35 +51,28 @@ const emit = defineEmits<{
 const PAD = 3;
 const MARGIN_X = 18;
 const MARGIN_Y = 14;
-const UNIT_SCALE = 0.28; // matches liquid-glass design-unit optics scaled to 32px pill height
+const UNIT_SCALE = 0.28;
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const rootRef = ref<HTMLDivElement | null>(null);
 const useFallback = ref(false);
 const dragging = ref(false);
 
-const count = computed(() => Math.max(1, props.options.length));
-const trackWidth = computed(() => props.tabWidth * count.value + PAD * 2);
-const canvasWidth = computed(() => trackWidth.value + MARGIN_X * 2);
-const canvasHeight = computed(() => props.height + MARGIN_Y * 2);
+const resolvedHeight = computed(() => props.height ?? (props.compact ? 28 : 32));
+const fontSize = computed(() => (props.compact ? 11 : 12));
 
-const activeIndex = computed(() => {
-  const idx = props.options.findIndex((o) => o.id === props.modelValue);
-  return idx >= 0 ? idx : 0;
-});
-
-function centerXForIndex(index: number): number {
-  return MARGIN_X + PAD + (index + 0.5) * props.tabWidth;
+interface TabSlot {
+  readonly id: string;
+  readonly label: string;
+  readonly badge?: string;
+  readonly left: number;
+  readonly width: number;
+  readonly centerX: number;
+  readonly labelWidth: number;
+  readonly badgeWidth: number;
 }
 
-const xSpring = { value: centerXForIndex(activeIndex.value), velocity: 0 };
-const pressSpring = { value: 0, velocity: 0 };
-let targetX = centerXForIndex(activeIndex.value);
-let isPointerDown = false;
-let dragStarted = false;
-let pointerStartX = 0;
-let travelBoost = 0;
-let glassHandle: SharedGlassViewHandle | null = null;
+let measureCanvas: HTMLCanvasElement | null = null;
 let cachedFontFamily = "";
 
 function getFontFamily(): string {
@@ -83,6 +81,116 @@ function getFontFamily(): string {
   }
   return cachedFontFamily || "system-ui, sans-serif";
 }
+
+function measureTextWidth(text: string, font: string): number {
+  if (typeof document === "undefined") return text.length * 8;
+  if (measureCanvas === null) {
+    measureCanvas = document.createElement("canvas");
+  }
+  const ctx = measureCanvas.getContext("2d");
+  if (ctx === null) return text.length * 8;
+  ctx.font = font;
+  return ctx.measureText(text).width;
+}
+
+const slots = computed<readonly TabSlot[]>(() => {
+  const opts = props.options;
+  if (opts.length === 0) return [];
+
+  const labelFont = `600 ${fontSize.value}px ${getFontFamily()}`;
+  const badgeFont = `600 9.5px ${getFontFamily()}`;
+
+  // Fixed equal tabWidth mode (e.g. Draw / Script)
+  if (props.tabWidth !== undefined) {
+    let cursor = PAD;
+    return opts.map((opt) => {
+      const w = props.tabWidth!;
+      const labelW = measureTextWidth(opt.label, labelFont);
+      const badgeW = opt.badge !== undefined ? Math.max(16, measureTextWidth(opt.badge, badgeFont) + 10) : 0;
+      const slot: TabSlot = {
+        id: opt.id,
+        label: opt.label,
+        ...(opt.badge === undefined ? {} : { badge: opt.badge }),
+        left: cursor,
+        width: w,
+        centerX: MARGIN_X + cursor + w / 2,
+        labelWidth: labelW,
+        badgeWidth: badgeW,
+      };
+      cursor += w;
+      return slot;
+    });
+  }
+
+  // Dynamic per-tab sizing based on actual label + optional badge width
+  const rawPadX = props.compact ? 11 : 16;
+  const rawWidths = opts.map((opt) => {
+    const labelW = measureTextWidth(opt.label, labelFont);
+    const badgeW = opt.badge !== undefined ? Math.max(16, measureTextWidth(opt.badge, badgeFont) + 9) : 0;
+    const gap = badgeW > 0 ? 5 : 0;
+    return {
+      labelW,
+      badgeW,
+      contentW: labelW + gap + badgeW,
+      width: Math.ceil(labelW + gap + badgeW + rawPadX * 2),
+    };
+  });
+
+  // Gently tighten padding if maxWidth is constrained (so English 4-tab bars never clip in narrow docks)
+  const totalRaw = rawWidths.reduce((sum, item) => sum + item.width, PAD * 2);
+  let padX = rawPadX;
+  if (props.maxWidth !== undefined && props.maxWidth > 80 && totalRaw > props.maxWidth) {
+    const totalContent = rawWidths.reduce((sum, item) => sum + item.contentW, 0);
+    const availForPads = Math.max(opts.length * 8, props.maxWidth - PAD * 2 - totalContent);
+    padX = Math.max(4.5, availForPads / (opts.length * 2));
+  }
+
+  let cursor = PAD;
+  return opts.map((opt, idx) => {
+    const item = rawWidths[idx]!;
+    const w = Math.max(props.compact ? 38 : 48, Math.round(item.contentW + padX * 2));
+    const slot: TabSlot = {
+      id: opt.id,
+      label: opt.label,
+      ...(opt.badge === undefined ? {} : { badge: opt.badge }),
+      left: cursor,
+      width: w,
+      centerX: MARGIN_X + cursor + w / 2,
+      labelWidth: item.labelW,
+      badgeWidth: item.badgeW,
+    };
+    cursor += w;
+    return slot;
+  });
+});
+
+const trackWidth = computed(() => {
+  const list = slots.value;
+  if (list.length === 0) return PAD * 2 + 64;
+  const last = list[list.length - 1]!;
+  return last.left + last.width + PAD;
+});
+
+const canvasWidth = computed(() => trackWidth.value + MARGIN_X * 2);
+const canvasHeight = computed(() => resolvedHeight.value + MARGIN_Y * 2);
+
+const activeIndex = computed(() => {
+  const idx = props.options.findIndex((o) => o.id === props.modelValue);
+  return idx >= 0 ? idx : 0;
+});
+
+const activeSlot = computed<TabSlot | undefined>(() => slots.value[activeIndex.value] ?? slots.value[0]);
+
+const xSpring = { value: activeSlot.value?.centerX ?? MARGIN_X + 32, velocity: 0 };
+const wSpring = { value: activeSlot.value?.width ?? 64, velocity: 0 };
+const pressSpring = { value: 0, velocity: 0 };
+let targetX = xSpring.value;
+let targetW = wSpring.value;
+let isPointerDown = false;
+let dragStarted = false;
+let pointerStartX = 0;
+let travelBoost = 0;
+let glassHandle: SharedGlassViewHandle | null = null;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -94,30 +202,37 @@ function lerp(a: number, b: number, t: number): number {
 
 function clientXToIndex(clientX: number): number {
   const el = rootRef.value;
-  if (el === null) return activeIndex.value;
+  const list = slots.value;
+  if (el === null || list.length === 0) return activeIndex.value;
   const rect = el.getBoundingClientRect();
-  const rel = clientX - rect.left - PAD;
-  return clamp(Math.floor(rel / props.tabWidth), 0, count.value - 1);
+  const rel = clientX - rect.left;
+  for (let i = 0; i < list.length; i += 1) {
+    const slot = list[i]!;
+    if (rel <= slot.left + slot.width) return i;
+  }
+  return list.length - 1;
 }
 
 function clientXToTrackX(clientX: number): number {
   const el = rootRef.value;
-  if (el === null) return targetX;
+  const list = slots.value;
+  if (el === null || list.length === 0) return targetX;
   const rect = el.getBoundingClientRect();
-  const minX = centerXForIndex(0);
-  const maxX = centerXForIndex(count.value - 1);
+  const minX = list[0]!.centerX;
+  const maxX = list[list.length - 1]!.centerX;
   return clamp(MARGIN_X + (clientX - rect.left), minX, maxX);
 }
 
 function selectByIndex(idx: number, withTravelKick = true): void {
-  const opt = props.options[idx];
-  if (opt === undefined) return;
-  targetX = centerXForIndex(idx);
-  if (withTravelKick && opt.id !== props.modelValue) {
+  const slot = slots.value[idx];
+  if (slot === undefined) return;
+  targetX = slot.centerX;
+  targetW = slot.width;
+  if (withTravelKick && slot.id !== props.modelValue) {
     travelBoost = 1;
   }
-  if (opt.id !== props.modelValue) {
-    emit("update:modelValue", opt.id);
+  if (slot.id !== props.modelValue) {
+    emit("update:modelValue", slot.id);
   }
   glassHandle?.invalidate();
 }
@@ -146,9 +261,12 @@ function onPointerMove(e: PointerEvent): void {
   if (dragStarted) {
     targetX = clientXToTrackX(e.clientX);
     const hoveredIdx = clientXToIndex(e.clientX);
-    const opt = props.options[hoveredIdx];
-    if (opt !== undefined && opt.id !== props.modelValue) {
-      emit("update:modelValue", opt.id);
+    const slot = slots.value[hoveredIdx];
+    if (slot !== undefined) {
+      targetW = slot.width;
+      if (slot.id !== props.modelValue) {
+        emit("update:modelValue", slot.id);
+      }
     }
     glassHandle?.invalidate();
   }
@@ -160,32 +278,63 @@ function finishPointer(e: PointerEvent): void {
   dragging.value = false;
   const idx = clientXToIndex(e.clientX);
   selectByIndex(idx, false);
-  targetX = centerXForIndex(idx);
+  const slot = slots.value[idx];
+  if (slot !== undefined) {
+    targetX = slot.centerX;
+    targetW = slot.width;
+  }
   dragStarted = false;
   glassHandle?.invalidate();
 }
 
 function onKeyDown(e: KeyboardEvent): void {
+  const count = slots.value.length;
+  if (count === 0) return;
   if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
     e.preventDefault();
     selectByIndex(Math.max(0, activeIndex.value - 1), true);
   } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
     e.preventDefault();
-    selectByIndex(Math.min(count.value - 1, activeIndex.value + 1), true);
+    selectByIndex(Math.min(count - 1, activeIndex.value + 1), true);
   }
 }
 
-watch(
-  () => [props.modelValue, props.options.map((o) => o.label).join("|"), props.dark] as const,
-  () => {
-    const nextTarget = centerXForIndex(activeIndex.value);
-    if (Math.abs(nextTarget - targetX) > 1 && !isPointerDown) {
-      travelBoost = 1;
-    }
-    targetX = nextTarget;
-    glassHandle?.invalidate();
-  },
-);
+function drawSlotContent(
+  ctx: CanvasRenderingContext2D,
+  slot: TabSlot,
+  centerY: number,
+  textColor: string,
+  dark: boolean,
+): void {
+  const labelFont = `600 ${fontSize.value}px ${getFontFamily()}`;
+  const badgeFont = `600 9.5px ${getFontFamily()}`;
+  const hasBadge = slot.badge !== undefined;
+  const gap = hasBadge ? 5 : 0;
+  const totalW = slot.labelWidth + gap + slot.badgeWidth;
+  const startX = slot.centerX - totalW / 2;
+
+  ctx.save();
+  ctx.font = labelFont;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = textColor;
+  ctx.fillText(slot.label, startX, centerY + 0.5);
+
+  if (hasBadge) {
+    const bx = startX + slot.labelWidth + gap;
+    const bh = 15;
+    const by = centerY - bh / 2;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, slot.badgeWidth, bh, bh / 2);
+    ctx.fillStyle = dark ? "rgba(255, 255, 255, 0.09)" : "rgba(15, 23, 42, 0.08)";
+    ctx.fill();
+    ctx.font = badgeFont;
+    ctx.textAlign = "center";
+    ctx.fillStyle = dark ? "#b5bac9" : "#4b5160";
+    ctx.fillText(slot.badge!, bx + slot.badgeWidth / 2, centerY + 0.5);
+  }
+  ctx.restore();
+}
 
 function buildSpec() {
   return {
@@ -193,7 +342,7 @@ function buildSpec() {
     height: canvasHeight.value,
     unit: UNIT_SCALE,
     step(dt: number, reducedMotion: boolean): boolean {
-      const dist = Math.abs(targetX - xSpring.value);
+      const dist = Math.abs(targetX - xSpring.value) + Math.abs(targetW - wSpring.value);
       if (dist < 4 && !isPointerDown) {
         travelBoost = Math.max(0, travelBoost - dt * 5.2);
       } else if (dist >= 4) {
@@ -204,6 +353,8 @@ function buildSpec() {
       if (reducedMotion) {
         xSpring.value = targetX;
         xSpring.velocity = 0;
+        wSpring.value = targetW;
+        wSpring.velocity = 0;
         pressSpring.value = 0;
         pressSpring.velocity = 0;
         travelBoost = 0;
@@ -211,12 +362,13 @@ function buildSpec() {
       }
 
       const xMoving = stepSpring(xSpring, targetX, isPointerDown ? 30 : 20, isPointerDown ? 0.92 : 0.76, dt);
+      const wMoving = stepSpring(wSpring, targetW, 22, 0.82, dt);
       const pMoving = stepSpring(pressSpring, pressTarget, 17, 0.72, dt);
-      return xMoving || pMoving || travelBoost > 0.004;
+      return xMoving || wMoving || pMoving || travelBoost > 0.004;
     },
     draw(bg: CanvasRenderingContext2D, fg: CanvasRenderingContext2D): LensDrawResult {
       const tw = trackWidth.value;
-      const th = props.height;
+      const th = resolvedHeight.value;
       const dark = props.dark;
       const pillH = th - PAD * 2;
       const centerY = MARGIN_Y + th / 2;
@@ -232,34 +384,19 @@ function buildSpec() {
       bg.stroke();
       bg.restore();
 
-      // 2) Draw tab labels onto bg (magnified & refracted cleanly when the clear lens passes over!)
-      const font = `600 12px ${getFontFamily()}`;
-      bg.save();
-      bg.font = font;
-      bg.textAlign = "center";
-      bg.textBaseline = "middle";
+      // 2) Draw all tab labels + badges onto bg (magnified & refracted cleanly as clear lens passes!)
       const mutedColor = dark ? "#8e94a4" : "#646b7a";
       const activeColor = dark ? "#f5f6fa" : "#111318";
 
-      for (let i = 0; i < props.options.length; i += 1) {
-        const opt = props.options[i]!;
-        const cx = centerXForIndex(i);
-        const proximity = clamp(1 - Math.abs(xSpring.value - cx) / (props.tabWidth * 0.65), 0, 1);
-        bg.fillStyle = proximity > 0.5 ? activeColor : mutedColor;
-        bg.fillText(opt.label, cx, centerY + 0.5);
+      for (const slot of slots.value) {
+        const proximity = clamp(1 - Math.abs(xSpring.value - slot.centerX) / Math.max(24, slot.width * 0.65), 0, 1);
+        drawSlotContent(bg, slot, centerY, proximity > 0.5 ? activeColor : mutedColor, dark);
       }
-      bg.restore();
 
-      // 3) Draw crisp active resting label onto fg (hidden automatically inside lens while traveling via fgHide!)
-      const activeOpt = props.options[activeIndex.value];
-      if (activeOpt !== undefined) {
-        fg.save();
-        fg.font = font;
-        fg.textAlign = "center";
-        fg.textBaseline = "middle";
-        fg.fillStyle = activeColor;
-        fg.fillText(activeOpt.label, centerXForIndex(activeIndex.value), centerY + 0.5);
-        fg.restore();
+      // 3) Draw crisp active resting label onto fg (hidden automatically inside lens while traveling!)
+      const active = activeSlot.value;
+      if (active !== undefined) {
+        drawSlotContent(fg, active, centerY, activeColor, dark);
       }
 
       // 4) Optical glass lens parameters (smooth morph between frosted resting tab & clear magnifying traveling lens)
@@ -268,14 +405,16 @@ function buildSpec() {
       const frost = clamp(1 - pc * 0.96, 0.04, 1);
       const clear = 1 - frost;
 
-      const restW = props.tabWidth;
+      const restW = wSpring.value;
       const restH = pillH;
-      const heldW = props.tabWidth + 10;
-      const heldH = pillH + 7;
+      const heldW = restW + (props.compact ? 8 : 10);
+      const heldH = pillH + (props.compact ? 6 : 7);
 
       const hx = lerp(restW / 2, heldW / 2, p) / UNIT_SCALE;
       const hy = lerp(restH / 2, heldH / 2, p) / UNIT_SCALE;
       const velStretch = clamp(Math.abs(xSpring.velocity) / 1400, 0, 0.14);
+
+      const defaultSurface = dark ? "#13151b" : "#eceff5";
 
       return {
         x: xSpring.value / UNIT_SCALE,
@@ -300,25 +439,72 @@ function buildSpec() {
         stretchX: 1 + velStretch,
         stretchY: 1 - velStretch * 0.42,
         shiftX: 0,
-        surfaceHex: dark ? "#13151b" : "#e8ebf1",
+        surfaceHex: props.surfaceHex ?? defaultSurface,
         frostCenterHex: dark ? "#2f3340" : "#ffffff",
-        frostEdgeHex: dark ? "#222530" : "#ebedf2",
+        frostEdgeHex: dark ? "#222530" : "#eef0f5",
         fgHide: 1,
       };
     },
   };
 }
 
-onMounted(() => {
+function remountCanvas(): void {
+  glassHandle?.dispose();
+  glassHandle = null;
   const runtime = getSharedGlassRuntime();
   const canvas = canvasRef.value;
   if (!runtime.supported || canvas === null) {
     useFallback.value = true;
     return;
   }
-  xSpring.value = centerXForIndex(activeIndex.value);
-  targetX = xSpring.value;
+  useFallback.value = false;
+  const active = activeSlot.value;
+  if (active !== undefined) {
+    targetX = active.centerX;
+    targetW = active.width;
+    xSpring.value = active.centerX;
+    wSpring.value = active.width;
+  }
   glassHandle = runtime.mount(canvas, buildSpec);
+}
+
+watch(
+  () => [props.modelValue, props.dark, props.surfaceHex] as const,
+  () => {
+    const active = activeSlot.value;
+    if (active === undefined) return;
+    if (Math.abs(active.centerX - targetX) > 1 && !isPointerDown) {
+      travelBoost = 1;
+    }
+    targetX = active.centerX;
+    targetW = active.width;
+    glassHandle?.invalidate();
+  },
+);
+
+watch(
+  () => [canvasWidth.value, canvasHeight.value] as const,
+  () => {
+    if (glassHandle !== null) {
+      remountCanvas();
+    }
+  },
+);
+
+watch(
+  () => props.options.map((o) => `${o.id}:${o.label}:${o.badge ?? ""}`).join("|"),
+  () => {
+    const active = activeSlot.value;
+    if (active !== undefined) {
+      targetX = active.centerX;
+      targetW = active.width;
+    }
+    glassHandle?.invalidate();
+  },
+);
+
+onMounted(() => {
+  remountCanvas();
 });
 
 onBeforeUnmount(() => {
@@ -331,11 +517,11 @@ onBeforeUnmount(() => {
   <div
     ref="rootRef"
     class="liquid-glass-tabs"
-    :class="{ dragging, fallback: useFallback }"
+    :class="{ dragging, fallback: useFallback, compact }"
     role="tablist"
     :aria-label="ariaLabel"
     tabindex="0"
-    :style="{ width: `${trackWidth}px`, height: `${height}px` }"
+    :style="{ width: `${trackWidth}px`, height: `${resolvedHeight}px` }"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="finishPointer"
@@ -358,27 +544,29 @@ onBeforeUnmount(() => {
     <!-- Accessible tab buttons (transparent hit-targets over WebGL2 canvas, styled in CSS fallback) -->
     <div class="liquid-tabs-overlay" :class="{ visible: useFallback }">
       <span
-        v-if="useFallback"
+        v-if="useFallback && activeSlot"
         class="fallback-pill"
         :style="{
-          width: `${tabWidth}px`,
-          transform: `translateX(${activeIndex * tabWidth}px)`,
+          width: `${activeSlot.width}px`,
+          transform: `translateX(${activeSlot.left - PAD}px)`,
         }"
         aria-hidden="true"
       ></span>
       <button
-        v-for="(opt, idx) in options"
-        :key="opt.id"
+        v-for="(slot, idx) in slots"
+        :key="slot.id"
         type="button"
         role="tab"
         class="liquid-tab-hit"
-        :class="{ active: opt.id === modelValue }"
-        :aria-selected="opt.id === modelValue"
-        :data-canvas-mode="opt.id"
-        :style="{ width: `${tabWidth}px` }"
+        :class="{ active: slot.id === modelValue }"
+        :aria-selected="slot.id === modelValue"
+        :data-tab-id="slot.id"
+        :data-canvas-mode="slot.id"
+        :style="{ width: `${slot.width}px`, fontSize: `${fontSize}px` }"
         @click="selectByIndex(idx, true)"
       >
-        <span>{{ opt.label }}</span>
+        <span>{{ slot.label }}</span>
+        <span v-if="slot.badge" class="fallback-badge">{{ slot.badge }}</span>
       </button>
     </div>
   </div>
@@ -436,7 +624,9 @@ onBeforeUnmount(() => {
   border: 1px solid var(--anae-glass-pill-border);
   background: var(--anae-glass-pill-active);
   box-shadow: var(--anae-glass-rim-top), 0 3px 10px rgba(0, 0, 0, 0.22);
-  transition: transform 0.28s cubic-bezier(0.2, 0.85, 0.25, 1);
+  transition:
+    transform 0.28s cubic-bezier(0.2, 0.85, 0.25, 1),
+    width 0.28s cubic-bezier(0.2, 0.85, 0.25, 1);
   pointer-events: none;
 }
 
@@ -446,14 +636,16 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   height: 100%;
+  padding: 0;
   border: 0;
   border-radius: var(--anae-radius-pill);
   background: transparent;
-  font-size: 12px;
   font-weight: 600;
   color: transparent;
   cursor: inherit;
+  white-space: nowrap;
   pointer-events: auto;
 }
 
@@ -463,5 +655,13 @@ onBeforeUnmount(() => {
 
 .liquid-tabs-overlay.visible .liquid-tab-hit.active {
   color: var(--anae-text-primary);
+}
+
+.fallback-badge {
+  padding: 0 5px;
+  border-radius: var(--anae-radius-pill);
+  background: var(--anae-bg-control);
+  font-size: 9.5px;
+  font-family: var(--anae-font-mono);
 }
 </style>

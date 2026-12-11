@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, reactive, ref } from "vue";
 import type { ModuleDefinition } from "../../../../packages/anae-api-client/src/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
+import {
+  categorizeModules,
+  primarySignalKindForModule,
+  type ModuleCategoryId,
+} from "../studio/catalog/categorizeModules.ts";
 
 const props = defineProps<{
   modules: readonly ModuleDefinition[];
@@ -14,75 +19,115 @@ const emit = defineEmits<{
   (e: "add", moduleId: string): void;
 }>();
 
-interface CatalogItem {
-  readonly key: string;
-  readonly id: string;
-  readonly version: string;
-  readonly label: string;
-  readonly paramHint: string;
-  readonly signalKind: "audio" | "control" | "event";
-}
+const query = ref("");
+const collapsed = reactive<Partial<Record<ModuleCategoryId, boolean>>>({});
 
-function primarySignalKind(def: ModuleDefinition): "audio" | "control" | "event" {
-  const outputKinds = def.outputs.map((p) => p.kind);
-  if (outputKinds.includes("control")) return "control";
-  if (outputKinds.includes("event")) return "event";
-  const inputKinds = def.inputs.map((p) => p.kind);
-  if (inputKinds.includes("event") && !outputKinds.includes("audio")) return "event";
-  return "audio";
-}
+const CATEGORY_LABEL_KEY: Readonly<Record<ModuleCategoryId, MessageKey>> = {
+  sources: "modules.category.sources",
+  filters: "modules.category.filters",
+  effects: "modules.category.effects",
+  dynamics: "modules.category.dynamics",
+  modulation: "modules.category.modulation",
+  subgraphs: "modules.category.subgraphs",
+  other: "modules.category.other",
+};
 
-const catalogItems = computed<readonly CatalogItem[]>(() => {
-  const byId = new Map<string, ModuleDefinition>();
-  for (const mod of props.modules) {
-    byId.set(mod.id, mod);
-  }
-  return [...byId.values()].map((mod) => ({
-    key: `${mod.id}@${mod.version}`,
-    id: mod.id,
-    version: mod.version,
-    label: props.moduleLabel(mod.id),
-    paramHint: mod.parameters.map((p) => p.id).join(" · ") || mod.description,
-    signalKind: primarySignalKind(mod),
-  }));
+const groupedModules = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  const rawGroups = categorizeModules(props.modules);
+
+  return rawGroups
+    .map((group) => {
+      const items = group.modules
+        .map((mod) => ({
+          key: `${mod.id}@${mod.version}`,
+          id: mod.id,
+          version: mod.version,
+          label: props.moduleLabel(mod.id),
+          signalKind: primarySignalKindForModule(mod),
+        }))
+        .filter((item) => {
+          if (q === "") return true;
+          return item.label.toLowerCase().includes(q) || item.id.toLowerCase().includes(q);
+        });
+      return {
+        id: group.id,
+        title: props.t(CATEGORY_LABEL_KEY[group.id]),
+        items,
+      };
+    })
+    .filter((group) => group.items.length > 0);
 });
+
+const totalVisibleCount = computed(() =>
+  groupedModules.value.reduce((acc, g) => acc + g.items.length, 0),
+);
+
+function toggleCategory(id: ModuleCategoryId): void {
+  collapsed[id] = !collapsed[id];
+}
 </script>
 
 <template>
   <div class="module-panel">
     <div class="panel-head">
       <span class="panel-label">{{ t("modules.sectionTitle") }}</span>
-      <span class="panel-meta">{{ t("modules.sectionMeta", { count: modules.length }) }}</span>
+      <span class="panel-meta">{{ t("modules.sectionMeta", { count: totalVisibleCount }) }}</span>
     </div>
-    <p class="panel-hint">{{ t("modules.hint") }}</p>
 
-    <div v-if="catalogItems.length === 0" class="empty-state">
+    <div class="search-box">
+      <svg class="search-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4" />
+        <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+      </svg>
+      <input
+        v-model="query"
+        type="search"
+        class="search-input"
+        :placeholder="t('modules.searchPlaceholder')"
+        :aria-label="t('modules.searchPlaceholder')"
+      />
+    </div>
+
+    <div v-if="modules.length === 0" class="empty-state">
       {{ t("modules.loading") }}
     </div>
 
-    <div v-else class="module-list">
-      <button
-        v-for="item in catalogItems"
-        :key="item.key"
-        type="button"
-        class="module-item"
-        :data-module-id="item.id"
-        :title="`${item.id}@${item.version}`"
-        :disabled="disabled"
-        @click="emit('add', item.id)"
-      >
-        <span class="signal-dot" :class="`kind-${item.signalKind}`" aria-hidden="true"></span>
-        <span class="module-body">
-          <span class="module-top">
-            <strong>{{ item.label }}</strong>
-            <small class="module-ver">{{ item.version }}</small>
-          </span>
-          <small class="module-sub">{{ item.id }} · {{ item.paramHint }}</small>
-        </span>
-      </button>
+    <div v-else-if="groupedModules.length === 0" class="empty-state">
+      {{ t("modules.noMatch") }}
     </div>
 
-    <p class="panel-footnote">{{ t("modules.p1Note") }}</p>
+    <div v-else class="category-list">
+      <section v-for="group in groupedModules" :key="group.id" class="category-group" :data-category="group.id">
+        <button
+          type="button"
+          class="category-header"
+          :aria-expanded="!collapsed[group.id]"
+          @click="toggleCategory(group.id)"
+        >
+          <span class="category-chevron" :class="{ collapsed: collapsed[group.id] }" aria-hidden="true">▾</span>
+          <span class="category-title">{{ group.title }}</span>
+          <span class="category-count">{{ group.items.length }}</span>
+        </button>
+
+        <div v-if="!collapsed[group.id]" class="module-list">
+          <button
+            v-for="item in group.items"
+            :key="item.key"
+            type="button"
+            class="module-item"
+            :data-module-id="item.id"
+            :title="item.label"
+            :disabled="disabled"
+            @click="emit('add', item.id)"
+          >
+            <span class="signal-dot" :class="`kind-${item.signalKind}`" aria-hidden="true"></span>
+            <span class="module-name">{{ item.label }}</span>
+            <span class="module-add-plus" aria-hidden="true">+</span>
+          </button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -103,10 +148,9 @@ const catalogItems = computed<readonly CatalogItem[]>(() => {
 }
 
 .panel-label {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
   color: var(--anae-text-secondary);
 }
 
@@ -117,21 +161,44 @@ const catalogItems = computed<readonly CatalogItem[]>(() => {
   background: var(--anae-bg-control);
   font-family: var(--anae-font-mono);
   font-size: 10px;
-  color: var(--anae-text-secondary);
+  color: var(--anae-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.panel-hint,
-.panel-footnote {
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--anae-text-muted);
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: var(--anae-radius-pill);
+  border: 1px solid var(--anae-border-subtle);
+  background: var(--anae-bg-input);
+  transition: border-color 0.15s ease;
 }
 
-.panel-footnote {
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--anae-border-subtle);
+.search-box:focus-within {
+  border-color: var(--anae-border-focus);
+}
+
+.search-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--anae-text-muted);
+  flex-shrink: 0;
+}
+
+.search-input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--anae-text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.search-input::placeholder {
+  color: var(--anae-text-muted);
 }
 
 .empty-state {
@@ -143,33 +210,86 @@ const catalogItems = computed<readonly CatalogItem[]>(() => {
   font-size: 12px;
 }
 
-.module-list {
+.category-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   overflow-y: auto;
   min-height: 0;
   padding-right: 2px;
 }
 
+.category-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.category-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--anae-radius-xs);
+  background: transparent;
+  color: var(--anae-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.category-header:hover {
+  background: var(--anae-bg-control);
+  color: var(--anae-text-primary);
+}
+
+.category-chevron {
+  font-size: 10px;
+  color: var(--anae-text-muted);
+  transition: transform 0.18s ease;
+}
+
+.category-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+.category-title {
+  flex: 1;
+}
+
+.category-count {
+  font-family: var(--anae-font-mono);
+  font-size: 10px;
+  color: var(--anae-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .module-item {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 9px;
   width: 100%;
-  padding: 9px 11px;
+  padding: 7px 10px;
   border: 1px solid var(--anae-border-subtle);
   border-radius: var(--anae-radius-sm);
   background: var(--anae-bg-control);
   box-shadow: var(--anae-glass-rim-subtle);
   text-align: left;
-  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
 }
 
 .module-item:hover:not(:disabled) {
   border-color: var(--anae-border-strong);
   background: var(--anae-bg-control-hover);
-  box-shadow: var(--anae-glass-rim-top), 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 
 .module-item:active:not(:disabled) {
@@ -179,39 +299,25 @@ const catalogItems = computed<readonly CatalogItem[]>(() => {
 .signal-dot {
   width: 7px;
   height: 7px;
-  margin-top: 5px;
   border-radius: 50%;
   flex: 0 0 auto;
   background: var(--anae-signal-audio);
-  box-shadow: 0 0 8px var(--anae-signal-audio);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--anae-signal-audio) 75%, transparent);
 }
 
 .signal-dot.kind-control {
   background: var(--anae-signal-control);
-  box-shadow: 0 0 8px var(--anae-signal-control);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--anae-signal-control) 75%, transparent);
 }
 
 .signal-dot.kind-event {
   background: var(--anae-signal-event);
-  box-shadow: 0 0 8px var(--anae-signal-event);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--anae-signal-event) 75%, transparent);
 }
 
-.module-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.module-name {
+  flex: 1 1 auto;
   min-width: 0;
-  flex: 1;
-}
-
-.module-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.module-top strong {
   font-size: 12px;
   font-weight: 500;
   color: var(--anae-text-primary);
@@ -220,18 +326,16 @@ const catalogItems = computed<readonly CatalogItem[]>(() => {
   white-space: nowrap;
 }
 
-.module-ver {
-  font-size: 9.5px;
+.module-add-plus {
+  font-size: 13px;
+  line-height: 1;
   color: var(--anae-text-muted);
-  font-family: var(--anae-font-mono);
+  opacity: 0;
+  transition: opacity 0.14s ease;
 }
 
-.module-sub {
-  font-size: 10px;
-  font-family: var(--anae-font-mono);
-  color: var(--anae-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.module-item:hover:not(:disabled) .module-add-plus {
+  opacity: 1;
+  color: var(--anae-accent-primary);
 }
 </style>

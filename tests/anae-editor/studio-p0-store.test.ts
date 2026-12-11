@@ -19,6 +19,19 @@ import {
   valueToNormalized,
 } from "../../apps/anae-editor/src/fx/glass/liquidSliderEngine.ts";
 import { formatAttachmentSize } from "../../apps/anae-editor/src/studio/agent/types.ts";
+import { categorizeModules } from "../../apps/anae-editor/src/studio/catalog/categorizeModules.ts";
+import {
+  BOTTOM_DOCK_DEFAULT_HEIGHT,
+  BOTTOM_DOCK_MIN_HEIGHT,
+  clampAllDockSizes,
+  clampBottomDockHeight,
+  clampLeftDockWidth,
+  clampRightDockWidth,
+  LEFT_DOCK_DEFAULT_WIDTH,
+  LEFT_DOCK_MIN_WIDTH,
+  RIGHT_DOCK_DEFAULT_WIDTH,
+  RIGHT_DOCK_MIN_WIDTH,
+} from "../../apps/anae-editor/src/studio/layout/dockResize.ts";
 import {
   generateAgentPreviewPython,
   generateProjectPython,
@@ -330,16 +343,78 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
   assert.equal(graphCalls, 2);
   assert.equal(store.snapshot().authoritative.revision?.graphRevision, 5);
   assert.equal(store.snapshot().authoritative.graph?.nodes[0]?.parameters["frequency"], 660);
-  assert.match(store.snapshot().ephemeral.error ?? "", /409 REVISION_CONFLICT/);
+  assert.match(store.snapshot().ephemeral.error ?? "", /409.*expected revision 1 does not match 5/);
 });
 
-test("i18n dynamically formats unknown third-party and subgraph module IDs without hardcoding", () => {
+test("i18n dynamically formats unknown third-party and subgraph module IDs across zh-CN, ja-JP, and en-US", () => {
   assert.equal(formatModuleDisplayName("zh-CN", "anae.sine"), "正弦振荡器");
+  assert.equal(formatModuleDisplayName("ja-JP", "anae.sine"), "サイン波");
   assert.equal(formatModuleDisplayName("en-US", "anae.sine"), "Sine Oscillator");
   assert.equal(formatModuleDisplayName("zh-CN", "anae.subgraph.energy-pulse"), "子图 · energy-pulse");
+  assert.equal(formatModuleDisplayName("ja-JP", "anae.subgraph.energy-pulse"), "サブグラフ · energy-pulse");
   assert.equal(formatModuleDisplayName("en-US", "anae.subgraph.energy-pulse"), "Subgraph · energy-pulse");
   assert.equal(formatModuleDisplayName("zh-CN", "community.granular-cloud"), "Community Granular Cloud");
-  assert.equal(translate("en-US", "modules.sectionMeta", { count: 42 }), "42 definitions");
+  assert.equal(translate("zh-CN", "menu.file"), "文件");
+  assert.equal(translate("ja-JP", "menu.file"), "ファイル");
+  assert.equal(translate("en-US", "menu.file"), "File");
+  assert.equal(translate("en-US", "modules.sectionMeta", { count: 42 }), "42");
+});
+
+test("categorizeModules dynamically groups DSP modules and unknown third-party extensions", () => {
+  const catalog: readonly ModuleDefinition[] = [
+    ...sampleModules,
+    {
+      id: "anae.lowpass",
+      version: "0.1.0",
+      description: "Lowpass filter",
+      inputs: [{ id: "audioIn", kind: "audio" }],
+      outputs: [{ id: "audioOut", kind: "audio" }],
+      parameters: [],
+    },
+    {
+      id: "anae.reverb",
+      version: "0.1.0",
+      description: "Algorithmic reverb",
+      inputs: [{ id: "audioIn", kind: "audio" }],
+      outputs: [{ id: "audioOut", kind: "audio" }],
+      parameters: [],
+    },
+    {
+      id: "anae.lfo",
+      version: "0.1.0",
+      description: "Low frequency oscillator",
+      inputs: [],
+      outputs: [{ id: "controlOut", kind: "control" }],
+      parameters: [],
+    },
+    {
+      id: "anae.subgraph.energy-pulse",
+      version: "0.1.0",
+      description: "Subgraph",
+      inputs: [],
+      outputs: [{ id: "audioOut", kind: "audio" }],
+      parameters: [],
+    },
+    {
+      id: "community.mystery-processor",
+      version: "1.0.0",
+      description: "Custom experimental processor",
+      inputs: [{ id: "audioIn", kind: "audio" }],
+      outputs: [{ id: "audioOut", kind: "audio" }],
+      parameters: [],
+    },
+  ];
+
+  const groups = categorizeModules(catalog);
+  const byId = new Map(groups.map((g) => [g.id, g.modules.map((m) => m.id)]));
+
+  assert.deepEqual(byId.get("sources"), ["anae.sine"]);
+  assert.deepEqual(byId.get("filters"), ["anae.lowpass"]);
+  assert.deepEqual(byId.get("effects"), ["anae.reverb"]);
+  assert.deepEqual(byId.get("dynamics"), ["anae.gain"]);
+  assert.deepEqual(byId.get("modulation"), ["anae.lfo"]);
+  assert.deepEqual(byId.get("subgraphs"), ["anae.subgraph.energy-pulse"]);
+  assert.deepEqual(byId.get("other"), ["community.mystery-processor"]);
 });
 
 test("anae-api-client commitEdit accepts document edit operations like metadata.set and call.upgrade", async () => {
@@ -504,4 +579,169 @@ test("soundGraphToPython dynamically projects nodes, ports, timeline, and attach
   assert.equal(formatAttachmentSize(512), "512 B");
   assert.equal(formatAttachmentSize(2048), "2.0 KB");
   assert.equal(formatAttachmentSize(1_572_864), "1.5 MB");
+});
+
+test("projectStore supports multi-select, copy/paste with internal wires, lock fallback, and safe batch delete", async () => {
+  const appliedBatches: Array<readonly { readonly type: string; readonly [k: string]: unknown }[]> = [];
+  let currentRev = 1;
+  let currentGraph: SoundGraph = {
+    schemaVersion: "0.2.0",
+    graphId: "edit-demo",
+    revision: 1,
+    seed: 42,
+    layers: [{ id: "main", name: "Main", locked: false }],
+    nodes: [
+      { id: "osc", moduleId: "anae.sine", moduleVersion: "0.1.0", layerId: "main", parameters: { frequency: 220 } },
+      { id: "amp", moduleId: "anae.gain", moduleVersion: "0.1.0", layerId: "main", parameters: { gain: 0.5 } },
+    ],
+    connections: [
+      { id: "osc-amp", from: { nodeId: "osc", portId: "audioOut" }, to: { nodeId: "amp", portId: "audioIn" } },
+    ],
+    timeline: [],
+    output: { nodeId: "amp", portId: "audioOut" },
+  };
+
+  const fakeClient: AneApiClient = {
+    baseUrl: "/api/anae/v1",
+    async health() {
+      return {
+        service: "anae-api/1",
+        native: { loaded: true },
+        moduleCatalog: { count: sampleModules.length },
+        sessions: [],
+      };
+    },
+    async modules() {
+      return sampleModules;
+    },
+    async createProject() {
+      return { sessionId: "s-edit", revision: makeRevision(1), graphId: "edit-demo", path: null };
+    },
+    async openProject(path) {
+      return { sessionId: "s-edit", revision: makeRevision(1), graphId: "edit-demo", path };
+    },
+    async listProjects() {
+      return [];
+    },
+    async project() {
+      return {
+        sessionId: "s-edit",
+        revision: makeRevision(currentRev),
+        graphId: "edit-demo",
+        path: "plain.soundgraph.json",
+        snapshot: { metadata: { layout: { osc: { x: 80, y: 120 }, amp: { x: 420, y: 120 } } } },
+      };
+    },
+    async graph() {
+      return { revision: makeRevision(currentRev), graph: currentGraph, modules: sampleModules };
+    },
+    async events(_sid, after = 0) {
+      return { events: [], lastSequence: after, revision: makeRevision(currentRev) };
+    },
+    async applyCommand(_sid, req) {
+      appliedBatches.push(req.operations);
+      if (req.operations.some((op) => op.type === "node.lock.set")) {
+        throw new AneApiError(423, {
+          code: "LOCKED_SCOPE",
+          message: "Node locking is not allowed for this host.",
+        });
+      }
+      currentRev += 1;
+      let nextNodes = [...currentGraph.nodes];
+      let nextConnections = [...currentGraph.connections];
+      for (const op of req.operations) {
+        if (op.type === "node.add") nextNodes.push(op.node);
+        else if (op.type === "connection.add") nextConnections.push(op.connection);
+        else if (op.type === "node.remove") {
+          nextNodes = nextNodes.filter((n) => n.id !== op.nodeId);
+          nextConnections = nextConnections.filter(
+            (c) => c.from.nodeId !== op.nodeId && c.to.nodeId !== op.nodeId,
+          );
+        }
+      }
+      currentGraph = { ...currentGraph, revision: currentRev, nodes: nextNodes, connections: nextConnections };
+      return { revision: makeRevision(currentRev), graph: currentGraph, replayed: false };
+    },
+    async commitEdit() {
+      throw new Error("not used");
+    },
+    async undo() {
+      throw new Error("not used");
+    },
+    async save() {
+      throw new Error("not used");
+    },
+    async renderWav() {
+      throw new Error("not used");
+    },
+    async previewWav() {
+      throw new Error("not used");
+    },
+    async renderMetadata() {
+      throw new Error("not used");
+    },
+    async analyze() {
+      throw new Error("not used");
+    },
+    async close() {
+      return { sessionId: "s-edit", closed: true };
+    },
+  };
+
+  const silentAudioHost: PreviewAudioHost = {
+    async attachAndPlay() {},
+    stopAndRelease() {},
+  };
+
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  await store.bootstrap();
+  await store.openProjectPath("plain.soundgraph.json");
+
+  // Saved layout from client.project().snapshot.metadata.layout was loaded
+  assert.deepEqual(store.snapshot().ephemeral.localPositions["osc"], { x: 80, y: 120 });
+
+  // Multi-select both nodes and copy + paste
+  store.selectAllNodes();
+  assert.deepEqual(store.snapshot().ephemeral.selectedNodeIds, ["osc", "amp"]);
+  const copied = store.copySelectedNodes(store.snapshot().ephemeral.localPositions);
+  assert.equal(copied, true);
+  assert.equal(store.snapshot().ephemeral.hasClipboard, true);
+
+  await store.pasteClipboard({ x: 300, y: 360 });
+  assert.equal(store.snapshot().authoritative.graph?.nodes.length, 4);
+  assert.equal(store.snapshot().authoritative.graph?.connections.length, 2);
+  assert.equal(store.snapshot().ephemeral.selectedNodeIds.length, 2);
+
+  // Locking falls back cleanly to local canvas lock when host returns 423 LOCKED_SCOPE
+  await store.toggleNodeLock("osc");
+  assert.equal(store.snapshot().ephemeral.error, null);
+  assert.deepEqual(store.snapshot().ephemeral.localLockedIds, ["osc"]);
+
+  // Batch delete of ["osc", "amp"] skips locked "osc" and removes only unlocked "amp"
+  await store.deleteNodes(["osc", "amp"]);
+  const remainingIds = store.snapshot().authoritative.graph?.nodes.map((n) => n.id) ?? [];
+  assert.ok(remainingIds.includes("osc"));
+  assert.ok(!remainingIds.includes("amp"));
+});
+
+test("dockResize allows shrinking down to red-box minimums and never exceeding defaults", () => {
+  // Never shrinks below confirmed red-box minimums (204 / 272 / 112)
+  assert.equal(clampLeftDockWidth(120, 1440, 316), LEFT_DOCK_MIN_WIDTH);
+  assert.equal(clampRightDockWidth(180, 1440, 248), RIGHT_DOCK_MIN_WIDTH);
+  assert.equal(clampBottomDockHeight(60, 900), BOTTOM_DOCK_MIN_HEIGHT);
+
+  // Never grows larger than default sizes (248 / 316 / 190)
+  assert.equal(clampLeftDockWidth(380, 1440, 316), LEFT_DOCK_DEFAULT_WIDTH);
+  assert.equal(clampRightDockWidth(460, 1440, 248), RIGHT_DOCK_DEFAULT_WIDTH);
+  assert.equal(clampBottomDockHeight(320, 900), BOTTOM_DOCK_DEFAULT_HEIGHT);
+
+  // Smoothly adjusts within [min, default]
+  assert.equal(clampLeftDockWidth(226, 1440, 316), 226);
+  assert.equal(clampRightDockWidth(290, 1440, 248), 290);
+  assert.equal(clampBottomDockHeight(148, 900), 148);
+
+  const clamped = clampAllDockSizes({ leftWidth: 500, rightWidth: 500, bottomHeight: 500 }, 1440, 900);
+  assert.equal(clamped.leftWidth, LEFT_DOCK_DEFAULT_WIDTH);
+  assert.equal(clamped.rightWidth, RIGHT_DOCK_DEFAULT_WIDTH);
+  assert.equal(clamped.bottomHeight, BOTTOM_DOCK_DEFAULT_HEIGHT);
 });

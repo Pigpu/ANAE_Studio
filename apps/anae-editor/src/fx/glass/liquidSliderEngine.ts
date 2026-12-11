@@ -102,11 +102,11 @@ export const GLASS_SURFACE_TOKENS = {
     frostEdge: "#e9ebef",
   },
   light: {
-    surface: "#eceef2",
-    track: "#c6c5c9",
+    surface: "#f4f6f9",
+    track: "#cfd3dc",
     accent: "#3291FF",
     frostCenter: "#ffffff",
-    frostEdge: "#e9ebef",
+    frostEdge: "#e9ecf2",
   },
 } as const;
 
