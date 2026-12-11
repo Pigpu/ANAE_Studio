@@ -49,6 +49,15 @@ export interface ProjectSampleBinding {
   readonly channels: number;
 }
 
+export interface SubgraphDefinitionSummary {
+  readonly id: string;
+  readonly version: string;
+  readonly description: string;
+  readonly parameters: readonly { readonly id: string; readonly default: number }[];
+  readonly inputs: readonly string[];
+  readonly outputs: readonly string[];
+}
+
 export interface MonitorState {
   readonly wav: Blob | null;
   readonly sha256: string;
@@ -67,6 +76,7 @@ export interface AuthoritativeState {
   readonly diagnosticsCount: number;
   readonly samples: readonly ProjectSample[];
   readonly sampleBindings: Readonly<Record<string, ProjectSampleBinding>>;
+  readonly subgraphDefinitions: readonly SubgraphDefinitionSummary[];
 }
 
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
@@ -162,6 +172,9 @@ export interface StudioController {
   addLayer(name: string): Promise<void>;
   moveSelectionToLayer(layerId: string): Promise<void>;
   setActiveLayer(layerId: string): void;
+  createSubgraphFromSelection(name: string): Promise<void>;
+  insertSubgraphCall(id: string, version: string, position?: CanvasPoint): Promise<void>;
+  removeSubgraph(id: string, version: string): Promise<void>;
   setLayerLocked(layerId: string, locked: boolean): Promise<void>;
   toggleLayerVisibility(layerId: string): void;
   toggleSoloLayer(layerId: string): void;
@@ -295,6 +308,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     diagnosticsCount: 0,
     samples: [],
     sampleBindings: {},
+    subgraphDefinitions: [],
   };
 
   let monitor: MonitorState = {
@@ -398,7 +412,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
     );
   }
 
-  function moduleDefinitionById(moduleId: string): ModuleDefinition | undefined {
+  function moduleDefinitionById(moduleId: string, version?: string): ModuleDefinition | undefined {
+    if (version !== undefined) {
+      return authoritative.modules.find(
+        (module) => module.id === moduleId && module.version === version,
+      );
+    }
     const matches = authoritative.modules.filter((mod) => mod.id === moduleId);
     return matches[matches.length - 1];
   }
@@ -611,8 +630,26 @@ export function createStudioController(options: StudioControllerOptions): Studio
           channels: typeof binding["channels"] === "number" ? binding["channels"] : 1,
         };
       }
+      const rawDefinitions = ((info.snapshot as unknown as {
+        readonly subgraphDefinitions?: readonly Record<string, unknown>[];
+      } | undefined)?.subgraphDefinitions ?? []);
+      const definitions: SubgraphDefinitionSummary[] = rawDefinitions.map((definition) => ({
+        id: String(definition["id"] ?? ""),
+        version: String(definition["version"] ?? ""),
+        description: String(definition["description"] ?? ""),
+        parameters: (Array.isArray(definition["parameters"]) ? definition["parameters"] : [])
+          .map((parameter) => ({
+            id: String((parameter as Record<string, unknown>)["id"] ?? ""),
+            default: Number((parameter as Record<string, unknown>)["default"] ?? 0),
+          })),
+        inputs: (Array.isArray(definition["inputs"]) ? definition["inputs"] : [])
+          .map((port) => String((port as Record<string, unknown>)["id"] ?? "")),
+        outputs: (Array.isArray(definition["outputs"]) ? definition["outputs"] : [])
+          .map((port) => String((port as Record<string, unknown>)["id"] ?? "")),
+      }));
       authoritative = {
         ...authoritative,
+        subgraphDefinitions: definitions,
         sampleBindings: bindings,
         samples: assets.map((sample) => ({
           assetId: String(sample["assetId"] ?? ""),
@@ -758,6 +795,24 @@ export function createStudioController(options: StudioControllerOptions): Studio
       return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     } catch {
       return `asset-${Date.now()}`;
+    }
+  }
+
+  /** Re-read the session catalog (includes subgraph call modules) after a definition change. */
+  async function refreshModules(): Promise<void> {
+    const session = authoritative.sessionId;
+    if (session === null) return;
+    try {
+      const payload = await client.graph(session);
+      authoritative = {
+        ...authoritative,
+        graph: payload.graph,
+        revision: payload.revision,
+        modules: payload.modules.length > 0 ? payload.modules : authoritative.modules,
+      };
+      emit();
+    } catch {
+      // Module refresh is best-effort.
     }
   }
 
@@ -2018,6 +2073,148 @@ export function createStudioController(options: StudioControllerOptions): Studio
         soloLayerId: ephemeral.soloLayerId === layerId ? null : layerId,
       };
       emit();
+    },
+    async createSubgraphFromSelection(name: string): Promise<void> {
+      await runAction(t("status.action.creatingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const selected = new Set(ephemeral.selectedNodeIds);
+        if (selected.size === 0) throw new Error(t("error.noSelection"));
+        const label = name.trim();
+        if (label === "") throw new Error(t("error.subgraphNameRequired"));
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "subgraph";
+        const existing = new Set(authoritative.subgraphDefinitions.map((item) => item.id));
+        let id = `anae.subgraph.${slug}`;
+        let counter = 1;
+        while (existing.has(id)) {
+          counter += 1;
+          id = `anae.subgraph.${slug}-${counter}`;
+        }
+        const nodes = current.nodes.filter((node) => selected.has(node.id));
+        const connections = current.connections.filter(
+          (connection) => selected.has(connection.from.nodeId) && selected.has(connection.to.nodeId),
+        );
+        if (nodes.length === 0) throw new Error(t("error.noSelection"));
+        const audioOutput = (nodeId: string, portId: string): { nodeId: string; portId: string } => {
+          const node = nodes.find((item) => item.id === nodeId);
+          const definition = node === undefined ? undefined : moduleDefinitionFor(node);
+          const port = definition?.outputs.find((item) => item.id === portId);
+          return port?.kind === "audio" ? { nodeId, portId } : { nodeId, portId };
+        };
+        const definition = {
+          schemaVersion: "0.2.0",
+          id,
+          version: "0.1.0",
+          description: label,
+          inputs: [] as Record<string, unknown>[],
+          outputs: [{
+            id: "audioOut",
+            kind: "audio",
+            source: audioOutput(
+              connections[connections.length - 1]?.to.nodeId ?? nodes[nodes.length - 1]!.id,
+              "audioOut",
+            ),
+          }],
+          parameters: [] as Record<string, unknown>[],
+          nodes: nodes.map((node) => ({
+            id: node.id,
+            moduleId: node.moduleId,
+            moduleVersion: node.moduleVersion,
+            layerId: "local",
+            parameters: node.parameters,
+            ...(node.envelopes === undefined ? {} : { envelopes: node.envelopes }),
+          })),
+          connections: connections.map((connection) => ({
+            id: connection.id,
+            from: connection.from,
+            to: connection.to,
+          })),
+        };
+        const rev = authoritative.revision;
+        if (rev === null) throw new Error(t("error.noGraph"));
+        const committed = await client.commitEdit(session, {
+          operations: [{ type: "definition.put", definition }],
+          editId: nextCommandId("subgraph-put"),
+          expectedGraphRevision: rev.graphRevision,
+          expectedDefinitionRevision: rev.definitionRevision,
+        });
+        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        await refreshModules();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.subgraphCreated", { name: label }),
+        };
+        emit();
+      });
+    },
+    async insertSubgraphCall(id: string, version: string, position?: CanvasPoint): Promise<void> {
+      await runAction(t("status.action.insertingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const definition = moduleDefinitionById(id, version);
+        if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId: id }));
+        const planned = planModuleAdd(definition, current);
+        const layerId = targetLayerId();
+        const applied = await client.applyCommand(session, {
+          operations: withLayer(planned.operations, layerId),
+          commandId: nextCommandId("subgraph-call"),
+          ...expectedRevisionBody(),
+        });
+        if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
+        applyCommandResult(applied);
+        if (position !== undefined) await persistLayoutMetadata();
+        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: planned.nodeId,
+          selectedNodeIds: [planned.nodeId],
+          status: t("status.action.subgraphInserted", { nodeId: planned.nodeId }),
+        };
+        emit();
+        await refreshEvents();
+      });
+    },
+    async removeSubgraph(id: string, version: string): Promise<void> {
+      await runAction(t("status.action.removingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const rev = authoritative.revision;
+        if (rev === null) throw new Error(t("error.noGraph"));
+        let committed;
+        try {
+          committed = await client.commitEdit(session, {
+            operations: [{ type: "definition.remove", id, version }],
+            editId: nextCommandId("subgraph-remove"),
+            expectedGraphRevision: rev.graphRevision,
+            expectedDefinitionRevision: rev.definitionRevision,
+          });
+        } catch (error) {
+          if (error instanceof AneApiError && error.code === "LOCKED_SCOPE") {
+            ephemeral = {
+              ...ephemeral,
+              status: t("status.action.failed"),
+              error: t("error.subgraphInUse", { id }),
+            };
+            emit();
+            return;
+          }
+          throw error;
+        }
+        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        await refreshModules();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = { ...ephemeral, status: t("status.action.subgraphRemoved", { id }) };
+        emit();
+      });
     },
     async preview(): Promise<void> {
       const session = authoritative.sessionId;

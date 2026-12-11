@@ -17,7 +17,7 @@ import type {
 import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.vue";
 import EventsPanel from "../panels/EventsPanel.vue";
 import ModuleCatalogPanel from "../panels/ModuleCatalogPanel.vue";
-import ReservedPanel from "../panels/ReservedPanel.vue";
+import SubgraphsPanel from "../panels/SubgraphsPanel.vue";
 import SamplesPanel from "../panels/SamplesPanel.vue";
 import LayersPanel from "../panels/LayersPanel.vue";
 import MonitorPanel from "../panels/MonitorPanel.vue";
@@ -97,6 +97,9 @@ const {
   addTrigger,
   removeTimelineEvent,
   addLayer,
+  createSubgraphFromSelection,
+  insertSubgraphCall,
+  removeSubgraph,
   moveSelectionToLayer,
   setActiveLayer,
   setLayerLocked,
@@ -759,6 +762,7 @@ function onGlobalKeyDown(event: KeyboardEvent): void {
 
 /* ── Samples / Layers / Timeline projections from the authoritative graph ── */
 const samples = computed(() => snapshot.value.authoritative.samples);
+const subgraphDefinitions = computed(() => snapshot.value.authoritative.subgraphDefinitions);
 const layers = computed(() => snapshot.value.authoritative.graph?.layers ?? []);
 const nodeCounts = computed<Readonly<Record<string, number>>>(() => {
   const counts: Record<string, number> = {};
@@ -995,11 +999,15 @@ function onBottomTabSelect(id: string): void {
             @toggle-visibility="toggleLayerVisibility"
             @toggle-solo="toggleSoloLayer"
           />
-          <ReservedPanel
+          <SubgraphsPanel
             v-else-if="leftTab === 'subgraphs'"
-            phase="P3"
-            :badge-text="t('placeholder.badge', { phase: 'P3' })"
-            :title="t('placeholder.subgraphs.title')"
+            :definitions="subgraphDefinitions"
+            :selected-count="snapshot.ephemeral.selectedNodeIds.length"
+            :busy="snapshot.ephemeral.busy"
+            :t="t"
+            @create-subgraph="createSubgraphFromSelection"
+            @insert-call="(id, version) => insertSubgraphCall(id, version)"
+            @remove-definition="removeSubgraph"
           />
           <SamplesPanel
             v-else
