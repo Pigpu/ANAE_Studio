@@ -1591,6 +1591,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         });
         applyCommandResult(applied);
         await refreshEvents();
+        ephemeral = { ...ephemeral, status: t("status.layerAdded", { name: label }) };
         emit();
       });
     },
