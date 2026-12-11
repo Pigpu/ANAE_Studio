@@ -195,4 +195,6 @@ page = project.events.read(after_sequence=0)  # 显式游标
   渲染与数据操作，播放由宿主负责。
 - 一个 `Project` 持有一个会话；同一文件的多入口权威会话规则由 FastAPI/`ProjectSession`
   层保证。`edit()` 不支持嵌套。
-- 尚未提供 `pip install` 打包；仓库内通过 `PYTHONPATH=packages/anae-core/python` 使用。
+- 发布包名为 `anae-sdk`（`pip install anae-sdk`），Python ≥3.10；原生引擎 DLL 按平台单独
+  构建，通过 `ANAE_NATIVE_LIBRARY` 或 `library_path=` 指定。仓库内开发仍可用
+  `PYTHONPATH=packages/anae-core/python`。

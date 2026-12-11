@@ -1,6 +1,6 @@
 # ANAE Python SDK 使用指南
 
-适用版本：`anae` 0.2.0（M2.5-13，2026-12-10）  
+适用版本：`anae` 0.3.0（M2.5-15，2026-12-11）  
 适用场景：用 Python 脚本做程序化声音设计；与 Studio 可视化工程共享同一份 SoundGraph 文档。
 
 > 这份文档讲的是面向创作者的 **`anae` 高层脚本 SDK**。  
@@ -28,30 +28,48 @@
 
 ## 1. 运行前准备
 
-当前仓库还没有发布到 PyPI，先用源码路径运行（在迁移工作树根目录）：
+### 安装
+
+```bash
+pip install anae-sdk
+python -c "import anae; print(anae.__version__)"
+```
+
+包名是 `anae-sdk`，导入名是 `anae`；同时会安装底层 `anae_sdk`/`anae_core`。
+当前版本 **0.3.0**（Python 3.10+）。
+
+仓库内开发时也可以直接用源码路径（在迁移工作树根目录）：
 
 ```powershell
-# PowerShell
 $env:PYTHONPATH = "packages/anae-core/python"
 python -c "import anae; print(anae.__version__)"
 ```
 
-```bash
-# bash / zsh
-export PYTHONPATH="packages/anae-core/python"
-python -c "import anae; print(anae.__version__)"
-```
+### 原生引擎
 
-渲染需要原生引擎库：
+`pip` 包不包含平台相关的原生 DLL。渲染需要 `anae-native.dll`：
 
 ```powershell
 powershell -File packages/native-engine/build.ps1
 ```
 
-如果库在别的路径，设置环境变量 `ANAE_NATIVE_LIBRARY` 指向 `anae-native.dll`。只用 Python
-做编辑、保存、代码视图时不需要 DLL；一调用 `render()`/`export()` 才会懒加载并给出构建提示。
+如果库在别的路径，设置环境变量 `ANAE_NATIVE_LIBRARY` 指向 `anae-native.dll`（或给
+`anae.Project(library_path=...)` 传路径）。只用 Python 做编辑、保存、代码视图时不需要
+DLL；一调用 `render()`/`export()` 才会懒加载并给出构建提示。
 
-直接跑官方示例：
+### 验证安装
+
+```python
+import anae
+print(anae.__version__)                      # 0.3.0
+print(len(anae.default_catalog()))            # 28
+project = anae.Project()
+with project.edit() as graph:
+    graph.output(graph.add("sine"))
+print(project.code.splitlines()[0])
+```
+
+直接跑官方示例（源码仓库内）：
 
 ```powershell
 python -B examples/python-sdk/quick-start.py
@@ -722,8 +740,8 @@ A：不能。`anae` 只做离线渲染/分析/导出；播放由浏览器 Studio
 可用 `preview()`/`to_wav()` 把 WAV 交给宿主。
 
 **Q：能安装成 `pip install anae` 吗？**  
-A：还没有发布包。当前用 `PYTHONPATH=packages/anae-core/python`；打包（wheel + 平台 DLL +
-catalog）在后续任务。
+A：发布包名是 `anae-sdk`（`pip install anae-sdk`），导入名是 `anae`；当前版本 0.3.0。原生
+引擎 DLL 按平台单独构建，通过 `ANAE_NATIVE_LIBRARY`/`library_path=` 指定。
 
 **Q：Agent 可以自己写 Python 并执行吗？**  
 A：受仓库规则限制，不能直接执行 LLM 生成的任意代码。`from_code` 只是作者子集校验；正式

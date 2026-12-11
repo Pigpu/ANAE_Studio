@@ -465,6 +465,58 @@ test("project, analyze and renderMetadata map their JSON projections", async () 
   assert.equal(fake.calls[2]?.url, "/api/anae/v1/projects/session-1/render/metadata");
 });
 
+test("code editor methods use documented routes and payloads", async () => {
+  const completedRevision: Revision = { graphId: "graph-1", graphRevision: 4, definitionRevision: 1 };
+  const fake = fakeFetch([
+    { json: { ok: true, value: { language: "python", dialect: "anae-python/1", source: "import anae\n", revision, modules: [] } } },
+    { json: { ok: true, value: { valid: true, dialect: "anae-python/1", sourceLength: 12, diagnostics: [] } } },
+    {
+      json: {
+        ok: true,
+        value: {
+          context: { kind: "module", token: "no" },
+          replaceStart: 1,
+          replaceEnd: 3,
+          items: [{ label: "noise.white", kind: "module", detail: "anae.white-noise@0.1.0", documentation: "", insertText: "noise.white", sortText: "noise.white" }],
+        },
+      },
+    },
+    { json: { ok: true, value: { valid: true, dialect: "anae-python/1", sourceLength: 12, diagnostics: [], graph: graphFixture(), stats: { nodes: 0, connections: 0, definitions: 0, samples: 0, layers: 0 } } } },
+    { json: { ok: true, value: { revision: completedRevision, graph: graphFixture(), receipt: null, applied: { operations: 1 }, sourceRevision: revision } } },
+  ]);
+  const client = createAneApiClient({ fetch: fake.fetch });
+
+  const code = await client.code("session-1");
+  assert.equal(code.dialect, "anae-python/1");
+  assert.equal(code.source, "import anae\n");
+  assert.equal(fake.calls[0]?.url, "/api/anae/v1/projects/session-1/code");
+
+  const validation = await client.validateCode("session-1", { source: "import anae\n" });
+  assert.equal(validation.valid, true);
+  assert.deepEqual(bodyOf(fake.calls[1] as RecordedCall), { source: "import anae\n" });
+
+  const completion = await client.completeCode("session-1", { source: "no", offset: 2 });
+  assert.equal(completion.items[0]?.label, "noise.white");
+  assert.deepEqual(bodyOf(fake.calls[2] as RecordedCall), { source: "no", offset: 2 });
+
+  const preview = await client.previewCode("session-1", { source: "import anae\n" });
+  assert.equal(preview.valid, true);
+  assert.equal(fake.calls[3]?.url, "/api/anae/v1/projects/session-1/code/preview");
+
+  const applied = await client.applyCode("session-1", {
+    source: "import anae\n",
+    expectedRevision: 3,
+    commandId: "editor-apply",
+  });
+  assert.equal(applied.revision.graphRevision, 4);
+  assert.deepEqual(bodyOf(fake.calls[4] as RecordedCall), {
+    source: "import anae\n",
+    expectedRevision: 3,
+    commandId: "editor-apply",
+  });
+  assert.equal(fake.calls[4]?.url, "/api/anae/v1/projects/session-1/code/apply");
+});
+
 test("rejects empty command/edit operations and empty session ids before fetching", async () => {
   const fake = fakeFetch([]);
   const client = createAneApiClient({ fetch: fake.fetch });
