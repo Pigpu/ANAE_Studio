@@ -30,13 +30,21 @@
 
 ### 安装
 
-```bash
-pip install anae-sdk
-python -c "import anae; print(anae.__version__)"
+包名是 `anae-sdk`，导入名是 `anae`；同时会安装底层 `anae_sdk`/`anae_core`。
+当前版本 **0.3.0**（Python 3.10+）。**尚未上传 PyPI**；现在可以构建 wheel 或从源码安装：
+
+```powershell
+# 构建并安装 wheel（迁移工作树根目录）
+python -B scripts/build-python-sdk.py
+python -m pip install work/m2-5-sdk-facade/dist/anae_sdk-0.3.0-py3-none-any.whl
 ```
 
-包名是 `anae-sdk`，导入名是 `anae`；同时会安装底层 `anae_sdk`/`anae_core`。
-当前版本 **0.3.0**（Python 3.10+）。
+```bash
+# 或直接从源码安装
+python -m pip install packages/anae-core/python
+```
+
+PyPI 发布后再使用 `pip install anae-sdk`。
 
 仓库内开发时也可以直接用源码路径（在迁移工作树根目录）：
 

@@ -12,7 +12,14 @@ project format and published HTTP/TS/C ABI contracts are unchanged.
 ## Install the Python SDK
 
 ```bash
-pip install anae-sdk
+# build the wheel, then install it (PyPI publication is pending)
+python -B scripts/build-python-sdk.py
+python -m pip install work/m2-5-sdk-facade/dist/anae_sdk-0.3.0-py3-none-any.whl
+```
+
+```bash
+# or install from the repository
+python -m pip install packages/anae-core/python
 ```
 
 ```python
