@@ -590,22 +590,37 @@ function onPortPointerDown(
 }
 
 function resolveConnectTarget(e: PointerEvent, drag: PortDragState): { nodeId: string; portId: string } | null {
-  const target: Element | null =
-    document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-port-node-id]") ?? null;
-  if (target === null) return null;
+  const x = e.clientX;
+  const y = e.clientY;
 
-  const nodeId = target.getAttribute("data-port-node-id");
-  const portId = target.getAttribute("data-port-port-id");
-  const direction = target.getAttribute("data-port-direction");
-  const kind = target.getAttribute("data-port-kind");
-  if (nodeId === null || portId === null) return null;
+  // Prefer the element directly under the pointer, then fall back to a small
+  // geometric search so the drop still resolves when a transient overlay (wire
+  // preview, aura canvas, glass surface) swallows the hit test.
+  const candidates: Element[] = [];
+  const direct = document.elementFromPoint(x, y)?.closest("[data-port-node-id]") ?? null;
+  if (direct !== null) candidates.push(direct);
+  for (const element of document.querySelectorAll("[data-port-node-id]")) {
+    if (candidates.includes(element)) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    const centerX = rect.x + rect.width / 2;
+    const centerY = rect.y + rect.height / 2;
+    if (Math.hypot(centerX - x, centerY - y) <= 24) candidates.push(element);
+  }
 
-  // Only the opposite direction and the same signal kind can be connected
   const targetDirection = drag.direction === "out" ? "in" : "out";
-  if (direction !== targetDirection || kind !== drag.kind) return null;
-  if (nodeId === drag.nodeId && portId === drag.portId) return null;
-
-  return { nodeId, portId };
+  for (const target of candidates) {
+    const nodeId = target.getAttribute("data-port-node-id");
+    const portId = target.getAttribute("data-port-port-id");
+    const direction = target.getAttribute("data-port-direction");
+    const kind = target.getAttribute("data-port-kind");
+    if (nodeId === null || portId === null) continue;
+    // Only the opposite direction and the same signal kind can be connected
+    if (direction !== targetDirection || kind !== drag.kind) continue;
+    if (nodeId === drag.nodeId && portId === drag.portId) continue;
+    return { nodeId, portId };
+  }
+  return null;
 }
 
 function cancelPortDrag(): void {
