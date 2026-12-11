@@ -259,6 +259,11 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    async code() { throw new Error("not used"); },
+    async validateCode() { throw new Error("not used"); },
+    async completeCode() { throw new Error("not used"); },
+    async previewCode() { throw new Error("not used"); },
+    async applyCode() { throw new Error("not used"); },
     async health() {
       return {
         service: "anae-api/1",
@@ -603,6 +608,11 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    async code() { throw new Error("not used"); },
+    async validateCode() { throw new Error("not used"); },
+    async completeCode() { throw new Error("not used"); },
+    async previewCode() { throw new Error("not used"); },
+    async applyCode() { throw new Error("not used"); },
     async health() {
       return {
         service: "anae-api/1",
