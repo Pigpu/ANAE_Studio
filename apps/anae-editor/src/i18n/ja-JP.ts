@@ -13,6 +13,7 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "menu.file.importAudio": "オーディオを読み込む…",
   "menu.settings": "設定",
   "menu.plugins": "プラグイン",
+  "menu.docs": "ドキュメント",
   "menu.about": "バージョン情報",
 
   "topbar.preview": "試聴",

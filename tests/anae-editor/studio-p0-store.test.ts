@@ -38,6 +38,9 @@ import {
   tokenizePythonLine,
   toPythonIdentifier,
 } from "../../apps/anae-editor/src/studio/script/soundGraphToPython.ts";
+import { highlightCodeBlock } from "../../apps/anae-editor/src/docs/highlightCode.ts";
+import { DOC_SECTIONS, MODULE_REFERENCE_ROWS } from "../../apps/anae-editor/src/docs/pythonSdkContent.ts";
+import { buildDocOutline, filterModuleReference, searchSdkDocs } from "../../apps/anae-editor/src/docs/searchDocs.ts";
 import { createEventSubscriber } from "../../apps/anae-editor/src/studio/store/eventSubscriber.ts";
 import {
   createPreviewController,
@@ -744,4 +747,31 @@ test("dockResize allows shrinking down to red-box minimums and never exceeding d
   assert.equal(clamped.leftWidth, LEFT_DOCK_DEFAULT_WIDTH);
   assert.equal(clamped.rightWidth, RIGHT_DOCK_DEFAULT_WIDTH);
   assert.equal(clamped.bottomHeight, BOTTOM_DOCK_DEFAULT_HEIGHT);
+});
+
+test("pythonSdkDocs exposes all 14 chapters, module filtering, global search, and shell/python highlighting", () => {
+  assert.equal(DOC_SECTIONS.length, 14);
+  assert.ok(MODULE_REFERENCE_ROWS.length >= 27);
+
+  const filtersOnly = filterModuleReference(MODULE_REFERENCE_ROWS, "filter", "");
+  assert.ok(filtersOnly.length >= 5);
+  assert.ok(filtersOnly.every((row) => row.category === "filter"));
+
+  const lowpassHits = filterModuleReference(MODULE_REFERENCE_ROWS, "all", "lowpass");
+  assert.equal(lowpassHits.length, 1);
+  assert.match(lowpassHits[0]!.canonicalId, /anae\.lowpass/);
+
+  const faqSearch = searchSdkDocs("NativeUnavailable");
+  assert.ok(faqSearch.some((hit) => hit.badge === "FAQ"));
+
+  const moduleSearch = searchSdkDocs("reverb");
+  assert.ok(moduleSearch.some((hit) => hit.badge === "模块" && hit.sectionId === "module-reference"));
+
+  const outline = buildDocOutline();
+  assert.ok(outline.length > 20);
+
+  const psLines = highlightCodeBlock('$env:PYTHONPATH = "packages/anae-core/python" # env', "powershell");
+  assert.ok(psLines[0]!.some((t) => t.kind === "call" && t.text.includes("$env:PYTHONPATH")));
+  assert.ok(psLines[0]!.some((t) => t.kind === "string"));
+  assert.ok(psLines[0]!.some((t) => t.kind === "comment"));
 });

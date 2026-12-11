@@ -11,6 +11,7 @@ export const zhCN = {
   "menu.file.importAudio": "导入音频…",
   "menu.settings": "设置",
   "menu.plugins": "插件",
+  "menu.docs": "文档",
   "menu.about": "关于",
 
   "topbar.preview": "试听",

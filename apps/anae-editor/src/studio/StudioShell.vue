@@ -780,11 +780,9 @@ function onBottomTabSelect(id: string): void {
     <!-- Zone 1: Desktop TopBar (File / Settings / Plugins / About | Transport + Export | Theme | Language) -->
     <header class="studio-topbar">
       <div class="topbar-left">
-        <div class="brand-group">
-          <BrandLogo :height="20" />
-          <span class="brand-sep" aria-hidden="true"></span>
-          <strong class="brand-title">{{ t("app.title") }}</strong>
-        </div>
+        <a href="/" class="brand-group" :aria-label="t('app.title')">
+          <BrandLogo :height="23" />
+        </a>
 
         <nav class="menu-bar" aria-label="Application menu">
           <LiquidGlassMenu
@@ -802,6 +800,15 @@ function onBottomTabSelect(id: string): void {
           <button id="menu-plugins" type="button" class="menu-btn" @click="activeModal = 'plugins'">
             {{ t("menu.plugins") }}
           </button>
+          <a
+            id="menu-docs"
+            href="/python-sdk.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="menu-btn menu-link"
+          >
+            {{ t("menu.docs") }}
+          </a>
           <button id="menu-about" type="button" class="menu-btn" @click="activeModal = 'about'">
             {{ t("menu.about") }}
           </button>
@@ -1185,25 +1192,10 @@ function onBottomTabSelect(id: string): void {
 }
 
 .brand-group {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
+  text-decoration: none;
   flex-shrink: 0;
-}
-
-.brand-sep {
-  width: 1px;
-  height: 15px;
-  background: var(--anae-border-default);
-  flex-shrink: 0;
-}
-
-.brand-title {
-  font-family: var(--anae-font-display);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
 }
 
 .menu-bar {
@@ -1256,8 +1248,15 @@ function onBottomTabSelect(id: string): void {
   color: var(--anae-text-secondary);
   font-size: 12px;
   font-weight: 500;
+  text-decoration: none;
   white-space: nowrap;
   transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.menu-link,
+.menu-link:visited {
+  color: var(--anae-text-secondary);
+  text-decoration: none;
 }
 
 .util-btn {

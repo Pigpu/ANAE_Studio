@@ -13,6 +13,7 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "menu.file.importAudio": "Import Audio…",
   "menu.settings": "Settings",
   "menu.plugins": "Plugins",
+  "menu.docs": "Docs",
   "menu.about": "About",
 
   "topbar.preview": "Preview",
