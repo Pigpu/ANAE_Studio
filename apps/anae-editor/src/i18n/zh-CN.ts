@@ -188,6 +188,8 @@ export const zhCN = {
   "status.action.addedModule": "已添加 {nodeId}（{note}），修订 {rev}。",
   "status.action.applyingParam": "正在更新参数…",
   "status.action.appliedParam": "已设置 {nodeId}.{paramId} = {value} {unit}（修订 {rev}）。",
+  "status.action.dialogUnavailable": "系统文件选择器不可用",
+  "error.dialogUnavailable": "当前环境无法打开系统文件选择器，请改用「打开工程…」/「另存为…」路径对话框。",
   "status.action.undoing": "正在撤销…",
   "status.action.undone": "已撤销（修订 {rev}）。",
   "status.action.deleting": "正在删除节点…",

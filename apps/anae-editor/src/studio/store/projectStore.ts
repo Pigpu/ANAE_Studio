@@ -149,6 +149,8 @@ export interface StudioController {
   createPlainProject(): Promise<void>;
   openProjectPath(path: string, reopened?: boolean): Promise<void>;
   saveProject(path?: string): Promise<void>;
+  saveProjectAs(path?: string): Promise<void>;
+  openProjectViaDialog(): Promise<boolean>;
   reopenProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
   addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
@@ -269,6 +271,15 @@ async function blobToBase64(blob: Blob): Promise<string> {
     binary += String.fromCharCode(...slice);
   }
   return btoa(binary);
+}
+
+/** Project files use the .soundgraph suffix; never leave a bare .json name. */
+export function normalizeProjectPath(path: string): string {
+  const trimmed = path.trim();
+  if (trimmed === "") return "untitled.soundgraph";
+  if (/\.soundgraph(\.json)?$/i.test(trimmed)) return trimmed;
+  if (/\.json$/i.test(trimmed)) return trimmed.replace(/\.json$/i, ".soundgraph");
+  return `${trimmed}.soundgraph`;
 }
 
 export function createStudioController(options: StudioControllerOptions): StudioController {
@@ -816,6 +827,38 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
+
+  function suggestedProjectName(): string {
+    const graphId = authoritative.graph?.graphId ?? "untitled";
+    return `${graphId}.soundgraph`;
+  }
+
+  async function persistProjectFile(targetPath: string): Promise<void> {
+    await runAction(t("status.action.saving"), async () => {
+      const session = authoritative.sessionId;
+      if (session === null) throw new Error(t("error.noSession"));
+      // Flush custom dragged canvas layout into project metadata before writing to disk.
+      await persistLayoutMetadata();
+      const saved = await client.save(session, { path: targetPath });
+      authoritative = {
+        ...authoritative,
+        revision: saved.revision,
+        projectPath: targetPath,
+      };
+      await refreshEvents();
+      ephemeral = {
+        ...ephemeral,
+        status: t("status.action.saved", {
+          path: targetPath,
+          bytes: saved.bytes,
+          sha: saved.sha256.slice(0, 12),
+          rev: saved.revision.graphRevision,
+        }),
+      };
+      emit();
+    });
+  }
+
   /** Bindings whose node is no longer in the graph must not be re-sent to Core. */
   function prunedSampleBindings(graph: SoundGraph | null): Record<string, ProjectSampleBinding> {
     if (graph === null) return {};
@@ -1252,32 +1295,48 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.opening", { path }), () => openPathInternal(path, reopened));
     },
     async saveProject(pathOverride?: string): Promise<void> {
-      await runAction(t("status.action.saving"), async () => {
-        const session = authoritative.sessionId;
-        if (session === null) throw new Error(t("error.noSession"));
-        const targetPath = pathOverride ?? authoritative.projectPath ?? PLAIN_PROJECT_PATH;
-
-        // Flush custom dragged canvas layout into project metadata before writing to disk.
-        await persistLayoutMetadata();
-
-        const saved = await client.save(session, { path: targetPath });
-        authoritative = {
-          ...authoritative,
-          revision: saved.revision,
-          projectPath: targetPath,
-        };
-        await refreshEvents();
-        ephemeral = {
-          ...ephemeral,
-          status: t("status.action.saved", {
-            path: targetPath,
-            bytes: saved.bytes,
-            sha: saved.sha256.slice(0, 12),
-            rev: saved.revision.graphRevision,
-          }),
-        };
-        emit();
-      });
+      const target = pathOverride ?? authoritative.projectPath;
+      if (target === null || target === undefined) {
+        await this.saveProjectAs();
+        return;
+      }
+      await persistProjectFile(normalizeProjectPath(target));
+    },
+    async saveProjectAs(pathOverride?: string): Promise<void> {
+      let target = pathOverride;
+      if (target === undefined) {
+        try {
+          const picked = await client.dialogSaveProject(suggestedProjectName());
+          if (picked.path === null) return;
+          target = picked.path;
+        } catch (error) {
+          if (error instanceof AneApiError && error.code === "UNSUPPORTED_CAPABILITY") {
+            ephemeral = {
+              ...ephemeral,
+              status: t("status.action.dialogUnavailable"),
+              error: t("error.dialogUnavailable"),
+            };
+            emit();
+            return;
+          }
+          await reportError(error);
+          return;
+        }
+      }
+      await persistProjectFile(normalizeProjectPath(target));
+    },
+    async openProjectViaDialog(): Promise<boolean> {
+      try {
+        const picked = await client.dialogOpenProject();
+        if (picked.path !== null) {
+          await openPathInternal(picked.path, false);
+        }
+        return true;
+      } catch (error) {
+        if (error instanceof AneApiError && error.code === "UNSUPPORTED_CAPABILITY") return false;
+        await reportError(error);
+        return true;
+      }
     },
     async reopenProject(): Promise<void> {
       await runAction(t("status.action.reopening"), async () => {
@@ -1313,16 +1372,36 @@ export function createStudioController(options: StudioControllerOptions): Studio
       );
       if (duplicate) return;
 
+      // Variadic modules (e.g. anae.mixer) only accept ports up to their inputs
+      // parameter; raise it in the same command before wiring the new source.
+      const targetNode = current.nodes.find((node) => node.id === to.nodeId);
+      const portMatch = /^in(\d+)$/.exec(to.portId);
+      const operations: GraphOperation[] = [];
+      if (targetNode !== undefined && portMatch !== null) {
+        const definition = moduleDefinitionFor(targetNode);
+        const gate = definition?.parameters.find((parameter) => parameter.id === "inputs");
+        const index = Number(portMatch[1]);
+        const active = Number(targetNode.parameters?.["inputs"] ?? gate?.default ?? 0);
+        if (gate !== undefined && Number.isFinite(index) && index > active) {
+          const maximum = gate.maximum ?? index;
+          operations.push({
+            type: "parameter.set",
+            nodeId: to.nodeId,
+            parameterId: "inputs",
+            value: Math.min(index, maximum),
+          });
+        }
+      }
+      operations.push({
+        type: "connection.add",
+        connection: { id: connectionIdBetween(current, from, to), from, to },
+      });
+
       await runAction(t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
         const applied = await client.applyCommand(session, {
-          operations: [
-            {
-              type: "connection.add",
-              connection: { id: connectionIdBetween(current, from, to), from, to },
-            },
-          ],
+          operations,
           commandId: nextCommandId("connection-add"),
           expectedRevision: current.revision,
         });

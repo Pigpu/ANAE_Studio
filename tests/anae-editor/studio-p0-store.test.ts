@@ -1,3 +1,4 @@
+import { normalizeProjectPath } from "../../apps/anae-editor/src/studio/store/projectStore.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -267,6 +268,8 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
     async completeCode() { throw new Error("not used"); },
     async previewCode() { throw new Error("not used"); },
     async applyCode() { throw new Error("not used"); },
+    async dialogOpenProject() { return { path: null, cancelled: true }; },
+    async dialogSaveProject() { return { path: null, cancelled: true }; },
     async health() {
       return {
         service: "anae-api/1",
@@ -616,6 +619,8 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
     async completeCode() { throw new Error("not used"); },
     async previewCode() { throw new Error("not used"); },
     async applyCode() { throw new Error("not used"); },
+    async dialogOpenProject() { return { path: null, cancelled: true }; },
+    async dialogSaveProject() { return { path: null, cancelled: true }; },
     async health() {
       return {
         service: "anae-api/1",
@@ -784,4 +789,13 @@ test("pythonSdkDocs exposes all 14 chapters, module filtering, global search, an
   assert.ok(psLines[0]!.some((t) => t.kind === "call" && t.text.includes("$env:PYTHONPATH")));
   assert.ok(psLines[0]!.some((t) => t.kind === "string"));
   assert.ok(psLines[0]!.some((t) => t.kind === "comment"));
+});
+
+test("project save paths always carry the .soundgraph suffix", () => {
+  assert.equal(normalizeProjectPath("demo"), "demo.soundgraph");
+  assert.equal(normalizeProjectPath("demo.json"), "demo.soundgraph");
+  assert.equal(normalizeProjectPath("demo.soundgraph"), "demo.soundgraph");
+  assert.equal(normalizeProjectPath("demo.soundgraph.json"), "demo.soundgraph.json");
+  assert.equal(normalizeProjectPath("  /tmp/a  "), "/tmp/a.soundgraph");
+  assert.equal(normalizeProjectPath("   "), "untitled.soundgraph");
 });

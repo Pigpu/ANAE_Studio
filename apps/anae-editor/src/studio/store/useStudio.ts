@@ -221,6 +221,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     openCombinedProject: () => void controller.openProjectPath(COMBINED_PROJECT_PATH),
     openProjectPath: (path: string) => void controller.openProjectPath(path),
     saveProject: () => void controller.saveProject(),
+    saveProjectAsDialog: (path?: string) => void controller.saveProjectAs(path),
+    openProjectViaDialog: () => controller.openProjectViaDialog(),
     saveProjectAs: (path: string) => void controller.saveProject(path),
     reopenProject: () => void controller.reopenProject(),
     importAudioFile: (file: File) => void controller.importAudioFile(file),

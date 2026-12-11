@@ -637,6 +637,68 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 entry["pathKey"] = saved_key
         return value_response(saved["value"], revision_headers(saved["value"]["revision"]))
 
+    def _native_dialog(kind: str, suggested: str | None = None) -> tuple[str | None, dict | None]:
+        """Ask the local desktop for a path. The service runs on the user's machine."""
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except Exception:  # pragma: no cover - depends on the host Python build
+            return None, {"code": "UNSUPPORTED_CAPABILITY",
+                          "message": "The local Python build has no tkinter; pass a path instead."}
+
+        def run() -> str:
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                root.attributes("-topmost", True)
+            except Exception:
+                pass
+            try:
+                filetypes = [
+                    ("ANAE SoundGraph", "*.soundgraph *.soundgraph.json"),
+                    ("ANAE project JSON", "*.json"),
+                    ("All files", "*.*"),
+                ]
+                if kind == "open":
+                    return filedialog.askopenfilename(title="打开 ANAE 工程", filetypes=filetypes)
+                return filedialog.asksaveasfilename(
+                    title="保存 ANAE 工程",
+                    initialfile=suggested or "untitled.soundgraph",
+                    defaultextension=".soundgraph",
+                    filetypes=filetypes,
+                )
+            finally:
+                root.destroy()
+
+        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import TimeoutError as FutureTimeout
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(run)
+            try:
+                selected = future.result(timeout=300)
+            except FutureTimeout:  # pragma: no cover - user left the dialog open
+                return None, {"code": "TIMEOUT", "message": "the file dialog timed out."}
+            except Exception as error:  # pragma: no cover - host GUI failure
+                return None, {"code": "INTERNAL", "message": f"the file dialog failed: {error}"}
+        return (selected or None), None
+
+    @app.post("/api/anae/v1/dialogs/open")
+    def dialog_open() -> JSONResponse:
+        path, error = _native_dialog("open")
+        if error is not None:
+            return result_response({"ok": False, "error": error})
+        return value_response({"path": path, "cancelled": path is None})
+
+    @app.post("/api/anae/v1/dialogs/save")
+    def dialog_save(body: dict = Body(default={})) -> JSONResponse:
+        suggested = body.get("suggestedName")
+        if not isinstance(suggested, str) or suggested.strip() == "":
+            suggested = "untitled.soundgraph"
+        path, error = _native_dialog("save", suggested)
+        if error is not None:
+            return result_response({"ok": False, "error": error})
+        return value_response({"path": path, "cancelled": path is None})
+
     @app.post("/api/anae/v1/projects/{session_id}/render")
     def render_project(session_id: str, body: dict = Body(default={})) -> Response:
         entry = session_for(session_id)

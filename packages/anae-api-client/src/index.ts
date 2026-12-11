@@ -597,6 +597,8 @@ export interface AneApiClient {
   modules(): Promise<readonly ModuleDefinition[]>;
   createProject(request?: CreateProjectRequest): Promise<ProjectSummary>;
   openProject(path: string): Promise<OpenedProject>;
+  dialogOpenProject(): Promise<{ path: string | null; cancelled: boolean }>;
+  dialogSaveProject(suggestedName: string): Promise<{ path: string | null; cancelled: boolean }>;
   listProjects(): Promise<readonly SessionSummary[]>;
   project(sessionId: string): Promise<ProjectInfo>;
   graph(sessionId: string): Promise<GraphPayload>;
@@ -845,6 +847,25 @@ export function createAneApiClient(options: AneApiClientOptions = {}): AneApiCli
       if (request.seed !== undefined) body["seed"] = request.seed;
       const value = await requestValue<unknown>("/projects", { method: "POST", body });
       return expectRecord(value, "createProject") as unknown as ProjectSummary;
+    },
+
+    async dialogOpenProject(): Promise<{ path: string | null; cancelled: boolean }> {
+      const value = await requestValue<unknown>("/dialogs/open", { method: "POST", body: {} });
+      return expectRecord(value, "dialogOpenProject") as unknown as {
+        path: string | null;
+        cancelled: boolean;
+      };
+    },
+
+    async dialogSaveProject(suggestedName: string): Promise<{ path: string | null; cancelled: boolean }> {
+      const value = await requestValue<unknown>("/dialogs/save", {
+        method: "POST",
+        body: { suggestedName },
+      });
+      return expectRecord(value, "dialogSaveProject") as unknown as {
+        path: string | null;
+        cancelled: boolean;
+      };
     },
 
     async openProject(path: string): Promise<OpenedProject> {

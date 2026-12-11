@@ -190,6 +190,8 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "status.action.addedModule": "Added {nodeId} ({note}), rev {rev}.",
   "status.action.applyingParam": "Updating parameter…",
   "status.action.appliedParam": "Set {nodeId}.{paramId} = {value} {unit} (rev {rev}).",
+  "status.action.dialogUnavailable": "File dialog unavailable",
+  "error.dialogUnavailable": "The system file dialog is unavailable here; use the path dialog instead.",
   "status.action.undoing": "Undoing…",
   "status.action.undone": "Undone (rev {rev}).",
   "status.action.deleting": "Deleting node(s)…",

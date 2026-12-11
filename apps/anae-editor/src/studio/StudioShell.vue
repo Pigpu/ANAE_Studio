@@ -48,6 +48,9 @@ import { useStudio } from "./store/useStudio.ts";
 type LeftTab = "modules" | "layers" | "subgraphs" | "samples";
 type BottomTab = "events" | "monitor" | "timeline";
 
+const canvasStageRef = ref<InstanceType<typeof CanvasStage> | null>(null);
+const paletteAddCount = ref(0);
+
 const RECENT_STORAGE_KEY = "anae.recentPaths";
 const AGENT_SETTINGS_STORAGE_KEY = "anae.agentSettings";
 const LAYOUT_SIZES_STORAGE_KEY = "anae.layoutSizes";
@@ -87,6 +90,8 @@ const {
   openProjectPath,
   saveProject,
   saveProjectAs,
+  saveProjectAsDialog,
+  openProjectViaDialog,
   importAudioFile,
   addModule,
   addModuleAt,
@@ -219,23 +224,30 @@ const fileMenuItems = computed<readonly LiquidMenuItem[]>(() => {
   return items;
 });
 
+async function openProjectEntry(): Promise<void> {
+  const handled = await openProjectViaDialog();
+  if (!handled) activeModal.value = "open";
+}
+
+function addModuleFromPalette(moduleId: string): void {
+  const spot = canvasStageRef.value?.findFreeSpot() ?? { x: 320, y: 260 };
+  paletteAddCount.value += 1;
+  studio.addModuleAt(moduleId, { x: Math.round(spot.x), y: Math.round(spot.y) });
+}
+
 function onFileMenuSelect(itemId: string): void {
   if (itemId === "new") {
     createPlainProject();
   } else if (itemId === "open") {
-    activeModal.value = "open";
+    void openProjectEntry();
   } else if (itemId.startsWith("recent:")) {
     const path = itemId.slice("recent:".length);
     rememberRecentPath(path);
     openProjectPath(path);
   } else if (itemId === "save") {
-    if (snapshot.value.authoritative.projectPath === null) {
-      activeModal.value = "saveAs";
-    } else {
-      saveProject();
-    }
+    void saveProject();
   } else if (itemId === "saveAs") {
-    activeModal.value = "saveAs";
+    void saveProjectAsDialog();
   } else if (itemId === "importAudio") {
     importAudioInputRef.value?.click();
   }
@@ -801,7 +813,8 @@ function addSampleAt(payload: { readonly assetId: string; readonly x: number; re
 
 function addSampleFromLibrary(assetId: string): void {
   const sample = samples.value.find((item) => item.assetId === assetId);
-  addSamplePlayer(assetId, sample?.name ?? "sample.wav");
+  const base = canvasStageRef.value?.findFreeSpot() ?? { x: 320, y: 260 };
+  addSamplePlayer(assetId, sample?.name ?? "sample.wav", { x: Math.round(base.x), y: Math.round(base.y) });
 }
 
 onMounted(() => {
@@ -980,7 +993,7 @@ function onBottomTabSelect(id: string): void {
             :disabled="snapshot.ephemeral.busy"
             :t="t"
             :module-label="moduleLabel"
-            @add="addModule"
+            @add="addModuleFromPalette"
           />
           <LayersPanel
             v-else-if="leftTab === 'layers'"
@@ -1023,6 +1036,7 @@ function onBottomTabSelect(id: string): void {
       <!-- Zone 3: Centered Canvas & Script Stage -->
       <main class="studio-center">
         <CanvasStage
+          ref="canvasStageRef"
           :graph="snapshot.authoritative.graph"
           :modules="snapshot.authoritative.modules"
           :selected-node-id="snapshot.ephemeral.selectedNodeId"

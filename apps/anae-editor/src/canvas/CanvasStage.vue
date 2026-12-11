@@ -686,14 +686,19 @@ function resolveConnectTarget(e: PointerEvent, drag: PortDragState): { nodeId: s
   const candidates: Element[] = [];
   const direct = document.elementFromPoint(x, y)?.closest("[data-port-node-id]") ?? null;
   if (direct !== null) candidates.push(direct);
-  for (const element of document.querySelectorAll("[data-port-node-id]")) {
-    if (candidates.includes(element)) continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
-    if (Math.hypot(centerX - x, centerY - y) <= 24) candidates.push(element);
-  }
+  // Ports sit ~22px apart, so a plain radius search used to resolve to whichever
+  // input came first in DOM order. Rank the fallbacks by distance instead.
+  const nearby = [...document.querySelectorAll("[data-port-node-id]")]
+    .map((element) => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return { element, distance: Number.POSITIVE_INFINITY };
+      const centerX = rect.x + rect.width / 2;
+      const centerY = rect.y + rect.height / 2;
+      return { element, distance: Math.hypot(centerX - x, centerY - y) };
+    })
+    .filter((entry) => entry.distance <= 24 && entry.element !== direct)
+    .sort((left, right) => left.distance - right.distance);
+  for (const entry of nearby) candidates.push(entry.element);
 
   const targetDirection = drag.direction === "out" ? "in" : "out";
   for (const target of candidates) {
@@ -1015,6 +1020,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function viewportCenterWorld(): Point {
+  const vp = viewportRef.value;
+  if (vp === null) return { x: 320, y: 260 };
+  const rect = vp.getBoundingClientRect();
+  return screenToWorld({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, viewportOrigin(), view.value);
+}
+
 function currentPasteTargetWorld(): Point {
   if (lastPointerWorld.value !== null) {
     return { x: lastPointerWorld.value.x, y: lastPointerWorld.value.y };
@@ -1208,6 +1220,38 @@ onBeforeUnmount(() => {
     }
   }
 });
+function findFreeSpot(width = 248, height = 200): Point {
+  const center = viewportCenterWorld();
+  const start = { x: Math.round(center.x - width / 2), y: Math.round(center.y - height / 2) };
+  const placed = nodeViews.value.map((view) => ({ x: view.x, y: view.y, width: 248, height: view.height }));
+  const margin = 24;
+  const collides = (candidate: { x: number; y: number }): boolean =>
+    placed.some((box) =>
+      candidate.x < box.x + box.width + margin &&
+      candidate.x + width + margin > box.x &&
+      candidate.y < box.y + box.height + margin &&
+      candidate.y + height + margin > box.y,
+    );
+  if (!collides(start)) return start;
+  const stepX = 280;
+  const stepY = 240;
+  const ringDirections: readonly (readonly [number, number])[] = [
+    [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
+  ];
+  for (let ring = 1; ring <= 8; ring += 1) {
+    for (const direction of ringDirections) {
+      const candidate = {
+        x: start.x + direction[0] * ring * stepX,
+        y: start.y + direction[1] * ring * stepY,
+      };
+      if (!collides(candidate)) return candidate;
+    }
+  }
+  return start;
+}
+
+defineExpose({ viewportCenterWorld, findFreeSpot });
+
 </script>
 
 <template>

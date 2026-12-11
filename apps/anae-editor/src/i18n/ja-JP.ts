@@ -190,6 +190,8 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "status.action.addedModule": "{nodeId} を追加しました（{note}、Rev {rev}）。",
   "status.action.applyingParam": "パラメータ更新中…",
   "status.action.appliedParam": "{nodeId}.{paramId} = {value} {unit}（Rev {rev}）。",
+  "status.action.dialogUnavailable": "ファイルダイアログを利用できません",
+  "error.dialogUnavailable": "この環境ではシステムのファイルダイアログを開けません。パス入力ダイアログを使用してください。",
   "status.action.undoing": "元に戻しています…",
   "status.action.undone": "元に戻しました（Rev {rev}）。",
   "status.action.deleting": "ノード削除中…",
