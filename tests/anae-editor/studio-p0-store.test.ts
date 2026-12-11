@@ -262,6 +262,11 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    async code() { throw new Error("not used"); },
+    async validateCode() { throw new Error("not used"); },
+    async completeCode() { throw new Error("not used"); },
+    async previewCode() { throw new Error("not used"); },
+    async applyCode() { throw new Error("not used"); },
     async health() {
       return {
         service: "anae-api/1",
@@ -333,7 +338,7 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
     stopAndRelease() {},
   };
 
-  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost, autoStartProject: false });
   await store.bootstrap();
   await store.openProjectPath("plain.soundgraph.json");
   assert.equal(store.snapshot().authoritative.revision?.graphRevision, 1);
@@ -606,6 +611,11 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    async code() { throw new Error("not used"); },
+    async validateCode() { throw new Error("not used"); },
+    async completeCode() { throw new Error("not used"); },
+    async previewCode() { throw new Error("not used"); },
+    async applyCode() { throw new Error("not used"); },
     async health() {
       return {
         service: "anae-api/1",
@@ -696,7 +706,7 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
     stopAndRelease() {},
   };
 
-  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost, autoStartProject: false });
   await store.bootstrap();
   await store.openProjectPath("plain.soundgraph.json");
 

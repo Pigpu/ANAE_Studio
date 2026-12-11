@@ -2,6 +2,8 @@ import {
   AneApiError,
   type AneApiClient,
   type CanvasPoint,
+  type CreateProjectRequest,
+  type Endpoint,
   type EventRecord,
   type GraphOperation,
   type GraphPayload,
@@ -9,11 +11,13 @@ import {
   type ModuleDefinition,
   type NodeInstance,
   type ParameterDefinition,
+  type ProjectSummary,
   type Revision,
   type SoundGraph,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
 import { translate, type Locale, type MessageKey } from "../../i18n/index.ts";
+import { diffGraphOperations } from "../graph-diff.ts";
 import { createEventSubscriber, type EventSubscriber } from "./eventSubscriber.ts";
 import {
   createPreviewController,
@@ -28,6 +32,40 @@ export const COMBINED_PROJECT_PATH = "combined.soundgraph.json";
 export type AgentVisualPhase = "idle" | "activating" | "working" | "draft-ready" | "cancelled";
 
 /** Layer 1: Authoritative server-owned project state. Never fabricated locally. */
+export interface ProjectSample {
+  readonly assetId: string;
+  readonly name: string;
+  readonly mimeType: string | null;
+  readonly sampleRate: number | null;
+  readonly durationSeconds: number | null;
+  readonly channels: number | null;
+}
+
+export interface ProjectSampleBinding {
+  readonly assetId: string;
+  readonly name: string;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly channels: number;
+}
+
+export interface SubgraphDefinitionSummary {
+  readonly id: string;
+  readonly version: string;
+  readonly description: string;
+  readonly parameters: readonly { readonly id: string; readonly default: number }[];
+  readonly inputs: readonly string[];
+  readonly outputs: readonly string[];
+}
+
+export interface MonitorState {
+  readonly wav: Blob | null;
+  readonly sha256: string;
+  readonly frames: number;
+  readonly revision: number | null;
+  readonly loading: boolean;
+}
+
 export interface AuthoritativeState {
   readonly health: HealthPayload | null;
   readonly sessionId: string | null;
@@ -36,6 +74,9 @@ export interface AuthoritativeState {
   readonly modules: readonly ModuleDefinition[];
   readonly projectPath: string | null;
   readonly diagnosticsCount: number;
+  readonly samples: readonly ProjectSample[];
+  readonly sampleBindings: Readonly<Record<string, ProjectSampleBinding>>;
+  readonly subgraphDefinitions: readonly SubgraphDefinitionSummary[];
 }
 
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
@@ -52,6 +93,9 @@ export interface EphemeralState {
   readonly status: string;
   readonly error: string | null;
   readonly lastWavSha: string;
+  readonly activeLayerId: string;
+  readonly hiddenLayerIds: readonly string[];
+  readonly soloLayerId: string | null;
 }
 
 /** Layer 3: Non-blocking visual animation / feedback state. */
@@ -68,6 +112,7 @@ export interface StudioStateSnapshot {
   readonly authoritative: AuthoritativeState;
   readonly ephemeral: EphemeralState;
   readonly animation: AnimationState;
+  readonly monitor: MonitorState;
   readonly events: readonly EventRecord[];
   readonly cursor: number;
 }
@@ -78,6 +123,12 @@ export interface StudioControllerOptions {
   readonly initialLocale?: Locale;
   readonly sha256Hex?: (blob: Blob) => Promise<string>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
+  /**
+   * Create a starter project when `bootstrap()` finds no open session (default
+   * `true`). Fixtures that drive the controller against a fake transport set
+   * this to `false` so bootstrap only loads health/modules.
+   */
+  readonly autoStartProject?: boolean;
 }
 
 export interface StudioController {
@@ -100,6 +151,9 @@ export interface StudioController {
   saveProject(path?: string): Promise<void>;
   reopenProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
+  addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
+  connectPorts(from: Endpoint, to: Endpoint): Promise<void>;
+  setOutput(source: Endpoint | null): Promise<void>;
   deleteNodes(nodeIds?: readonly string[]): Promise<void>;
   setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void>;
   toggleNodeLock(nodeId: string): Promise<void>;
@@ -108,7 +162,22 @@ export interface StudioController {
   applyParameter(): Promise<void>;
   commitNodeParameter(nodeId: string, parameterId: string, value: number): Promise<void>;
   undo(): Promise<void>;
+  redo(): Promise<void>;
   importAudioFile(file: File): Promise<void>;
+  refreshSamples(): Promise<void>;
+  addSamplePlayer(assetId: string, name: string, position?: CanvasPoint): Promise<void>;
+  analyzeMix(durationSeconds?: number): Promise<void>;
+  addTrigger(nodeId: string, portId: string, timeSeconds: number): Promise<void>;
+  removeTimelineEvent(eventId: string): Promise<void>;
+  addLayer(name: string): Promise<void>;
+  moveSelectionToLayer(layerId: string): Promise<void>;
+  setActiveLayer(layerId: string): void;
+  createSubgraphFromSelection(name: string): Promise<void>;
+  insertSubgraphCall(id: string, version: string, position?: CanvasPoint): Promise<void>;
+  removeSubgraph(id: string, version: string): Promise<void>;
+  setLayerLocked(layerId: string, locked: boolean): Promise<void>;
+  toggleLayerVisibility(layerId: string): void;
+  toggleSoloLayer(layerId: string): void;
   preview(): Promise<void>;
   stopPreview(): void;
   exportWav(): Promise<void>;
@@ -142,6 +211,15 @@ function nextConnectionId(current: SoundGraph, extraReserved: ReadonlySet<string
   let index = 1;
   while (existing.has(`wire-${index}`)) index += 1;
   return `wire-${index}`;
+}
+
+function connectionIdBetween(current: SoundGraph, from: Endpoint, to: Endpoint): string {
+  const base = `${from.nodeId}-${to.nodeId}`;
+  const existing = new Set(current.connections.map((connection) => connection.id));
+  if (!existing.has(base)) return base;
+  let index = 1;
+  while (existing.has(`${base}-${index}`)) index += 1;
+  return `${base}-${index}`;
 }
 
 function extractLayoutFromSnapshot(snapshot: unknown): Record<string, CanvasPoint> {
@@ -197,10 +275,27 @@ export function createStudioController(options: StudioControllerOptions): Studio
   const { client, audioHost } = options;
   const sha256Fn = options.sha256Hex ?? defaultSha256Hex;
   const downloadFn = options.downloadBlob;
+  const autoStartProject = options.autoStartProject !== false;
 
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
   let clipboard: ClipboardSnapshot | null = null;
+  // Client-side multi-level history: Core undo is a single step, so every
+  // accepted graph is kept and replayed through `diffGraphOperations`.
+  let undoStack: SoundGraph[] = [];
+  let redoStack: SoundGraph[] = [];
+  const decodedFactsByAsset = new Map<
+    string,
+    { sampleRate: number; channels: number; durationSeconds: number }
+  >();
+  let historyOperation = false;
+  const MAX_HISTORY = 50;
+
+  function resetHistory(graph: SoundGraph | null): void {
+    undoStack = [];
+    redoStack = [];
+    if (graph !== null) undoStack.push(graph);
+  }
   let consecutivePasteCount = 0;
 
   let authoritative: AuthoritativeState = {
@@ -211,6 +306,17 @@ export function createStudioController(options: StudioControllerOptions): Studio
     modules: [],
     projectPath: null,
     diagnosticsCount: 0,
+    samples: [],
+    sampleBindings: {},
+    subgraphDefinitions: [],
+  };
+
+  let monitor: MonitorState = {
+    wav: null,
+    sha256: "",
+    frames: 0,
+    revision: null,
+    loading: false,
   };
 
   let ephemeral: EphemeralState = {
@@ -226,6 +332,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
     status: translate(locale, "status.initializing"),
     error: null,
     lastWavSha: "",
+    activeLayerId: "main",
+    hiddenLayerIds: [],
+    soloLayerId: null,
   };
 
   let animation: AnimationState = {
@@ -257,6 +366,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       authoritative,
       ephemeral,
       animation,
+      monitor,
       events,
       cursor,
     };
@@ -302,7 +412,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
     );
   }
 
-  function moduleDefinitionById(moduleId: string): ModuleDefinition | undefined {
+  function moduleDefinitionById(moduleId: string, version?: string): ModuleDefinition | undefined {
+    if (version !== undefined) {
+      return authoritative.modules.find(
+        (module) => module.id === moduleId && module.version === version,
+      );
+    }
     const matches = authoritative.modules.filter((mod) => mod.id === moduleId);
     return matches[matches.length - 1];
   }
@@ -355,11 +470,23 @@ export function createStudioController(options: StudioControllerOptions): Studio
       revision: payload.revision,
       modules: payload.modules.length > 0 ? payload.modules : authoritative.modules,
     };
+    const layerIds = new Set(payload.graph.layers.map((layer) => layer.id));
+    if (!layerIds.has(ephemeral.activeLayerId)) {
+      ephemeral = { ...ephemeral, activeLayerId: payload.graph.layers[0]?.id ?? "main" };
+    }
     syncSelectionAndParameter();
     emit();
   }
 
   function applyCommandResult(result: { revision: Revision; graph: SoundGraph }): void {
+    if (!historyOperation) {
+      const previous = authoritative.graph;
+      if (previous !== null) {
+        undoStack.push(previous);
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      }
+      redoStack = [];
+    }
     authoritative = {
       ...authoritative,
       graph: result.graph,
@@ -367,6 +494,41 @@ export function createStudioController(options: StudioControllerOptions): Studio
     };
     syncSelectionAndParameter();
     emit();
+  }
+
+  function setLocalNodePosition(nodeId: string, position: CanvasPoint): void {
+    ephemeral = {
+      ...ephemeral,
+      localPositions: { ...ephemeral.localPositions, [nodeId]: position },
+      layoutDirty: true,
+    };
+  }
+
+  /**
+   * Best-effort flush of the local canvas layout into the server project
+   * metadata (same `metadata.set` path used before saving). When the transport
+   * does not support document edits the local positions stay dirty so the next
+   * save retries.
+   */
+  async function persistLayoutMetadata(): Promise<void> {
+    const session = authoritative.sessionId;
+    const revision = authoritative.revision;
+    if (!ephemeral.layoutDirty || session === null || revision === null) return;
+    const layout = ephemeral.localPositions;
+    if (Object.keys(layout).length === 0) return;
+    try {
+      const committed = await client.commitEdit(session, {
+        operations: [{ type: "metadata.set", layout }],
+        editId: nextCommandId("layout"),
+        expectedGraphRevision: revision.graphRevision,
+        expectedDefinitionRevision: revision.definitionRevision,
+      });
+      authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+      ephemeral = { ...ephemeral, layoutDirty: false };
+      emit();
+    } catch {
+      // Layout metadata is optional; keep the dirty flag so a later save persists it.
+    }
   }
 
   function resetSessionState(): void {
@@ -417,6 +579,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       const payload = await client.graph(session);
       applyGraphPayload(payload);
       await refreshEvents();
+      void refreshSamplesInternal();
       ephemeral = { ...ephemeral, status: t("status.action.resynced") };
     } catch (error) {
       ephemeral = {
@@ -426,6 +589,258 @@ export function createStudioController(options: StudioControllerOptions): Studio
       };
     }
     emit();
+  }
+
+  async function refreshSamplesInternal(): Promise<void> {
+    const session = authoritative.sessionId;
+    if (session === null) return;
+    try {
+      const info = await client.project(session);
+      const rawSamples = info.samples as unknown;
+      const container = (
+        rawSamples !== null && typeof rawSamples === "object" && !Array.isArray(rawSamples)
+          ? rawSamples
+          : {}
+      ) as { readonly assets?: readonly Record<string, unknown>[] };
+      const embedded = ((info.snapshot as unknown as {
+        readonly assets?: readonly Record<string, unknown>[];
+      } | undefined)?.assets ?? []);
+      const resolvedAssets = Array.isArray(rawSamples)
+        ? (rawSamples as readonly Record<string, unknown>[])
+        : (container.assets ?? []);
+      const resolvedById = new Map(resolvedAssets.map((asset) => [String(asset["assetId"] ?? ""), asset]));
+      const assets = embedded.length > 0
+        ? embedded.map((asset) => ({
+            ...asset,
+            ...(resolvedById.get(String(asset["assetId"] ?? "")) ?? {}),
+          }))
+        : resolvedAssets;
+      const snapshot = info.snapshot as unknown as {
+        readonly metadata?: { readonly sampleBindings?: Readonly<Record<string, Record<string, unknown>>> };
+      } | undefined;
+      const rawBindings = snapshot?.metadata?.sampleBindings ?? {};
+      const bindings: Record<string, ProjectSampleBinding> = {};
+      for (const [nodeId, binding] of Object.entries(rawBindings)) {
+        if (binding === null || typeof binding !== "object") continue;
+        bindings[nodeId] = {
+          assetId: String(binding["assetId"] ?? ""),
+          name: String(binding["name"] ?? "sample"),
+          sampleRate: typeof binding["sampleRate"] === "number" ? binding["sampleRate"] : 48000,
+          durationSeconds: typeof binding["durationSeconds"] === "number" ? binding["durationSeconds"] : 1,
+          channels: typeof binding["channels"] === "number" ? binding["channels"] : 1,
+        };
+      }
+      const rawDefinitions = ((info.snapshot as unknown as {
+        readonly subgraphDefinitions?: readonly Record<string, unknown>[];
+      } | undefined)?.subgraphDefinitions ?? []);
+      const definitions: SubgraphDefinitionSummary[] = rawDefinitions.map((definition) => ({
+        id: String(definition["id"] ?? ""),
+        version: String(definition["version"] ?? ""),
+        description: String(definition["description"] ?? ""),
+        parameters: (Array.isArray(definition["parameters"]) ? definition["parameters"] : [])
+          .map((parameter) => ({
+            id: String((parameter as Record<string, unknown>)["id"] ?? ""),
+            default: Number((parameter as Record<string, unknown>)["default"] ?? 0),
+          })),
+        inputs: (Array.isArray(definition["inputs"]) ? definition["inputs"] : [])
+          .map((port) => String((port as Record<string, unknown>)["id"] ?? "")),
+        outputs: (Array.isArray(definition["outputs"]) ? definition["outputs"] : [])
+          .map((port) => String((port as Record<string, unknown>)["id"] ?? "")),
+      }));
+      authoritative = {
+        ...authoritative,
+        subgraphDefinitions: definitions,
+        sampleBindings: bindings,
+        samples: assets.map((sample) => ({
+          assetId: String(sample["assetId"] ?? ""),
+          name: String(sample["name"] ?? "sample"),
+          mimeType: typeof sample["mimeType"] === "string" ? sample["mimeType"] : null,
+          sampleRate: typeof sample["sampleRate"] === "number" ? sample["sampleRate"] : null,
+          durationSeconds: typeof sample["durationSeconds"] === "number" ? sample["durationSeconds"] : null,
+          channels: typeof sample["channels"] === "number" ? sample["channels"] : null,
+        })),
+      };
+      emit();
+    } catch {
+      // Sample listing is best-effort; the editor keeps working without it.
+    }
+  }
+
+  /** Read PCM16 WAV header facts without a decoder (works when AudioContext cannot decode). */
+  async function readWavFacts(
+    file: File,
+  ): Promise<{ sampleRate: number; channels: number; durationSeconds: number } | null> {
+    try {
+      const buffer = await file.arrayBuffer();
+      const view = new DataView(buffer);
+      if (view.byteLength < 44) return null;
+      const tag = (offset: number) => String.fromCharCode(
+        view.getUint8(offset), view.getUint8(offset + 1),
+        view.getUint8(offset + 2), view.getUint8(offset + 3),
+      );
+      if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+      let offset = 12;
+      let channels = 0;
+      let sampleRate = 0;
+      let bits = 0;
+      let dataBytes = 0;
+      while (offset + 8 <= view.byteLength) {
+        const chunkId = tag(offset);
+        const size = view.getUint32(offset + 4, true);
+        const body = offset + 8;
+        if (chunkId === "fmt " && body + 16 <= view.byteLength) {
+          channels = view.getUint16(body + 2, true);
+          sampleRate = view.getUint32(body + 4, true);
+          bits = view.getUint16(body + 14, true);
+        } else if (chunkId === "data") {
+          dataBytes = Math.min(size, Math.max(0, view.byteLength - body));
+          break;
+        }
+        offset = body + size + (size % 2);
+      }
+      if (bits !== 16 || channels < 1 || channels > 8) return null;
+      if (sampleRate < 8000 || sampleRate > 192000) return null;
+      if (dataBytes <= 0) return null;
+      const blockAlign = channels * 2;
+      const durationSeconds = dataBytes / blockAlign / sampleRate;
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+      return { sampleRate, channels, durationSeconds };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Decode any browser-supported audio into float channels for PCM16 re-encoding. */
+  async function decodeAudioBuffer(file: File): Promise<{
+    sampleRate: number;
+    channels: Float32Array[];
+    durationSeconds: number;
+  } | null> {
+    try {
+      const ctor = window.AudioContext
+        ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (ctor === undefined) return null;
+      const context = new ctor();
+      try {
+        const buffer = await context.decodeAudioData(await file.arrayBuffer());
+        const sampleRate = buffer.sampleRate;
+        if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return null;
+        if (buffer.numberOfChannels < 1 || buffer.duration <= 0) return null;
+        const count = Math.min(2, buffer.numberOfChannels);
+        const channels: Float32Array[] = [];
+        for (let index = 0; index < count; index += 1) {
+          channels.push(buffer.getChannelData(index));
+        }
+        return { sampleRate, channels, durationSeconds: buffer.duration };
+      } finally {
+        void context.close();
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  /** 16-bit PCM WAV from decoded float channels (what the native engine consumes). */
+  function encodePcm16Wav(channels: readonly Float32Array[], sampleRate: number): Uint8Array {
+    const channelCount = Math.max(1, Math.min(2, channels.length));
+    const frames = channels[0]?.length ?? 0;
+    const blockAlign = channelCount * 2;
+    const dataBytes = frames * blockAlign;
+    const bytes = new Uint8Array(44 + dataBytes);
+    const view = new DataView(bytes.buffer);
+    const writeTag = (offset: number, text: string) => {
+      for (let index = 0; index < text.length; index += 1) {
+        view.setUint8(offset + index, text.charCodeAt(index));
+      }
+    };
+    writeTag(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeTag(8, "WAVE");
+    writeTag(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channelCount, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * blockAlign, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, 16, true);
+    writeTag(36, "data");
+    view.setUint32(40, dataBytes, true);
+    let offset = 44;
+    for (let frame = 0; frame < frames; frame += 1) {
+      for (let channel = 0; channel < channelCount; channel += 1) {
+        const source = channels[channel];
+        const value = source === undefined ? 0 : source[frame] ?? 0;
+        const clamped = Math.max(-1, Math.min(1, value));
+        view.setInt16(offset, Math.round(clamped * 32767), true);
+        offset += 2;
+      }
+    }
+    return bytes;
+  }
+
+  function bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+    try {
+      if (crypto?.subtle === undefined) return `asset-${Date.now()}`;
+      const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as ArrayBuffer);
+      return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return `asset-${Date.now()}`;
+    }
+  }
+
+  /** Re-read the session catalog (includes subgraph call modules) after a definition change. */
+  async function refreshModules(): Promise<void> {
+    const session = authoritative.sessionId;
+    if (session === null) return;
+    try {
+      const payload = await client.graph(session);
+      authoritative = {
+        ...authoritative,
+        graph: payload.graph,
+        revision: payload.revision,
+        modules: payload.modules.length > 0 ? payload.modules : authoritative.modules,
+      };
+      emit();
+    } catch {
+      // Module refresh is best-effort.
+    }
+  }
+
+  /** Bindings whose node is no longer in the graph must not be re-sent to Core. */
+  function prunedSampleBindings(graph: SoundGraph | null): Record<string, ProjectSampleBinding> {
+    if (graph === null) return {};
+    const ids = new Set(graph.nodes.map((node) => node.id));
+    const result: Record<string, ProjectSampleBinding> = {};
+    for (const [nodeId, binding] of Object.entries(authoritative.sampleBindings)) {
+      if (ids.has(nodeId)) result[nodeId] = binding;
+    }
+    return result;
+  }
+
+  /** Resolve the layer new nodes should be created in. */
+  function targetLayerId(): string {
+    const layers = authoritative.graph?.layers ?? [];
+    if (layers.some((layer) => layer.id === ephemeral.activeLayerId)) return ephemeral.activeLayerId;
+    return layers[0]?.id ?? "main";
+  }
+
+  /** Force the planned node.add operation into the given layer. */
+  function withLayer(operations: readonly GraphOperation[], layerId: string): GraphOperation[] {
+    return operations.map((operation) =>
+      operation.type === "node.add"
+        ? { type: "node.add", node: { ...operation.node, layerId } }
+        : operation,
+    );
   }
 
   async function reportError(error: unknown): Promise<void> {
@@ -480,22 +895,21 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
-  function findFreeInput(
-    current: SoundGraph,
-    kind: "audio" | "control" | "event",
-  ): { nodeId: string; portId: string } | undefined {
-    for (const node of current.nodes) {
-      const definition = moduleDefinitionFor(node);
-      if (definition === undefined) continue;
-      for (const port of definition.inputs) {
-        if (port.kind !== kind) continue;
-        const occupied = current.connections.some(
-          (connection) => connection.to.nodeId === node.id && connection.to.portId === port.id,
-        );
-        if (!occupied) return { nodeId: node.id, portId: port.id };
-      }
-    }
-    return undefined;
+  /** Opens a brand-new server project and mirrors the `createPlainProject` session wiring. */
+  async function createProjectSession(request: CreateProjectRequest): Promise<ProjectSummary> {
+    previewController.invalidate();
+    await closeCurrentSession();
+    resetSessionState();
+
+    const created = await client.createProject(request);
+    eventSubscriber.attach(created.sessionId);
+    authoritative = {
+      ...authoritative,
+      sessionId: created.sessionId,
+      revision: created.revision,
+      projectPath: null,
+    };
+    return created;
   }
 
   function planModuleAdd(
@@ -514,56 +928,51 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ...(layerId === undefined ? {} : { layerId }),
     };
 
-    const operations: GraphOperation[] = [{ type: "node.add", node }];
-    const audioIn = definition.inputs.find((port) => port.kind === "audio");
-    const audioOut = definition.outputs.find((port) => port.kind === "audio");
-    const output = current.output;
+    // Nodes are added standalone: the user wires them and routes the signal into
+    // the terminal output node by hand (no implicit connections or output change).
+    return {
+      nodeId,
+      operations: [{ type: "node.add", node }],
+      note: t("note.addedStandalone"),
+    };
+  }
 
-    if (audioIn !== undefined && output !== null) {
-      operations.push({
-        type: "connection.add",
-        connection: { id: `${output.nodeId}-${nodeId}`, from: output, to: { nodeId, portId: audioIn.id } },
+  /** Shared implementation for palette click-add and canvas drag-add (optional world position). */
+  async function addModuleInternal(moduleId: string, position?: CanvasPoint): Promise<void> {
+    await runAction(t("status.action.addingModule", { moduleId }), async () => {
+      const session = authoritative.sessionId;
+      const current = authoritative.graph;
+      if (session === null) throw new Error(t("error.noSession"));
+      if (current === null) throw new Error(t("error.noGraph"));
+      const definition = moduleDefinitionById(moduleId);
+      if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
+
+      const planned = planModuleAdd(definition, current);
+      const layerId = targetLayerId();
+      const applied = await client.applyCommand(session, {
+        operations: withLayer(planned.operations, layerId),
+        commandId: nextCommandId("node-add"),
+        ...expectedRevisionBody(),
       });
-      if (audioOut !== undefined) {
-        operations.push({ type: "output.set", output: { nodeId, portId: audioOut.id } });
-        return { nodeId, operations, note: t("note.autoConnectOutput", { nodeId: output.nodeId }) };
-      }
-      return {
-        nodeId,
-        operations,
-        note: t("note.autoConnectInput", { nodeId: output.nodeId, portId: output.portId }),
+      // Place the node before publishing the new graph so it renders at the drop point immediately.
+      if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
+      applyCommandResult(applied);
+      if (position !== undefined) await persistLayoutMetadata();
+      animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+      await refreshEvents();
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: planned.nodeId,
+        selectedNodeIds: [planned.nodeId],
+        status: t("status.action.addedModule", {
+          nodeId: planned.nodeId,
+          note: planned.note,
+          rev: applied.revision.graphRevision,
+        }),
       };
-    }
-
-    if (audioOut !== undefined && output === null) {
-      operations.push({ type: "output.set", output: { nodeId, portId: audioOut.id } });
-      return { nodeId, operations, note: t("note.autoSetOutput") };
-    }
-
-    const controlOut = definition.outputs.find((port) => port.kind === "control");
-    const eventOut = definition.outputs.find((port) => port.kind === "event");
-    const kind = controlOut !== undefined ? "control" : eventOut !== undefined ? "event" : null;
-    if (kind !== null) {
-      const sourcePort = kind === "control" ? controlOut : eventOut;
-      const target = findFreeInput(current, kind);
-      if (sourcePort !== undefined && target !== undefined) {
-        operations.push({
-          type: "connection.add",
-          connection: {
-            id: `${nodeId}-to-${target.nodeId}`,
-            from: { nodeId, portId: sourcePort.id },
-            to: { nodeId: target.nodeId, portId: target.portId },
-          },
-        });
-        return {
-          nodeId,
-          operations,
-          note: t("note.autoConnectTarget", { nodeId: target.nodeId, portId: target.portId }),
-        };
-      }
-    }
-
-    return { nodeId, operations, note: t("note.addedStandalone") };
+      syncSelectionAndParameter(false);
+      emit();
+    });
   }
 
   async function openPathInternal(path: string, reopened: boolean): Promise<void> {
@@ -596,6 +1005,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       layoutDirty: false,
     };
     applyGraphPayload(payload);
+    resetHistory(payload.graph);
     await refreshEvents();
 
     const baseStatus = t(reopened ? "status.action.reopened" : "status.action.opened", {
@@ -750,22 +1160,44 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }),
         };
         emit();
+
+        // Studio always boots into a usable project so the draw canvas and preview playback work immediately.
+        if (!autoStartProject) return;
+        if (authoritative.sessionId !== null) return;
+        const created = await createProjectSession({ graphId: "untitled", seed: 42 });
+        const operations: GraphOperation[] = [
+          {
+            type: "node.add",
+            node: {
+              id: "sine-1",
+              moduleId: "anae.sine",
+              moduleVersion: "0.1.0",
+              layerId: "main",
+              parameters: { frequency: 220 },
+            },
+          },
+          { type: "output.set", output: { nodeId: "sine-1", portId: "audioOut" } },
+        ];
+        const applied = await client.applyCommand(created.sessionId, {
+          operations,
+          commandId: nextCommandId("startup"),
+          expectedRevision: created.revision.graphRevision,
+        });
+        setLocalNodePosition("sine-1", { x: 280, y: 240 });
+        applyCommandResult(applied);
+        await persistLayoutMetadata();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.createdPlain", { rev: applied.revision.graphRevision }),
+        };
+        emit();
       });
     },
     async createPlainProject(): Promise<void> {
       await runAction(t("status.action.creatingPlain"), async () => {
-        previewController.invalidate();
-        await closeCurrentSession();
-        resetSessionState();
-
-        const created = await client.createProject({ graphId: "migration-plain", seed: 42 });
-        eventSubscriber.attach(created.sessionId);
-        authoritative = {
-          ...authoritative,
-          sessionId: created.sessionId,
-          revision: created.revision,
-          projectPath: null,
-        };
+        const created = await createProjectSession({ graphId: "migration-plain", seed: 42 });
 
         const operations: GraphOperation[] = [
           {
@@ -807,6 +1239,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         applyCommandResult(applied);
         const payload = await client.graph(created.sessionId);
         applyGraphPayload(payload);
+        resetHistory(payload.graph);
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
@@ -825,20 +1258,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const targetPath = pathOverride ?? authoritative.projectPath ?? PLAIN_PROJECT_PATH;
 
         // Flush custom dragged canvas layout into project metadata before writing to disk.
-        if (ephemeral.layoutDirty && Object.keys(ephemeral.localPositions).length > 0 && authoritative.revision !== null) {
-          try {
-            const committed = await client.commitEdit(session, {
-              operations: [{ type: "metadata.set", layout: ephemeral.localPositions }],
-              editId: nextCommandId("layout-save"),
-              expectedGraphRevision: authoritative.revision.graphRevision,
-              expectedDefinitionRevision: authoritative.revision.definitionRevision,
-            });
-            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-            ephemeral = { ...ephemeral, layoutDirty: false };
-          } catch {
-            // Do not block saving audio graph if metadata commit is unsupported by a fake transport.
-          }
-        }
+        await persistLayoutMetadata();
 
         const saved = await client.save(session, { path: targetPath });
         authoritative = {
@@ -867,34 +1287,88 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async addModule(moduleId: string): Promise<void> {
-      await runAction(t("status.action.addingModule", { moduleId }), async () => {
-        const session = authoritative.sessionId;
-        const current = authoritative.graph;
-        if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
-        const definition = moduleDefinitionById(moduleId);
-        if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
+      await addModuleInternal(moduleId);
+    },
+    async addModuleAt(moduleId: string, position: CanvasPoint): Promise<void> {
+      await addModuleInternal(moduleId, position);
+    },
+    async connectPorts(from: Endpoint, to: Endpoint): Promise<void> {
+      const current = authoritative.graph;
+      if (authoritative.sessionId === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      if (current === null) {
+        await reportError(new Error(t("error.noGraph")));
+        return;
+      }
+      // Reject self-loops, same-port wires and duplicate connections before touching the server.
+      if (from.nodeId === to.nodeId || from.portId === to.portId) return;
+      const duplicate = current.connections.some(
+        (connection) =>
+          connection.from.nodeId === from.nodeId &&
+          connection.from.portId === from.portId &&
+          connection.to.nodeId === to.nodeId &&
+          connection.to.portId === to.portId,
+      );
+      if (duplicate) return;
 
-        const planned = planModuleAdd(definition, current);
+      await runAction(t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
         const applied = await client.applyCommand(session, {
-          operations: planned.operations,
-          commandId: nextCommandId("node-add"),
-          ...expectedRevisionBody(),
+          operations: [
+            {
+              type: "connection.add",
+              connection: { id: connectionIdBetween(current, from, to), from, to },
+            },
+          ],
+          commandId: nextCommandId("connection-add"),
+          expectedRevision: current.revision,
         });
         applyCommandResult(applied);
-        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
-          selectedNodeId: planned.nodeId,
-          selectedNodeIds: [planned.nodeId],
-          status: t("status.action.addedModule", {
-            nodeId: planned.nodeId,
-            note: planned.note,
-            rev: applied.revision.graphRevision,
-          }),
+          status: t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }),
         };
-        syncSelectionAndParameter(false);
+        emit();
+      });
+    },
+    async setOutput(source: Endpoint | null): Promise<void> {
+      const session = authoritative.sessionId;
+      const current = authoritative.graph;
+      if (session === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      if (current === null) {
+        await reportError(new Error(t("error.noGraph")));
+        return;
+      }
+      if (source !== null) {
+        const node = current.nodes.find((item) => item.id === source.nodeId);
+        const definition = node === undefined ? undefined : moduleDefinitionFor(node);
+        const port = definition?.outputs.find((item) => item.id === source.portId);
+        if (node === undefined || port === undefined || port.kind !== "audio") {
+          await reportError(new Error(t("error.moduleMissing", { moduleId: source.nodeId })));
+          return;
+        }
+      }
+      await runAction(t("note.autoSetOutput"), async () => {
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "output.set", output: source }],
+          commandId: nextCommandId("output-set"),
+          expectedRevision: current.revision,
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: source === null
+            ? t("status.action.deleting")
+            : t("status.outputSet", { nodeId: source.nodeId, portId: source.portId }),
+        };
         emit();
       });
     },
@@ -938,6 +1412,26 @@ export function createStudioController(options: StudioControllerOptions): Studio
           selectedNodeId: unlockedIds.includes(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
         };
         applyCommandResult(applied);
+        // Drop bindings of deleted sample players so later metadata edits stay valid.
+        if (unlockedIds.some((id) => authoritative.sampleBindings[id] !== undefined)) {
+          const revision = authoritative.revision;
+          if (revision !== null) {
+            try {
+              const cleaned = await client.commitEdit(session, {
+                operations: [{
+                  type: "metadata.set",
+                  sampleBindings: prunedSampleBindings(authoritative.graph),
+                }],
+                editId: nextCommandId("binding-cleanup"),
+                expectedGraphRevision: revision.graphRevision,
+                expectedDefinitionRevision: revision.definitionRevision,
+              });
+              authoritative = { ...authoritative, revision: cleaned.revision, graph: cleaned.graph };
+            } catch {
+              // Cleanup is best-effort; the import path prunes again before writing.
+            }
+          }
+        }
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
@@ -1189,15 +1683,77 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async undo(): Promise<void> {
+      const previous = undoStack[undoStack.length - 1];
+      if (previous === undefined) {
+        ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
+        emit();
+        return;
+      }
       await runAction(t("status.action.undoing"), async () => {
         const session = authoritative.sessionId;
+        const current = authoritative.graph;
         if (session === null) throw new Error(t("error.noSession"));
-        const undone = await client.undo(session);
-        applyCommandResult(undone);
+        if (current === null) throw new Error(t("error.noGraph"));
+        const operations = diffGraphOperations(current, previous);
+        historyOperation = true;
+        try {
+          if (operations.length > 0) {
+            const applied = await client.applyCommand(session, {
+              operations,
+              commandId: nextCommandId("undo"),
+              ...expectedRevisionBody(),
+            });
+            applyCommandResult(applied);
+          }
+          undoStack.pop();
+          redoStack.push(current);
+          if (redoStack.length > MAX_HISTORY) redoStack.shift();
+        } finally {
+          historyOperation = false;
+        }
         await refreshEvents();
+        await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
-          status: t("status.action.undone", { rev: undone.revision.graphRevision }),
+          status: t("status.action.undone", { rev: authoritative.revision?.graphRevision ?? 0 }),
+        };
+        emit();
+      });
+    },
+    async redo(): Promise<void> {
+      const target = redoStack[redoStack.length - 1];
+      if (target === undefined) {
+        ephemeral = { ...ephemeral, error: null, status: t("status.nothingToRedo") };
+        emit();
+        return;
+      }
+      await runAction(t("status.action.redoing"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const operations = diffGraphOperations(current, target);
+        historyOperation = true;
+        try {
+          if (operations.length > 0) {
+            const applied = await client.applyCommand(session, {
+              operations,
+              commandId: nextCommandId("redo"),
+              ...expectedRevisionBody(),
+            });
+            applyCommandResult(applied);
+          }
+          redoStack.pop();
+          undoStack.push(current);
+          if (undoStack.length > MAX_HISTORY) undoStack.shift();
+        } finally {
+          historyOperation = false;
+        }
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.redone", { rev: authoritative.revision?.graphRevision ?? 0 }),
         };
         emit();
       });
@@ -1205,77 +1761,458 @@ export function createStudioController(options: StudioControllerOptions): Studio
     async importAudioFile(file: File): Promise<void> {
       await runAction(t("status.action.importingAudio", { name: file.name }), async () => {
         const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const decoded = await decodeAudioBuffer(file);
+        if (decoded === null) {
+          ephemeral = {
+            ...ephemeral,
+            status: t("status.action.failed"),
+            error: t("error.audioUnsupported", { name: file.name }),
+          };
+          emit();
+          return;
+        }
+        const pcm16 = encodePcm16Wav(decoded.channels, decoded.sampleRate);
+        const assetId = await sha256Bytes(pcm16);
+        const base64Bytes = bytesToBase64(pcm16);
+        const facts = {
+          sampleRate: decoded.sampleRate,
+          channels: Math.min(2, decoded.channels.length),
+          durationSeconds: decoded.durationSeconds,
+        };
+        const rev = authoritative.revision;
+        if (rev === null) {
+          ephemeral = { ...ephemeral, status: t("status.action.importedAudioLocal", { name: file.name }) };
+          emit();
+          return;
+        }
+        try {
+          const committed = await client.commitEdit(session, {
+            operations: [{
+              type: "asset.put",
+              asset: { assetId, bytes: base64Bytes, name: file.name, mimeType: "audio/wav" },
+            }],
+            editId: nextCommandId("import-audio-asset"),
+            expectedGraphRevision: rev.graphRevision,
+            expectedDefinitionRevision: rev.definitionRevision,
+          });
+          authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        } catch (error) {
+          await reportError(error);
+          return;
+        }
+        // Keep the decoded facts available for the upcoming drag-in binding.
+        decodedFactsByAsset.set(assetId, facts);
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.importedAudioAsset", { name: file.name }),
+        };
+        emit();
+      });
+    },
+    async refreshSamples(): Promise<void> {
+      await refreshSamplesInternal();
+    },
+    async addSamplePlayer(assetId: string, name: string, position?: CanvasPoint): Promise<void> {
+      await runAction(t("samples.addedAsNode"), async () => {
+        const session = authoritative.sessionId;
         const current = authoritative.graph;
         if (session === null) throw new Error(t("error.noSession"));
         if (current === null) throw new Error(t("error.noGraph"));
-
-        let assetId = `asset-${Date.now()}`;
-        try {
-          assetId = await sha256Fn(file);
-        } catch {
-          // Keep timestamp ID if subtle crypto is unavailable.
-        }
-        const bytes = await blobToBase64(file);
-        const ext = file.name.split(".").pop()?.toLowerCase() ?? "wav";
         const sampleDef = moduleDefinitionById("anae.sample-player");
-
-        let createdNodeId: string | null = null;
-        if (sampleDef !== undefined) {
-          const planned = planModuleAdd(sampleDef, current);
-          const applied = await client.applyCommand(session, {
-            operations: planned.operations,
-            commandId: nextCommandId("import-audio-node"),
-            ...expectedRevisionBody(),
-          });
-          applyCommandResult(applied);
-          createdNodeId = planned.nodeId;
-          animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        const sample = authoritative.samples.find((item) => item.assetId === assetId);
+        if (sampleDef === undefined) {
+          throw new Error(t("error.moduleMissing", { moduleId: "anae.sample-player" }));
         }
+        if (sample === undefined) throw new Error(t("error.notFound", { name }));
 
+        const planned = planModuleAdd(sampleDef, current);
+        const layerId = targetLayerId();
+        const applied = await client.applyCommand(session, {
+          operations: withLayer(planned.operations, layerId),
+          commandId: nextCommandId("sample-player-node"),
+          ...expectedRevisionBody(),
+        });
+        if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
+        applyCommandResult(applied);
+
+        const decoded = decodedFactsByAsset.get(assetId);
+        const binding: ProjectSampleBinding = decoded !== undefined
+          ? {
+              assetId,
+              name: sample.name,
+              sampleRate: decoded.sampleRate,
+              durationSeconds: decoded.durationSeconds,
+              channels: decoded.channels,
+            }
+          : {
+              assetId,
+              name: sample.name,
+              sampleRate: sample.sampleRate ?? 48000,
+              durationSeconds: sample.durationSeconds ?? 1,
+              channels: sample.channels ?? 1,
+            };
         const rev = authoritative.revision;
-        let embeddedOk = false;
         if (rev !== null) {
           try {
-            const editOps = [
-              {
-                type: "asset.put" as const,
-                asset: { assetId, bytes, name: file.name, format: ext },
-              },
-              ...(createdNodeId === null
-                ? []
-                : [
-                    {
-                      type: "metadata.set" as const,
-                      sampleBindings: { [createdNodeId]: { assetId, name: file.name } },
-                    },
-                  ]),
-            ];
             const committed = await client.commitEdit(session, {
-              operations: editOps,
-              editId: nextCommandId("import-audio-asset"),
+              operations: [
+                {
+                  type: "metadata.set",
+                  sampleBindings: {
+                    ...prunedSampleBindings(authoritative.graph),
+                    [planned.nodeId]: binding,
+                  },
+                },
+              ],
+              editId: nextCommandId("sample-binding"),
               expectedGraphRevision: rev.graphRevision,
               expectedDefinitionRevision: rev.definitionRevision,
             });
             authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-            embeddedOk = true;
-          } catch {
-            // Non-WAV or restricted asset payload still keeps the sample-player node ready.
+          } catch (error) {
+            try {
+              const rolled = await client.applyCommand(session, {
+                operations: [{ type: "node.remove", nodeId: planned.nodeId }],
+                commandId: nextCommandId("sample-binding-rollback"),
+                ...expectedRevisionBody(),
+              });
+              applyCommandResult(rolled);
+            } catch {
+              // Rollback is best-effort.
+            }
+            throw error;
           }
         }
 
+        if (position !== undefined) await persistLayoutMetadata();
+        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: planned.nodeId,
+          selectedNodeIds: [planned.nodeId],
+          status: t("samples.addedAsNode"),
+        };
+        emit();
+        await refreshEvents();
+        await refreshSamplesInternal();
+      });
+    },
+    async analyzeMix(durationSeconds = 1): Promise<void> {
+      const session = authoritative.sessionId;
+      const revision = authoritative.revision;
+      if (session === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      monitor = { ...monitor, loading: true };
+      emit();
+      try {
+        const rendered = await client.renderWav(session, { durationSeconds, channels: 1 });
+        monitor = {
+          wav: rendered.wav,
+          sha256: rendered.wavSha256,
+          frames: rendered.frames,
+          revision: revision === null ? null : revision.graphRevision,
+          loading: false,
+        };
+        ephemeral = { ...ephemeral, lastWavSha: rendered.wavSha256 };
+      } catch (error) {
+        monitor = { ...monitor, loading: false };
+        await reportError(error);
+        return;
+      }
+      emit();
+    },
+    async addTrigger(nodeId: string, portId: string, timeSeconds: number): Promise<void> {
+      await runAction(t("status.action.addingModule", { moduleId: "trigger" }), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const seconds = Math.max(0, Math.round(timeSeconds * 1000) / 1000);
+        const base = `trigger-${nodeId}-${portId}`.replace(/[^a-zA-Z0-9-]+/g, "-");
+        const taken = new Set(current.timeline.map((event) => event.id));
+        let eventId = base;
+        let counter = 1;
+        while (taken.has(eventId)) {
+          counter += 1;
+          eventId = `${base}-${counter}`;
+        }
+        const applied = await client.applyCommand(session, {
+          operations: [
+            { type: "timeline.add", event: {
+              id: eventId,
+              type: "trigger",
+              timeSeconds: seconds,
+              target: { nodeId, portId },
+            } as never },
+          ],
+          commandId: nextCommandId("timeline-add"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = { ...ephemeral, status: t("status.triggerAdded", { nodeId, portId, seconds }) };
+        emit();
+      });
+    },
+    async removeTimelineEvent(eventId: string): Promise<void> {
+      await runAction(t("status.action.deleting"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "timeline.remove", eventId }],
+          commandId: nextCommandId("timeline-remove"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        emit();
+      });
+    },
+    async addLayer(name: string): Promise<void> {
+      await runAction(t("status.action.addingModule", { moduleId: name }), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const label = name.trim();
+        if (label === "") throw new Error(t("error.moduleMissing", { moduleId: name }));
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "layer";
+        const taken = new Set(current.layers.map((layer) => layer.id));
+        let layerId = slug;
+        let counter = 1;
+        while (taken.has(layerId)) {
+          counter += 1;
+          layerId = `${slug}-${counter}`;
+        }
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "layer.add", layer: { id: layerId, name: label, locked: false } }],
+          commandId: nextCommandId("layer-add"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = { ...ephemeral, status: t("status.layerAdded", { name: label }) };
+        emit();
+      });
+    },
+    async moveSelectionToLayer(layerId: string): Promise<void> {
+      await runAction(t("status.action.movingToLayer"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const layer = current.layers.find((item) => item.id === layerId);
+        if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
+        const selected = new Set(ephemeral.selectedNodeIds);
+        if (selected.size === 0) throw new Error(t("error.noSelection"));
+        const target: SoundGraph = {
+          ...current,
+          nodes: current.nodes.map((node) =>
+            selected.has(node.id) ? { ...node, layerId } : node,
+          ),
+        };
+        const operations = diffGraphOperations(current, target);
+        if (operations.length === 0) {
+          ephemeral = { ...ephemeral, status: t("status.action.movedToLayer", { count: 0, layer: layer.name }) };
+          emit();
+          return;
+        }
+        const applied = await client.applyCommand(session, {
+          operations,
+          commandId: nextCommandId("node-layer"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
-          ...(createdNodeId === null ? {} : { selectedNodeId: createdNodeId, selectedNodeIds: [createdNodeId] }),
-          status:
-            embeddedOk && authoritative.revision !== null
-              ? t("status.action.importedAudio", {
-                  name: file.name,
-                  rev: authoritative.revision.graphRevision,
-                })
-              : t("status.action.importedAudioLocal", { name: file.name }),
+          status: t("status.action.movedToLayer", { count: selected.size, layer: layer.name }),
         };
-        syncSelectionAndParameter(false);
+        emit();
+      });
+    },
+    setActiveLayer(layerId: string): void {
+      ephemeral = { ...ephemeral, activeLayerId: layerId };
+      emit();
+    },
+    async setLayerLocked(layerId: string, locked: boolean): Promise<void> {
+      await runAction(t("status.action.layerLocking"), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
+        const layer = authoritative.graph?.layers.find((item) => item.id === layerId);
+        if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "layer.lock.set", layerId, locked }],
+          commandId: nextCommandId("layer-lock"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t(locked ? "status.action.layerLocked" : "status.action.layerUnlocked", { layer: layer.name }),
+        };
+        emit();
+      });
+    },
+    toggleLayerVisibility(layerId: string): void {
+      const hidden = new Set(ephemeral.hiddenLayerIds);
+      if (hidden.has(layerId)) hidden.delete(layerId);
+      else hidden.add(layerId);
+      ephemeral = { ...ephemeral, hiddenLayerIds: [...hidden] };
+      emit();
+    },
+    toggleSoloLayer(layerId: string): void {
+      ephemeral = {
+        ...ephemeral,
+        soloLayerId: ephemeral.soloLayerId === layerId ? null : layerId,
+      };
+      emit();
+    },
+    async createSubgraphFromSelection(name: string): Promise<void> {
+      await runAction(t("status.action.creatingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const selected = new Set(ephemeral.selectedNodeIds);
+        if (selected.size === 0) throw new Error(t("error.noSelection"));
+        const label = name.trim();
+        if (label === "") throw new Error(t("error.subgraphNameRequired"));
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "subgraph";
+        const existing = new Set(authoritative.subgraphDefinitions.map((item) => item.id));
+        let id = `anae.subgraph.${slug}`;
+        let counter = 1;
+        while (existing.has(id)) {
+          counter += 1;
+          id = `anae.subgraph.${slug}-${counter}`;
+        }
+        const nodes = current.nodes.filter((node) => selected.has(node.id));
+        const connections = current.connections.filter(
+          (connection) => selected.has(connection.from.nodeId) && selected.has(connection.to.nodeId),
+        );
+        if (nodes.length === 0) throw new Error(t("error.noSelection"));
+        const audioOutput = (nodeId: string, portId: string): { nodeId: string; portId: string } => {
+          const node = nodes.find((item) => item.id === nodeId);
+          const definition = node === undefined ? undefined : moduleDefinitionFor(node);
+          const port = definition?.outputs.find((item) => item.id === portId);
+          return port?.kind === "audio" ? { nodeId, portId } : { nodeId, portId };
+        };
+        const definition = {
+          schemaVersion: "0.2.0",
+          id,
+          version: "0.1.0",
+          description: label,
+          inputs: [] as Record<string, unknown>[],
+          outputs: [{
+            id: "audioOut",
+            kind: "audio",
+            source: audioOutput(
+              connections[connections.length - 1]?.to.nodeId ?? nodes[nodes.length - 1]!.id,
+              "audioOut",
+            ),
+          }],
+          parameters: [] as Record<string, unknown>[],
+          nodes: nodes.map((node) => ({
+            id: node.id,
+            moduleId: node.moduleId,
+            moduleVersion: node.moduleVersion,
+            layerId: "local",
+            parameters: node.parameters,
+            ...(node.envelopes === undefined ? {} : { envelopes: node.envelopes }),
+          })),
+          connections: connections.map((connection) => ({
+            id: connection.id,
+            from: connection.from,
+            to: connection.to,
+          })),
+        };
+        const rev = authoritative.revision;
+        if (rev === null) throw new Error(t("error.noGraph"));
+        const committed = await client.commitEdit(session, {
+          operations: [{ type: "definition.put", definition }],
+          editId: nextCommandId("subgraph-put"),
+          expectedGraphRevision: rev.graphRevision,
+          expectedDefinitionRevision: rev.definitionRevision,
+        });
+        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        await refreshModules();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.subgraphCreated", { name: label }),
+        };
+        emit();
+      });
+    },
+    async insertSubgraphCall(id: string, version: string, position?: CanvasPoint): Promise<void> {
+      await runAction(t("status.action.insertingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const definition = moduleDefinitionById(id, version);
+        if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId: id }));
+        const planned = planModuleAdd(definition, current);
+        const layerId = targetLayerId();
+        const applied = await client.applyCommand(session, {
+          operations: withLayer(planned.operations, layerId),
+          commandId: nextCommandId("subgraph-call"),
+          ...expectedRevisionBody(),
+        });
+        if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
+        applyCommandResult(applied);
+        if (position !== undefined) await persistLayoutMetadata();
+        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        ephemeral = {
+          ...ephemeral,
+          selectedNodeId: planned.nodeId,
+          selectedNodeIds: [planned.nodeId],
+          status: t("status.action.subgraphInserted", { nodeId: planned.nodeId }),
+        };
+        emit();
+        await refreshEvents();
+      });
+    },
+    async removeSubgraph(id: string, version: string): Promise<void> {
+      await runAction(t("status.action.removingSubgraph"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const rev = authoritative.revision;
+        if (rev === null) throw new Error(t("error.noGraph"));
+        let committed;
+        try {
+          committed = await client.commitEdit(session, {
+            operations: [{ type: "definition.remove", id, version }],
+            editId: nextCommandId("subgraph-remove"),
+            expectedGraphRevision: rev.graphRevision,
+            expectedDefinitionRevision: rev.definitionRevision,
+          });
+        } catch (error) {
+          if (error instanceof AneApiError && error.code === "LOCKED_SCOPE") {
+            ephemeral = {
+              ...ephemeral,
+              status: t("status.action.failed"),
+              error: t("error.subgraphInUse", { id }),
+            };
+            emit();
+            return;
+          }
+          throw error;
+        }
+        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        await refreshModules();
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = { ...ephemeral, status: t("status.action.subgraphRemoved", { id }) };
         emit();
       });
     },
@@ -1305,6 +2242,14 @@ export function createStudioController(options: StudioControllerOptions): Studio
           rev: outcome.rendered.revision.graphRevision,
           frames: outcome.rendered.frames,
         }),
+        lastWavSha: outcome.rendered.wavSha256,
+      };
+      monitor = {
+        wav: outcome.rendered.wav,
+        sha256: outcome.rendered.wavSha256,
+        frames: outcome.rendered.frames,
+        revision: outcome.rendered.revision.graphRevision,
+        loading: false,
       };
       emit();
       await refreshEvents();

@@ -66,6 +66,14 @@ const totalVisibleCount = computed(() =>
 function toggleCategory(id: ModuleCategoryId): void {
   collapsed[id] = !collapsed[id];
 }
+
+/** Expose the module id so the canvas drop target can add the node at the drop position. */
+function onModuleDragStart(moduleId: string, event: DragEvent): void {
+  const transfer = event.dataTransfer;
+  if (transfer === null) return;
+  transfer.setData("text/x-anae-module", moduleId);
+  transfer.effectAllowed = "copy";
+}
 </script>
 
 <template>
@@ -119,6 +127,8 @@ function toggleCategory(id: ModuleCategoryId): void {
             :data-module-id="item.id"
             :title="item.label"
             :disabled="disabled"
+            draggable="true"
+            @dragstart="onModuleDragStart(item.id, $event)"
             @click="emit('add', item.id)"
           >
             <span class="signal-dot" :class="`kind-${item.signalKind}`" aria-hidden="true"></span>

@@ -1,0 +1,4 @@
+# Keep the generated production catalog byte-identical to the registry export.
+# The export checker compares exact file text; CRLF checkouts would fail on
+# Windows without this rule.
+packages/anae-core/python/anae_sdk/module-catalog.json text eol=lf

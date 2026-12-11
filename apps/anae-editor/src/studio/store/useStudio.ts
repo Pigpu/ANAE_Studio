@@ -225,6 +225,30 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     reopenProject: () => void controller.reopenProject(),
     importAudioFile: (file: File) => void controller.importAudioFile(file),
     addModule: (moduleId: string) => void controller.addModule(moduleId),
+    addModuleAt: (moduleId: string, position: { readonly x: number; readonly y: number }) =>
+      void controller.addModuleAt(moduleId, position),
+    connectPorts: (
+      from: { readonly nodeId: string; readonly portId: string },
+      to: { readonly nodeId: string; readonly portId: string },
+    ) => void controller.connectPorts(from, to),
+    setOutput: (source: { readonly nodeId: string; readonly portId: string } | null) =>
+      void controller.setOutput(source),
+    refreshSamples: () => void controller.refreshSamples(),
+    addSamplePlayer: (assetId: string, name: string, position?: { readonly x: number; readonly y: number }) =>
+      void controller.addSamplePlayer(assetId, name, position),
+    analyzeMix: (durationSeconds?: number) => void controller.analyzeMix(durationSeconds),
+    addTrigger: (nodeId: string, portId: string, timeSeconds: number) =>
+      void controller.addTrigger(nodeId, portId, timeSeconds),
+    removeTimelineEvent: (eventId: string) => void controller.removeTimelineEvent(eventId),
+    addLayer: (name: string) => void controller.addLayer(name),
+    moveSelectionToLayer: (layerId: string) => void controller.moveSelectionToLayer(layerId),
+    setActiveLayer: (layerId: string) => controller.setActiveLayer(layerId),
+    setLayerLocked: (layerId: string, locked: boolean) => void controller.setLayerLocked(layerId, locked),
+    toggleLayerVisibility: (layerId: string) => controller.toggleLayerVisibility(layerId),
+    toggleSoloLayer: (layerId: string) => controller.toggleSoloLayer(layerId),
+    createSubgraphFromSelection: (name: string) => void controller.createSubgraphFromSelection(name),
+    insertSubgraphCall: (id: string, version: string) => void controller.insertSubgraphCall(id, version),
+    removeSubgraph: (id: string, version: string) => void controller.removeSubgraph(id, version),
     deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
     setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
     toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),
@@ -236,6 +260,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     commitNodeParameter: (nodeId: string, parameterId: string, value: number) =>
       void controller.commitNodeParameter(nodeId, parameterId, value),
     undoLastCommand: () => void controller.undo(),
+    redoLastCommand: () => void controller.redo(),
     previewProject: () => void controller.preview(),
     stopPreview: () => controller.stopPreview(),
     exportProject: () => void controller.exportWav(),

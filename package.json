@@ -2,6 +2,7 @@
   "name": "sonic-kiln",
   "private": true,
   "type": "module",
+  "version": "0.3.0",
   "scripts": {
     "dev": "vite --config vite.anae-editor.config.ts --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build --config vite.anae-editor.config.ts",

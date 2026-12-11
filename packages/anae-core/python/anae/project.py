@@ -129,6 +129,7 @@ class Project:
         self.catalog = base
         self._active_edit: Any = None
         self._closed = False
+        self._owns_session = True
         if path is not None:
             self._session = raise_for_result(self._sdk.open_project(str(path)))
             self._path: Optional[Path] = Path(str(path)).resolve()
@@ -139,6 +140,32 @@ class Project:
         self._load_document_state()
 
     # -- lifecycle ----------------------------------------------------------
+    @classmethod
+    def from_session(cls, session: Any, *,
+                     catalog: Optional[Catalog] = None) -> "Project":
+        """Wrap an existing ``ProjectSession`` without owning it.
+
+        Used by the HTTP service/editor: code generation and apply run against
+        the same authoritative session, and closing the wrapper must not close
+        the service's session.
+        """
+
+        project = cls.__new__(cls)
+        project._sdk = getattr(session, "_sdk", None)
+        project._owns_sdk = False
+        project._owns_session = False
+        base = catalog if catalog is not None else Catalog(session.modules())
+        project._base_catalog = base
+        project._subgraph_definitions = []
+        project.catalog = base
+        project._active_edit = None
+        project._closed = False
+        project._session = session
+        path = getattr(session, "path", None)
+        project._path = Path(str(path)).resolve() if path else None
+        project._load_document_state()
+        return project
+
     def _load_document_state(self) -> None:
         document = self._session.read_document()
         self._document = document
@@ -277,7 +304,8 @@ class Project:
         if self._active_edit is not None:
             raise AneDeveloperError("cannot close a project inside project.edit()")
         self._closed = True
-        self._session.close()
+        if getattr(self, "_owns_session", True):
+            self._session.close()
         if self._owns_sdk:
             self._sdk.close()
 
