@@ -83,3 +83,43 @@ Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另�
 - **执行**：执行准备、离线渲染、预听（返回 WAV 字节，不应用契约 `PreviewRequest.gain`）、导出、分析与执行事件均经既有 `anae-native-plan/1` 与本机原生库；渲染结果同时给出 `revision`（所用快照）与 `revisionAfter`。事件信封是 SDK 本地结构（`sequence/type/revision/payload`，`graph.committed` 内嵌 Core 事件原文），不新增公共 Schema/TypeScript 类型，也不保证持久化。
 - **扩展**：`register_modules` 是宿主扩展入口，只影响之后创建的会话；L1 子图定义是数据、L0 原生 DSP 模块需重编引擎。SDK 不移植 TypeScript `PluginManifest/PluginRegistry`。
 - 导入与 DLL 装载、可运行示例、验收读数、Developer A 评审与 08 接线说明见 `packages/anae-core/python/anae_sdk/README.md`、`work/m2-5-python-sdk/README.md`、`docs/development/m2-5-07-contract-review.md` 与 `work/m2-5-python-sdk/CARD08_WIRING.md`。共享 Schema、TypeScript 类型、SoundGraph、v4 工程格式、C ABI 与错误码均未改变；FastAPI/Studio 接线归 08。
+
+## Python 脚本门面 `anae`（M2.5-11，候选，待评审）
+
+新增包 `packages/anae-core/python/anae/`（`import anae`）是 `anae_sdk` 之上的 bpy 风格
+脚本门面：`Project`、`Graph`、`Node`、`PortRef`、`ParameterProxy`、`Catalog`、`Audio`、
+`Analysis`、`EventStream` 与领域异常。它不新增 Core 规则，不修改 SoundGraph/v4 工程
+格式、公共 JSON Schema、TypeScript 类型、C ABI、错误码集合或 HTTP 契约；内部继续调用
+已评审的 `Sdk`/`ProjectSession`。
+
+- **事务**：`with project.edit() as graph:` 收集 `node.add`/`connection.add`/
+  `parameter.set`/`output.set`/`timeline.add`，退出时提交**一个** `graph.apply` 命令，
+  成功只推进一个 `graphRevision`；块内异常不提交。`expected_revision` 与
+  `command_id` 语义沿用 SDK/HTTP。
+- **命名**：短模块名与参数别名由生产 catalog 解析（`noise.white`、
+  `filter.lowpass`、`gain`、`lfo`、`cutoff`、`value` 等）；canonical
+  `anae.<id>@<version>` 始终可用；未知名称拒绝而不是猜测。
+- **执行**：`project.render/preview/export/analyze` 走既有原生计划与 SDK 渲染；
+  `Audio` 只持有离线 PCM/WAV，不开音频设备、不应用播放音量。
+- **错误**：失败 `Result` 在门面边界转成 `AneError` 子类（保留 `code/message/path/result`）；
+  `anae_sdk` 的 `Result` API 完全保留。
+- **文件**：`.anae` 本轮等同 v4 `anae-project` JSON 的扩展名，不新增格式/字段。
+
+- **代码视图（M2.5-12）**：`Project.to_code()` / `project.code` / `Project.save_code(path)`
+  生成当前图的确定性可读 Python；`anae.from_code(source)` 在受限作者子集内执行并返回新
+  `Project`；`anae.validate_code(source)` 只做子集校验。P0 仅支持单图层、无子图定义/嵌入
+  素材/包络/锁定的图；不支持时显式抛 `UnsupportedCapability`。该子集校验不是安全沙箱，
+  Agent 自动执行需隔离进程与 draft/确认流程（M3）。
+
+- **完整声音设计（M2.5-13）**：`anae` 新增 `Project.subgraph()`（子图定义 builder，
+  `input()/output()/expose()` → 真实 `definition.put`，调用节点经普通图命令提交）、
+  `node.envelope()`（`envelope.set`）、`Graph.add_layer()`、`Project.add_sample()` +
+  `graph.add(..., sample=...)`（`asset.put` + `sampleBindings`，保存重开保留）、
+  `Project.set_metadata()`（layout/nodeNames）。代码视图扩展为 definitions/layers/
+  envelopes/assets/samples/layout 的完整往返；`save_code` 提取采样、`from_code(base_dir)`
+  按相对路径重建。锁定节点/图层、子图内部采样槽（definition 0.3.0）、编辑已存在子图定义
+  暂不支持并显式报错。仍不改变既有 Core/HTTP/TS/Schema/C ABI 契约。
+
+评审状态：**候选**。命名、异常层级、`edit()` 事务语义与 `.anae` 扩展名需 Developer A
+评审后才能冻结为正式公共承诺；评审前按新增（additive）能力使用，不改变既有 SDK 契约。
+
