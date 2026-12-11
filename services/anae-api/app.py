@@ -155,7 +155,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     catalog_path = module_catalog_path or os.environ.get("ANAE_MODULE_CATALOG")
     catalog = load_module_catalog(catalog_path)
     catalog_file = Path(catalog_path) if catalog_path else DEFAULT_CATALOG
-    sdk = create_sdk(catalog, library_path=library_path or os.environ.get("ANAE_NATIVE_LIBRARY"))
+    # Studio locks are a product capability: node/layer locks must reach Core
+    # instead of failing as UNSUPPORTED_CAPABILITY.
+    sdk = create_sdk(catalog, library_path=library_path or os.environ.get("ANAE_NATIVE_LIBRARY"),
+                     allow_node_lock=True, allow_layer_lock=True)
     root = Path(sessions_root or os.environ.get("ANAE_SESSIONS_DIR", "")).expanduser() if (
         sessions_root or os.environ.get("ANAE_SESSIONS_DIR")) else None
     sessions: dict = {}

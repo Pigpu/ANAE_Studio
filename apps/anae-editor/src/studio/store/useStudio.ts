@@ -240,6 +240,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
       void controller.addTrigger(nodeId, portId, timeSeconds),
     removeTimelineEvent: (eventId: string) => void controller.removeTimelineEvent(eventId),
     addLayer: (name: string) => void controller.addLayer(name),
+    moveSelectionToLayer: (layerId: string) => void controller.moveSelectionToLayer(layerId),
     deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
     setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
     toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),
@@ -251,6 +252,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     commitNodeParameter: (nodeId: string, parameterId: string, value: number) =>
       void controller.commitNodeParameter(nodeId, parameterId, value),
     undoLastCommand: () => void controller.undo(),
+    redoLastCommand: () => void controller.redo(),
     previewProject: () => void controller.preview(),
     stopPreview: () => controller.stopPreview(),
     exportProject: () => void controller.exportWav(),

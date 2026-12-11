@@ -97,6 +97,7 @@ const {
   addTrigger,
   removeTimelineEvent,
   addLayer,
+  moveSelectionToLayer,
   deleteNodes,
   setNodesLocked,
   toggleNodeLock,
@@ -104,6 +105,7 @@ const {
   pasteClipboard,
   commitNodeParameter,
   undoLastCommand,
+  redoLastCommand,
   previewProject,
   stopPreview,
   exportProject,
@@ -220,7 +222,11 @@ function onFileMenuSelect(itemId: string): void {
     rememberRecentPath(path);
     openProjectPath(path);
   } else if (itemId === "save") {
-    saveProject();
+    if (snapshot.value.authoritative.projectPath === null) {
+      activeModal.value = "saveAs";
+    } else {
+      saveProject();
+    }
   } else if (itemId === "saveAs") {
     activeModal.value = "saveAs";
   } else if (itemId === "importAudio") {
@@ -967,8 +973,10 @@ function onBottomTabSelect(id: string): void {
             v-else-if="leftTab === 'layers'"
             :layers="layers"
             :node-counts="nodeCounts"
+            :selected-count="snapshot.ephemeral.selectedNodeIds.length"
             :t="t"
             @add-layer="addLayer"
+            @assign-selection="moveSelectionToLayer"
           />
           <ReservedPanel
             v-else-if="leftTab === 'subgraphs'"
@@ -1023,6 +1031,7 @@ function onBottomTabSelect(id: string): void {
           @copy-selection="copySelectedNodes"
           @paste-selection="pasteClipboard"
           @undo="undoLastCommand"
+          @redo="redoLastCommand"
           @connect-ports="(payload) => studio.connectPorts(payload.from, payload.to)"
           @add-node-at="(payload) => studio.addModuleAt(payload.moduleId, { x: payload.x, y: payload.y })"
           @set-output="(payload) => studio.setOutput(payload.source)"

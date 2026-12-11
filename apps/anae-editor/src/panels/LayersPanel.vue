@@ -5,11 +5,13 @@ import type { MessageKey } from "../i18n/index.ts";
 const props = defineProps<{
   layers: readonly { readonly id: string; readonly name: string; readonly locked: boolean }[];
   nodeCounts: Readonly<Record<string, number>>;
+  selectedCount: number;
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
 }>();
 
 const emit = defineEmits<{
   (e: "add-layer", name: string): void;
+  (e: "assign-selection", layerId: string): void;
 }>();
 
 const draftName = ref("");
@@ -44,6 +46,13 @@ function addLayer(): void {
         <code class="layer-id">{{ layer.id }}</code>
         <span v-if="layer.locked" class="layer-lock">LOCK</span>
         <span class="layer-count">{{ t("layers.nodeCount", { count: nodeCountFor(layer.id) }) }}</span>
+        <button
+          type="button"
+          class="layer-assign"
+          :disabled="selectedCount === 0"
+          :title="t('layers.assign', { count: selectedCount })"
+          @click="emit('assign-selection', layer.id)"
+        >{{ t("layers.assign", { count: selectedCount }) }}</button>
       </li>
     </ul>
 
@@ -82,4 +91,7 @@ function addLayer(): void {
 .add-button { padding: 5px 11px; border: 1px solid var(--anae-border-default); border-radius: var(--anae-radius-pill); background: var(--anae-accent-primary-soft); color: var(--anae-accent-primary); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease; }
 .add-button:hover:not(:disabled) { background: var(--anae-accent-primary); color: var(--anae-text-inverse); }
 .add-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.layer-assign { padding: 2px 7px; border: 1px solid var(--anae-border-subtle); border-radius: var(--anae-radius-pill); background: transparent; color: var(--anae-text-secondary); font-size: 9.5px; cursor: pointer; white-space: nowrap; transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease; }
+.layer-assign:hover:not(:disabled) { border-color: var(--anae-accent-primary); background: var(--anae-accent-primary-soft); color: var(--anae-accent-primary); }
+.layer-assign:disabled { opacity: 0.4; cursor: not-allowed; }
 </style>

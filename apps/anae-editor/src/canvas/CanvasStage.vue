@@ -91,6 +91,7 @@ const emit = defineEmits<{
   (e: "copy-selection", positions: Readonly<Record<string, CanvasPoint>>): void;
   (e: "paste-selection", targetCenter: CanvasPoint): void;
   (e: "undo"): void;
+  (e: "redo"): void;
   (e: "update:canvasMode", mode: CanvasViewMode): void;
   (
     e: "trigger-agent-preview",
@@ -1063,6 +1064,9 @@ function onWindowKeyDown(e: KeyboardEvent): void {
   if (action === "undo") {
     e.preventDefault();
     emit("undo");
+  } else if (action === "redo") {
+    e.preventDefault();
+    emit("redo");
   } else if (action === "copy") {
     e.preventDefault();
     emit("copy-selection", resolvedPositions.value);

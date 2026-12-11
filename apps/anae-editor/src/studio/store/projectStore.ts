@@ -17,6 +17,7 @@ import {
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
 import { translate, type Locale, type MessageKey } from "../../i18n/index.ts";
+import { diffGraphOperations } from "../graph-diff.ts";
 import { createEventSubscriber, type EventSubscriber } from "./eventSubscriber.ts";
 import {
   createPreviewController,
@@ -148,6 +149,7 @@ export interface StudioController {
   applyParameter(): Promise<void>;
   commitNodeParameter(nodeId: string, parameterId: string, value: number): Promise<void>;
   undo(): Promise<void>;
+  redo(): Promise<void>;
   importAudioFile(file: File): Promise<void>;
   refreshSamples(): Promise<void>;
   addSamplePlayer(assetId: string, name: string): Promise<void>;
@@ -155,6 +157,7 @@ export interface StudioController {
   addTrigger(nodeId: string, portId: string, timeSeconds: number): Promise<void>;
   removeTimelineEvent(eventId: string): Promise<void>;
   addLayer(name: string): Promise<void>;
+  moveSelectionToLayer(layerId: string): Promise<void>;
   preview(): Promise<void>;
   stopPreview(): void;
   exportWav(): Promise<void>;
@@ -257,6 +260,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
   let clipboard: ClipboardSnapshot | null = null;
+  let redoStack: SoundGraph[] = [];
+  let historyOperation = false;
   let consecutivePasteCount = 0;
 
   let authoritative: AuthoritativeState = {
@@ -427,6 +432,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   function applyCommandResult(result: { revision: Revision; graph: SoundGraph }): void {
+    if (!historyOperation) redoStack = [];
     authoritative = {
       ...authoritative,
       graph: result.graph,
@@ -1427,6 +1433,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     async undo(): Promise<void> {
       await runAction(t("status.action.undoing"), async () => {
         const session = authoritative.sessionId;
+        const before = authoritative.graph;
         if (session === null) throw new Error(t("error.noSession"));
         let undone;
         try {
@@ -1439,12 +1446,61 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }
           throw error;
         }
-        applyCommandResult(undone);
+        historyOperation = true;
+        try {
+          applyCommandResult(undone);
+        } finally {
+          historyOperation = false;
+        }
+        if (before !== null) {
+          redoStack.push(before);
+          if (redoStack.length > 20) redoStack.shift();
+        }
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.undone", { rev: undone.revision.graphRevision }),
+        };
+        emit();
+      });
+    },
+    async redo(): Promise<void> {
+      const target = redoStack[redoStack.length - 1];
+      if (target === undefined) {
+        ephemeral = { ...ephemeral, error: null, status: t("status.nothingToRedo") };
+        emit();
+        return;
+      }
+      await runAction(t("status.action.redoing"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const operations = diffGraphOperations(current, target);
+        if (operations.length === 0) {
+          redoStack.pop();
+          ephemeral = { ...ephemeral, status: t("status.action.redone", { rev: authoritative.revision?.graphRevision ?? 0 }) };
+          emit();
+          return;
+        }
+        historyOperation = true;
+        try {
+          const applied = await client.applyCommand(session, {
+            operations,
+            commandId: nextCommandId("redo"),
+            ...expectedRevisionBody(),
+          });
+          applyCommandResult(applied);
+          redoStack.pop();
+        } finally {
+          historyOperation = false;
+        }
+        await refreshEvents();
+        await refreshSamplesInternal();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.redone", { rev: authoritative.revision?.graphRevision ?? 0 }),
         };
         emit();
       });
@@ -1715,6 +1771,42 @@ export function createStudioController(options: StudioControllerOptions): Studio
         applyCommandResult(applied);
         await refreshEvents();
         ephemeral = { ...ephemeral, status: t("status.layerAdded", { name: label }) };
+        emit();
+      });
+    },
+    async moveSelectionToLayer(layerId: string): Promise<void> {
+      await runAction(t("status.action.movingToLayer"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const layer = current.layers.find((item) => item.id === layerId);
+        if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
+        const selected = new Set(ephemeral.selectedNodeIds);
+        if (selected.size === 0) throw new Error(t("error.noSelection"));
+        const target: SoundGraph = {
+          ...current,
+          nodes: current.nodes.map((node) =>
+            selected.has(node.id) ? { ...node, layerId } : node,
+          ),
+        };
+        const operations = diffGraphOperations(current, target);
+        if (operations.length === 0) {
+          ephemeral = { ...ephemeral, status: t("status.action.movedToLayer", { count: 0, layer: layer.name }) };
+          emit();
+          return;
+        }
+        const applied = await client.applyCommand(session, {
+          operations,
+          commandId: nextCommandId("node-layer"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.movedToLayer", { count: selected.size, layer: layer.name }),
+        };
         emit();
       });
     },
