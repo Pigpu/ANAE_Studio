@@ -231,6 +231,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
       from: { readonly nodeId: string; readonly portId: string },
       to: { readonly nodeId: string; readonly portId: string },
     ) => void controller.connectPorts(from, to),
+    setOutput: (source: { readonly nodeId: string; readonly portId: string } | null) =>
+      void controller.setOutput(source),
     deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
     setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
     toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),

@@ -41,6 +41,7 @@ import type { AgentVisualPhase } from "../studio/store/projectStore.ts";
 import {
   buildBezierWirePath,
   CANVAS_MARGIN,
+  COLUMN_GAP,
   computeAutoLayout,
   estimateNodeHeight,
   NODE_WIDTH,
@@ -97,6 +98,7 @@ const emit = defineEmits<{
   ): void;
   (e: "connect-ports", payload: { from: { nodeId: string; portId: string }; to: { nodeId: string; portId: string } }): void;
   (e: "add-node-at", payload: { moduleId: string; x: number; y: number }): void;
+  (e: "set-output", payload: { source: { nodeId: string; portId: string } | null }): void;
 }>();
 
 const promptDraft = ref("");
@@ -196,6 +198,46 @@ interface WirePreview {
 }
 
 let portDragState: PortDragState | null = null;
+
+// Dragging the terminal output node (UI-only; its position persists as `$output`).
+let outputDragState: {
+  pointerId: number;
+  startClient: Point;
+  startPosition: CanvasPoint;
+} | null = null;
+
+/** Start a wire drag from the terminal node's audio input back to a producer. */
+function onOutputPortPointerDown(e: PointerEvent): void {
+  if (e.button !== 0 || spaceHeld.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const position = outputNodePosition.value;
+  const origin: Point = { x: position.x, y: position.y + portCenter(0) };
+  portDragState = {
+    pointerId: e.pointerId,
+    nodeId: OUTPUT_NODE_ID,
+    portId: "audioIn",
+    direction: "in",
+    kind: "audio",
+    origin,
+  };
+  const world = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
+  wirePreview.value = { origin, pointer: world, kind: "audio" };
+  const vp = viewportRef.value;
+  if (vp !== null) vp.setPointerCapture(e.pointerId);
+}
+
+function onOutputPointerDown(e: PointerEvent): void {
+  if (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeld.value)) return;
+  if (e.button !== 0) return;
+  e.stopPropagation();  const vp = viewportRef.value;
+  if (vp !== null) vp.setPointerCapture(e.pointerId);
+  outputDragState = {
+    pointerId: e.pointerId,
+    startClient: { x: e.clientX, y: e.clientY },
+    startPosition: { ...outputNodePosition.value },
+  };
+}
 const wirePreview = ref<WirePreview | null>(null);
 const dragOverCanvas = ref(false);
 
@@ -392,6 +434,22 @@ const nodeViews = computed<readonly NodeView[]>(() => {
   });
 });
 
+/** Synthetic terminal node: the project's audio output (not a graph node). */
+const OUTPUT_NODE_ID = "$output";
+const OUTPUT_NODE_LABEL = "OUTPUT";
+const OUTPUT_NODE_HEIGHT = 96;
+
+const outputNodePosition = computed<CanvasPoint>(() => {
+  const stored = props.localPositions[OUTPUT_NODE_ID];
+  if (stored !== undefined) return { x: stored.x, y: stored.y };
+  const current = props.graph;
+  if (current !== null) {
+    const source = nodeViews.value.find((view) => view.id === current.output?.nodeId);
+    if (source !== undefined) return { x: source.x + NODE_WIDTH + COLUMN_GAP, y: source.y };
+  }
+  return { x: 980, y: 210 };
+});
+
 const wires = computed<readonly WireView[]>(() => {
   const current = props.graph;
   if (current === null) return [];
@@ -414,6 +472,21 @@ const wires = computed<readonly WireView[]>(() => {
       d: buildBezierWirePath(x1, y1, x2, y2),
       kind,
     });
+  }
+  // Terminal wire: the producer that feeds the project output -> output node.
+  const output = current.output;
+  if (output !== null) {
+    const from = viewMap.get(output.nodeId);
+    if (from !== undefined) {
+      const fromIndex = Math.max(0, from.outputs.findIndex((port) => port.id === output.portId));
+      const position = outputNodePosition.value;
+      result.push({
+        id: `${OUTPUT_NODE_ID}-wire`,
+        d: buildBezierWirePath(from.x + NODE_WIDTH, from.y + portCenter(fromIndex),
+                               position.x, position.y + portCenter(0)),
+        kind: "audio",
+      });
+    }
   }
   return result;
 });
@@ -654,6 +727,18 @@ function onViewportPointerMove(e: PointerEvent): void {
     return;
   }
 
+  if (outputDragState !== null && e.pointerId === outputDragState.pointerId) {
+    const dx = (e.clientX - outputDragState.startClient.x) / view.value.zoom;
+    const dy = (e.clientY - outputDragState.startClient.y) / view.value.zoom;
+    emit("update-positions", {
+      [OUTPUT_NODE_ID]: {
+        x: Math.round(outputDragState.startPosition.x + dx),
+        y: Math.round(outputDragState.startPosition.y + dy),
+      },
+    });
+    return;
+  }
+
   if (nodeDragState !== null && e.pointerId === nodeDragState.pointerId) {
     const dx = (e.clientX - nodeDragState.startClient.x) / view.value.zoom;
     const dy = (e.clientY - nodeDragState.startClient.y) / view.value.zoom;
@@ -719,7 +804,13 @@ function finishViewportPointer(e: PointerEvent): void {
       const target = resolveConnectTarget(e, drag);
       if (target !== null) {
         const source = { nodeId: drag.nodeId, portId: drag.portId };
-        if (drag.direction === "out") {
+        // Wiring into the terminal output node sets the project output instead of
+        // creating a graph connection (the output node is not a graph node).
+        if (target.nodeId === OUTPUT_NODE_ID) {
+          emit("set-output", { source: drag.direction === "out" ? source : target });
+        } else if (drag.nodeId === OUTPUT_NODE_ID) {
+          emit("set-output", { source: target });
+        } else if (drag.direction === "out") {
           emit("connect-ports", { from: source, to: target });
         } else {
           emit("connect-ports", { from: target, to: source });
@@ -732,6 +823,12 @@ function finishViewportPointer(e: PointerEvent): void {
   if (panState !== null && e.pointerId === panState.pointerId) {
     panState = null;
     isPanning.value = false;
+    if (vp !== null && vp.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
+    return;
+  }
+
+  if (outputDragState !== null && e.pointerId === outputDragState.pointerId) {
+    outputDragState = null;
     if (vp !== null && vp.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
     return;
   }
@@ -1209,7 +1306,6 @@ onBeforeUnmount(() => {
               <div class="node-header">
                 <div class="node-title-wrap">
                   <span class="node-label">{{ nodeView.label }}</span>
-                  <span v-if="nodeView.isOutput" class="output-pill">OUT</span>
                 </div>
 
                 <div class="node-header-actions" @pointerdown.stop>
@@ -1339,6 +1435,43 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
+            </article>
+
+            <!-- Terminal output node (UI only): the project's audio destination -->
+            <article
+              class="node-card output-node"
+              :data-node-id="OUTPUT_NODE_ID"
+              :style="{
+                left: `${outputNodePosition.x}px`,
+                top: `${outputNodePosition.y}px`,
+                width: `${NODE_WIDTH}px`,
+                minHeight: `${OUTPUT_NODE_HEIGHT}px`,
+              }"
+              @pointerdown="onOutputPointerDown"
+            >
+              <div class="node-accent-bar"></div>
+              <div class="node-header">
+                <div class="node-title-wrap">
+                  <span class="node-label">{{ t("canvas.outputNode") }}</span>
+                  <span class="output-pill">{{ OUTPUT_NODE_LABEL }}</span>
+                </div>
+              </div>
+              <div class="node-subrow">
+                <code class="node-module-id">master out</code>
+              </div>
+              <div class="node-ports-area" :style="{ height: `${PORT_GAP}px` }">
+                <span class="port-label in kind-audio" :style="{ top: '0px' }">audioIn</span>
+              </div>
+              <span
+                class="node-port in kind-audio"
+                :style="{ top: `${portTop(0)}px` }"
+                data-port-node-id="$output"
+                data-port-port-id="audioIn"
+                data-port-direction="in"
+                data-port-kind="audio"
+                :title="t('canvas.outputNodeHint')"
+                @pointerdown="onOutputPortPointerDown"
+              ></span>
             </article>
 
             <!-- Marquee Box-Selection Overlay in World Space -->
@@ -2549,5 +2682,24 @@ onBeforeUnmount(() => {
   .graph-summary {
     display: none;
   }
+}
+
+/* Terminal audio output node: the destination of the project's signal chain. */
+.output-node {
+  border-color: var(--anae-accent-primary-rgb, var(--anae-accent-primary));
+  box-shadow: var(--anae-glass-rim-top), var(--anae-glass-inner-depth),
+    0 0 0 1px color-mix(in srgb, var(--anae-accent-primary) 35%, transparent),
+    var(--anae-shadow-card);
+  cursor: move;
+}
+
+.output-node .node-accent-bar {
+  background: var(--anae-accent-primary);
+  height: 3px;
+}
+
+.output-node .node-label {
+  color: var(--anae-accent-primary);
+  letter-spacing: 0.04em;
 }
 </style>

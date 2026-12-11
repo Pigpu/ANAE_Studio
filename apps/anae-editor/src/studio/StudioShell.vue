@@ -87,6 +87,7 @@ const {
   addModule,
   addModuleAt,
   connectPorts,
+  setOutput,
   deleteNodes,
   setNodesLocked,
   toggleNodeLock,
@@ -974,6 +975,7 @@ function onBottomTabSelect(id: string): void {
           @undo="undoLastCommand"
           @connect-ports="(payload) => studio.connectPorts(payload.from, payload.to)"
           @add-node-at="(payload) => studio.addModuleAt(payload.moduleId, { x: payload.x, y: payload.y })"
+          @set-output="(payload) => studio.setOutput(payload.source)"
           @update:canvas-mode="onCanvasModeChange"
           @trigger-agent-preview="triggerAgentFxPreview"
         />

@@ -111,6 +111,7 @@ export interface StudioController {
   addModule(moduleId: string): Promise<void>;
   addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
   connectPorts(from: Endpoint, to: Endpoint): Promise<void>;
+  setOutput(source: Endpoint | null): Promise<void>;
   deleteNodes(nodeIds?: readonly string[]): Promise<void>;
   setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void>;
   toggleNodeLock(nodeId: string): Promise<void>;
@@ -553,24 +554,6 @@ export function createStudioController(options: StudioControllerOptions): Studio
     return created;
   }
 
-  function findFreeInput(
-    current: SoundGraph,
-    kind: "audio" | "control" | "event",
-  ): { nodeId: string; portId: string } | undefined {
-    for (const node of current.nodes) {
-      const definition = moduleDefinitionFor(node);
-      if (definition === undefined) continue;
-      for (const port of definition.inputs) {
-        if (port.kind !== kind) continue;
-        const occupied = current.connections.some(
-          (connection) => connection.to.nodeId === node.id && connection.to.portId === port.id,
-        );
-        if (!occupied) return { nodeId: node.id, portId: port.id };
-      }
-    }
-    return undefined;
-  }
-
   function planModuleAdd(
     definition: ModuleDefinition,
     current: SoundGraph,
@@ -587,56 +570,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ...(layerId === undefined ? {} : { layerId }),
     };
 
-    const operations: GraphOperation[] = [{ type: "node.add", node }];
-    const audioIn = definition.inputs.find((port) => port.kind === "audio");
-    const audioOut = definition.outputs.find((port) => port.kind === "audio");
-    const output = current.output;
-
-    if (audioIn !== undefined && output !== null) {
-      operations.push({
-        type: "connection.add",
-        connection: { id: `${output.nodeId}-${nodeId}`, from: output, to: { nodeId, portId: audioIn.id } },
-      });
-      if (audioOut !== undefined) {
-        operations.push({ type: "output.set", output: { nodeId, portId: audioOut.id } });
-        return { nodeId, operations, note: t("note.autoConnectOutput", { nodeId: output.nodeId }) };
-      }
-      return {
-        nodeId,
-        operations,
-        note: t("note.autoConnectInput", { nodeId: output.nodeId, portId: output.portId }),
-      };
-    }
-
-    if (audioOut !== undefined && output === null) {
-      operations.push({ type: "output.set", output: { nodeId, portId: audioOut.id } });
-      return { nodeId, operations, note: t("note.autoSetOutput") };
-    }
-
-    const controlOut = definition.outputs.find((port) => port.kind === "control");
-    const eventOut = definition.outputs.find((port) => port.kind === "event");
-    const kind = controlOut !== undefined ? "control" : eventOut !== undefined ? "event" : null;
-    if (kind !== null) {
-      const sourcePort = kind === "control" ? controlOut : eventOut;
-      const target = findFreeInput(current, kind);
-      if (sourcePort !== undefined && target !== undefined) {
-        operations.push({
-          type: "connection.add",
-          connection: {
-            id: `${nodeId}-to-${target.nodeId}`,
-            from: { nodeId, portId: sourcePort.id },
-            to: { nodeId: target.nodeId, portId: target.portId },
-          },
-        });
-        return {
-          nodeId,
-          operations,
-          note: t("note.autoConnectTarget", { nodeId: target.nodeId, portId: target.portId }),
-        };
-      }
-    }
-
-    return { nodeId, operations, note: t("note.addedStandalone") };
+    // Nodes are added standalone: the user wires them and routes the signal into
+    // the terminal output node by hand (no implicit connections or output change).
+    return {
+      nodeId,
+      operations: [{ type: "node.add", node }],
+      note: t("note.addedStandalone"),
+    };
   }
 
   /** Shared implementation for palette click-add and canvas drag-add (optional world position). */
@@ -1029,6 +969,43 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ephemeral = {
           ...ephemeral,
           status: t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }),
+        };
+        emit();
+      });
+    },
+    async setOutput(source: Endpoint | null): Promise<void> {
+      const session = authoritative.sessionId;
+      const current = authoritative.graph;
+      if (session === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      if (current === null) {
+        await reportError(new Error(t("error.noGraph")));
+        return;
+      }
+      if (source !== null) {
+        const node = current.nodes.find((item) => item.id === source.nodeId);
+        const definition = node === undefined ? undefined : moduleDefinitionFor(node);
+        const port = definition?.outputs.find((item) => item.id === source.portId);
+        if (node === undefined || port === undefined || port.kind !== "audio") {
+          await reportError(new Error(t("error.moduleMissing", { moduleId: source.nodeId })));
+          return;
+        }
+      }
+      await runAction(t("note.autoSetOutput"), async () => {
+        const applied = await client.applyCommand(session, {
+          operations: [{ type: "output.set", output: source }],
+          commandId: nextCommandId("output-set"),
+          expectedRevision: current.revision,
+        });
+        applyCommandResult(applied);
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: source === null
+            ? t("status.action.deleting")
+            : t("status.outputSet", { nodeId: source.nodeId, portId: source.portId }),
         };
         emit();
       });
