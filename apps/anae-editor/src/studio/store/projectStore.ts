@@ -271,6 +271,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
   // accepted graph is kept and replayed through `diffGraphOperations`.
   let undoStack: SoundGraph[] = [];
   let redoStack: SoundGraph[] = [];
+  const decodedFactsByAsset = new Map<
+    string,
+    { sampleRate: number; channels: number; durationSeconds: number }
+  >();
   let historyOperation = false;
   const MAX_HISTORY = 50;
 
@@ -579,9 +583,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
           ? rawSamples
           : {}
       ) as { readonly assets?: readonly Record<string, unknown>[] };
-      const assets = Array.isArray(rawSamples)
+      const embedded = ((info.snapshot as unknown as {
+        readonly assets?: readonly Record<string, unknown>[];
+      } | undefined)?.assets ?? []);
+      const resolvedAssets = Array.isArray(rawSamples)
         ? (rawSamples as readonly Record<string, unknown>[])
         : (container.assets ?? []);
+      const resolvedById = new Map(resolvedAssets.map((asset) => [String(asset["assetId"] ?? ""), asset]));
+      const assets = embedded.length > 0
+        ? embedded.map((asset) => ({
+            ...asset,
+            ...(resolvedById.get(String(asset["assetId"] ?? "")) ?? {}),
+          }))
+        : resolvedAssets;
       const snapshot = info.snapshot as unknown as {
         readonly metadata?: { readonly sampleBindings?: Readonly<Record<string, Record<string, unknown>>> };
       } | undefined;
@@ -659,10 +673,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
-  /** Decode a browser file to the metadata the v4 sample binding requires. */
-  async function decodeAudioFacts(
-    file: File,
-  ): Promise<{ sampleRate: number; channels: number; durationSeconds: number } | null> {
+  /** Decode any browser-supported audio into float channels for PCM16 re-encoding. */
+  async function decodeAudioBuffer(file: File): Promise<{
+    sampleRate: number;
+    channels: Float32Array[];
+    durationSeconds: number;
+  } | null> {
     try {
       const ctor = window.AudioContext
         ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -671,21 +687,77 @@ export function createStudioController(options: StudioControllerOptions): Studio
       try {
         const buffer = await context.decodeAudioData(await file.arrayBuffer());
         const sampleRate = buffer.sampleRate;
-        const channels = buffer.numberOfChannels;
-        const durationSeconds = buffer.duration;
-        if (
-          !Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000
-          || !Number.isInteger(channels) || channels < 1 || channels > 8
-          || !Number.isFinite(durationSeconds) || durationSeconds <= 0
-        ) {
-          return null;
+        if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return null;
+        if (buffer.numberOfChannels < 1 || buffer.duration <= 0) return null;
+        const count = Math.min(2, buffer.numberOfChannels);
+        const channels: Float32Array[] = [];
+        for (let index = 0; index < count; index += 1) {
+          channels.push(buffer.getChannelData(index));
         }
-        return { sampleRate, channels, durationSeconds };
+        return { sampleRate, channels, durationSeconds: buffer.duration };
       } finally {
         void context.close();
       }
     } catch {
       return null;
+    }
+  }
+
+  /** 16-bit PCM WAV from decoded float channels (what the native engine consumes). */
+  function encodePcm16Wav(channels: readonly Float32Array[], sampleRate: number): Uint8Array {
+    const channelCount = Math.max(1, Math.min(2, channels.length));
+    const frames = channels[0]?.length ?? 0;
+    const blockAlign = channelCount * 2;
+    const dataBytes = frames * blockAlign;
+    const bytes = new Uint8Array(44 + dataBytes);
+    const view = new DataView(bytes.buffer);
+    const writeTag = (offset: number, text: string) => {
+      for (let index = 0; index < text.length; index += 1) {
+        view.setUint8(offset + index, text.charCodeAt(index));
+      }
+    };
+    writeTag(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeTag(8, "WAVE");
+    writeTag(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channelCount, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * blockAlign, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, 16, true);
+    writeTag(36, "data");
+    view.setUint32(40, dataBytes, true);
+    let offset = 44;
+    for (let frame = 0; frame < frames; frame += 1) {
+      for (let channel = 0; channel < channelCount; channel += 1) {
+        const source = channels[channel];
+        const value = source === undefined ? 0 : source[frame] ?? 0;
+        const clamped = Math.max(-1, Math.min(1, value));
+        view.setInt16(offset, Math.round(clamped * 32767), true);
+        offset += 2;
+      }
+    }
+    return bytes;
+  }
+
+  function bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+    try {
+      if (crypto?.subtle === undefined) return `asset-${Date.now()}`;
+      const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as ArrayBuffer);
+      return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return `asset-${Date.now()}`;
     }
   }
 
@@ -707,7 +779,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     return layers[0]?.id ?? "main";
   }
 
-  /** Force the planned node.add operation into the active layer. */
+  /** Force the planned node.add operation into the given layer. */
   function withLayer(operations: readonly GraphOperation[], layerId: string): GraphOperation[] {
     return operations.map((operation) =>
       operation.type === "node.add"
@@ -1635,8 +1707,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.importingAudio", { name: file.name }), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const facts = (await decodeAudioFacts(file)) ?? (await readWavFacts(file));
-        if (facts === null) {
+        const decoded = await decodeAudioBuffer(file);
+        if (decoded === null) {
           ephemeral = {
             ...ephemeral,
             status: t("status.action.failed"),
@@ -1645,14 +1717,14 @@ export function createStudioController(options: StudioControllerOptions): Studio
           emit();
           return;
         }
-        let assetId = `asset-${Date.now()}`;
-        try {
-          assetId = await sha256Fn(file);
-        } catch {
-          // Keep timestamp ID if subtle crypto is unavailable.
-        }
-        const bytes = await blobToBase64(file);
-        const mimeType = file.type !== "" ? file.type : "audio/wav";
+        const pcm16 = encodePcm16Wav(decoded.channels, decoded.sampleRate);
+        const assetId = await sha256Bytes(pcm16);
+        const base64Bytes = bytesToBase64(pcm16);
+        const facts = {
+          sampleRate: decoded.sampleRate,
+          channels: Math.min(2, decoded.channels.length),
+          durationSeconds: decoded.durationSeconds,
+        };
         const rev = authoritative.revision;
         if (rev === null) {
           ephemeral = { ...ephemeral, status: t("status.action.importedAudioLocal", { name: file.name }) };
@@ -1661,9 +1733,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }
         try {
           const committed = await client.commitEdit(session, {
-            operations: [
-              { type: "asset.put", asset: { assetId, bytes, name: file.name, mimeType } },
-            ],
+            operations: [{
+              type: "asset.put",
+              asset: { assetId, bytes: base64Bytes, name: file.name, mimeType: "audio/wav" },
+            }],
             editId: nextCommandId("import-audio-asset"),
             expectedGraphRevision: rev.graphRevision,
             expectedDefinitionRevision: rev.definitionRevision,
@@ -1673,6 +1746,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
           await reportError(error);
           return;
         }
+        // Keep the decoded facts available for the upcoming drag-in binding.
+        decodedFactsByAsset.set(assetId, facts);
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
@@ -1708,13 +1783,22 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
         applyCommandResult(applied);
 
-        const binding: ProjectSampleBinding = {
-          assetId,
-          name: sample.name,
-          sampleRate: sample.sampleRate ?? 48000,
-          durationSeconds: sample.durationSeconds ?? 1,
-          channels: sample.channels ?? 1,
-        };
+        const decoded = decodedFactsByAsset.get(assetId);
+        const binding: ProjectSampleBinding = decoded !== undefined
+          ? {
+              assetId,
+              name: sample.name,
+              sampleRate: decoded.sampleRate,
+              durationSeconds: decoded.durationSeconds,
+              channels: decoded.channels,
+            }
+          : {
+              assetId,
+              name: sample.name,
+              sampleRate: sample.sampleRate ?? 48000,
+              durationSeconds: sample.durationSeconds ?? 1,
+              channels: sample.channels ?? 1,
+            };
         const rev = authoritative.revision;
         if (rev !== null) {
           try {
