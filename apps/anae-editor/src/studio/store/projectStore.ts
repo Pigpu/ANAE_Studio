@@ -2,6 +2,8 @@ import {
   AneApiError,
   type AneApiClient,
   type CanvasPoint,
+  type CreateProjectRequest,
+  type Endpoint,
   type EventRecord,
   type GraphOperation,
   type GraphPayload,
@@ -9,6 +11,7 @@ import {
   type ModuleDefinition,
   type NodeInstance,
   type ParameterDefinition,
+  type ProjectSummary,
   type Revision,
   type SoundGraph,
 } from "../../../../../packages/anae-api-client/src/index.ts";
@@ -78,6 +81,12 @@ export interface StudioControllerOptions {
   readonly initialLocale?: Locale;
   readonly sha256Hex?: (blob: Blob) => Promise<string>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
+  /**
+   * Create a starter project when `bootstrap()` finds no open session (default
+   * `true`). Fixtures that drive the controller against a fake transport set
+   * this to `false` so bootstrap only loads health/modules.
+   */
+  readonly autoStartProject?: boolean;
 }
 
 export interface StudioController {
@@ -100,6 +109,8 @@ export interface StudioController {
   saveProject(path?: string): Promise<void>;
   reopenProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
+  addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
+  connectPorts(from: Endpoint, to: Endpoint): Promise<void>;
   deleteNodes(nodeIds?: readonly string[]): Promise<void>;
   setNodesLocked(nodeIds: readonly string[], locked: boolean): Promise<void>;
   toggleNodeLock(nodeId: string): Promise<void>;
@@ -142,6 +153,15 @@ function nextConnectionId(current: SoundGraph, extraReserved: ReadonlySet<string
   let index = 1;
   while (existing.has(`wire-${index}`)) index += 1;
   return `wire-${index}`;
+}
+
+function connectionIdBetween(current: SoundGraph, from: Endpoint, to: Endpoint): string {
+  const base = `${from.nodeId}-${to.nodeId}`;
+  const existing = new Set(current.connections.map((connection) => connection.id));
+  if (!existing.has(base)) return base;
+  let index = 1;
+  while (existing.has(`${base}-${index}`)) index += 1;
+  return `${base}-${index}`;
 }
 
 function extractLayoutFromSnapshot(snapshot: unknown): Record<string, CanvasPoint> {
@@ -197,6 +217,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
   const { client, audioHost } = options;
   const sha256Fn = options.sha256Hex ?? defaultSha256Hex;
   const downloadFn = options.downloadBlob;
+  const autoStartProject = options.autoStartProject !== false;
 
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
@@ -369,6 +390,41 @@ export function createStudioController(options: StudioControllerOptions): Studio
     emit();
   }
 
+  function setLocalNodePosition(nodeId: string, position: CanvasPoint): void {
+    ephemeral = {
+      ...ephemeral,
+      localPositions: { ...ephemeral.localPositions, [nodeId]: position },
+      layoutDirty: true,
+    };
+  }
+
+  /**
+   * Best-effort flush of the local canvas layout into the server project
+   * metadata (same `metadata.set` path used before saving). When the transport
+   * does not support document edits the local positions stay dirty so the next
+   * save retries.
+   */
+  async function persistLayoutMetadata(): Promise<void> {
+    const session = authoritative.sessionId;
+    const revision = authoritative.revision;
+    if (!ephemeral.layoutDirty || session === null || revision === null) return;
+    const layout = ephemeral.localPositions;
+    if (Object.keys(layout).length === 0) return;
+    try {
+      const committed = await client.commitEdit(session, {
+        operations: [{ type: "metadata.set", layout }],
+        editId: nextCommandId("layout"),
+        expectedGraphRevision: revision.graphRevision,
+        expectedDefinitionRevision: revision.definitionRevision,
+      });
+      authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+      ephemeral = { ...ephemeral, layoutDirty: false };
+      emit();
+    } catch {
+      // Layout metadata is optional; keep the dirty flag so a later save persists it.
+    }
+  }
+
   function resetSessionState(): void {
     previewController.invalidate();
     eventSubscriber.reset();
@@ -480,6 +536,23 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
+  /** Opens a brand-new server project and mirrors the `createPlainProject` session wiring. */
+  async function createProjectSession(request: CreateProjectRequest): Promise<ProjectSummary> {
+    previewController.invalidate();
+    await closeCurrentSession();
+    resetSessionState();
+
+    const created = await client.createProject(request);
+    eventSubscriber.attach(created.sessionId);
+    authoritative = {
+      ...authoritative,
+      sessionId: created.sessionId,
+      revision: created.revision,
+      projectPath: null,
+    };
+    return created;
+  }
+
   function findFreeInput(
     current: SoundGraph,
     kind: "audio" | "control" | "event",
@@ -564,6 +637,43 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
 
     return { nodeId, operations, note: t("note.addedStandalone") };
+  }
+
+  /** Shared implementation for palette click-add and canvas drag-add (optional world position). */
+  async function addModuleInternal(moduleId: string, position?: CanvasPoint): Promise<void> {
+    await runAction(t("status.action.addingModule", { moduleId }), async () => {
+      const session = authoritative.sessionId;
+      const current = authoritative.graph;
+      if (session === null) throw new Error(t("error.noSession"));
+      if (current === null) throw new Error(t("error.noGraph"));
+      const definition = moduleDefinitionById(moduleId);
+      if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
+
+      const planned = planModuleAdd(definition, current);
+      const applied = await client.applyCommand(session, {
+        operations: planned.operations,
+        commandId: nextCommandId("node-add"),
+        ...expectedRevisionBody(),
+      });
+      // Place the node before publishing the new graph so it renders at the drop point immediately.
+      if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
+      applyCommandResult(applied);
+      if (position !== undefined) await persistLayoutMetadata();
+      animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+      await refreshEvents();
+      ephemeral = {
+        ...ephemeral,
+        selectedNodeId: planned.nodeId,
+        selectedNodeIds: [planned.nodeId],
+        status: t("status.action.addedModule", {
+          nodeId: planned.nodeId,
+          note: planned.note,
+          rev: applied.revision.graphRevision,
+        }),
+      };
+      syncSelectionAndParameter(false);
+      emit();
+    });
   }
 
   async function openPathInternal(path: string, reopened: boolean): Promise<void> {
@@ -750,22 +860,43 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }),
         };
         emit();
+
+        // Studio always boots into a usable project so the draw canvas and preview playback work immediately.
+        if (!autoStartProject) return;
+        if (authoritative.sessionId !== null) return;
+        const created = await createProjectSession({ graphId: "untitled", seed: 42 });
+        const operations: GraphOperation[] = [
+          {
+            type: "node.add",
+            node: {
+              id: "sine-1",
+              moduleId: "anae.sine",
+              moduleVersion: "0.1.0",
+              layerId: "main",
+              parameters: { frequency: 220 },
+            },
+          },
+          { type: "output.set", output: { nodeId: "sine-1", portId: "audioOut" } },
+        ];
+        const applied = await client.applyCommand(created.sessionId, {
+          operations,
+          commandId: nextCommandId("startup"),
+          expectedRevision: created.revision.graphRevision,
+        });
+        setLocalNodePosition("sine-1", { x: 280, y: 240 });
+        applyCommandResult(applied);
+        await persistLayoutMetadata();
+        await refreshEvents();
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.createdPlain", { rev: applied.revision.graphRevision }),
+        };
+        emit();
       });
     },
     async createPlainProject(): Promise<void> {
       await runAction(t("status.action.creatingPlain"), async () => {
-        previewController.invalidate();
-        await closeCurrentSession();
-        resetSessionState();
-
-        const created = await client.createProject({ graphId: "migration-plain", seed: 42 });
-        eventSubscriber.attach(created.sessionId);
-        authoritative = {
-          ...authoritative,
-          sessionId: created.sessionId,
-          revision: created.revision,
-          projectPath: null,
-        };
+        const created = await createProjectSession({ graphId: "migration-plain", seed: 42 });
 
         const operations: GraphOperation[] = [
           {
@@ -825,20 +956,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const targetPath = pathOverride ?? authoritative.projectPath ?? PLAIN_PROJECT_PATH;
 
         // Flush custom dragged canvas layout into project metadata before writing to disk.
-        if (ephemeral.layoutDirty && Object.keys(ephemeral.localPositions).length > 0 && authoritative.revision !== null) {
-          try {
-            const committed = await client.commitEdit(session, {
-              operations: [{ type: "metadata.set", layout: ephemeral.localPositions }],
-              editId: nextCommandId("layout-save"),
-              expectedGraphRevision: authoritative.revision.graphRevision,
-              expectedDefinitionRevision: authoritative.revision.definitionRevision,
-            });
-            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-            ephemeral = { ...ephemeral, layoutDirty: false };
-          } catch {
-            // Do not block saving audio graph if metadata commit is unsupported by a fake transport.
-          }
-        }
+        await persistLayoutMetadata();
 
         const saved = await client.save(session, { path: targetPath });
         authoritative = {
@@ -867,34 +985,51 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async addModule(moduleId: string): Promise<void> {
-      await runAction(t("status.action.addingModule", { moduleId }), async () => {
-        const session = authoritative.sessionId;
-        const current = authoritative.graph;
-        if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
-        const definition = moduleDefinitionById(moduleId);
-        if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
+      await addModuleInternal(moduleId);
+    },
+    async addModuleAt(moduleId: string, position: CanvasPoint): Promise<void> {
+      await addModuleInternal(moduleId, position);
+    },
+    async connectPorts(from: Endpoint, to: Endpoint): Promise<void> {
+      const current = authoritative.graph;
+      if (authoritative.sessionId === null) {
+        await reportError(new Error(t("error.noSession")));
+        return;
+      }
+      if (current === null) {
+        await reportError(new Error(t("error.noGraph")));
+        return;
+      }
+      // Reject self-loops, same-port wires and duplicate connections before touching the server.
+      if (from.nodeId === to.nodeId || from.portId === to.portId) return;
+      const duplicate = current.connections.some(
+        (connection) =>
+          connection.from.nodeId === from.nodeId &&
+          connection.from.portId === from.portId &&
+          connection.to.nodeId === to.nodeId &&
+          connection.to.portId === to.portId,
+      );
+      if (duplicate) return;
 
-        const planned = planModuleAdd(definition, current);
+      await runAction(t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }), async () => {
+        const session = authoritative.sessionId;
+        if (session === null) throw new Error(t("error.noSession"));
         const applied = await client.applyCommand(session, {
-          operations: planned.operations,
-          commandId: nextCommandId("node-add"),
-          ...expectedRevisionBody(),
+          operations: [
+            {
+              type: "connection.add",
+              connection: { id: connectionIdBetween(current, from, to), from, to },
+            },
+          ],
+          commandId: nextCommandId("connection-add"),
+          expectedRevision: current.revision,
         });
         applyCommandResult(applied);
-        animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
-          selectedNodeId: planned.nodeId,
-          selectedNodeIds: [planned.nodeId],
-          status: t("status.action.addedModule", {
-            nodeId: planned.nodeId,
-            note: planned.note,
-            rev: applied.revision.graphRevision,
-          }),
+          status: t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }),
         };
-        syncSelectionAndParameter(false);
         emit();
       });
     },

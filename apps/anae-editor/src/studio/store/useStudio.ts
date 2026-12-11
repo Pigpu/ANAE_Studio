@@ -225,6 +225,12 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     reopenProject: () => void controller.reopenProject(),
     importAudioFile: (file: File) => void controller.importAudioFile(file),
     addModule: (moduleId: string) => void controller.addModule(moduleId),
+    addModuleAt: (moduleId: string, position: { readonly x: number; readonly y: number }) =>
+      void controller.addModuleAt(moduleId, position),
+    connectPorts: (
+      from: { readonly nodeId: string; readonly portId: string },
+      to: { readonly nodeId: string; readonly portId: string },
+    ) => void controller.connectPorts(from, to),
     deleteNodes: (nodeIds?: readonly string[]) => void controller.deleteNodes(nodeIds),
     setNodesLocked: (nodeIds: readonly string[], locked: boolean) => void controller.setNodesLocked(nodeIds, locked),
     toggleNodeLock: (nodeId: string) => void controller.toggleNodeLock(nodeId),

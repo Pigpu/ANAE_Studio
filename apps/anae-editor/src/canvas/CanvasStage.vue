@@ -95,6 +95,8 @@ const emit = defineEmits<{
     e: "trigger-agent-preview",
     payload: { prompt: string; attachments: readonly AgentAttachment[]; origin?: ActionButtonClickPayload },
   ): void;
+  (e: "connect-ports", payload: { from: { nodeId: string; portId: string }; to: { nodeId: string; portId: string } }): void;
+  (e: "add-node-at", payload: { moduleId: string; x: number; y: number }): void;
 }>();
 
 const promptDraft = ref("");
@@ -176,6 +178,37 @@ interface WireView {
   readonly d: string;
   readonly kind: "audio" | "control" | "event";
 }
+
+// Drag-to-connect state: one port dot is being wired to a target port
+interface PortDragState {
+  readonly pointerId: number;
+  readonly nodeId: string;
+  readonly portId: string;
+  readonly direction: "in" | "out";
+  readonly kind: "audio" | "control" | "event";
+  readonly origin: Point;
+}
+
+interface WirePreview {
+  readonly origin: Point;
+  readonly pointer: Point;
+  readonly kind: "audio" | "control" | "event";
+}
+
+let portDragState: PortDragState | null = null;
+const wirePreview = ref<WirePreview | null>(null);
+const dragOverCanvas = ref(false);
+
+const MODULE_DRAG_MIME = "text/x-anae-module";
+
+const wirePreviewPath = computed<{ readonly d: string; readonly kind: WireView["kind"] } | null>(() => {
+  const preview = wirePreview.value;
+  if (preview === null) return null;
+  return {
+    d: buildBezierWirePath(preview.origin.x, preview.origin.y, preview.pointer.x, preview.pointer.y),
+    kind: preview.kind,
+  };
+});
 
 const leanOriginStyle = computed(() => {
   const origin = props.auraOrigin;
@@ -489,8 +522,8 @@ function onViewportPointerDown(e: PointerEvent): void {
   const vp = viewportRef.value;
   if (vp === null) return;
 
-  // Middle mouse button (button === 1) OR Space + Left button -> pan canvas anywhere!
-  if (e.button === 1 || (e.button === 0 && spaceHeld.value)) {
+  // Middle (button === 1), right (button === 2) or Space + Left button -> pan canvas anywhere!
+  if (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeld.value)) {
     e.preventDefault();
     vp.setPointerCapture(e.pointerId);
     isPanning.value = true;
@@ -518,9 +551,85 @@ function onViewportPointerDown(e: PointerEvent): void {
   }
 }
 
+/* ── Port Drag-to-Connect (Output -> Input / Input -> Output) ── */
+function onPortPointerDown(
+  nodeView: NodeView,
+  port: PortDefinition,
+  direction: "in" | "out",
+  index: number,
+  e: PointerEvent,
+): void {
+  if (props.canvasMode !== "draw") return;
+  // Middle / right / Space+drag keep panning the canvas instead of starting a wire
+  if (e.button !== 0 || spaceHeld.value) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+
+  const vp = viewportRef.value;
+  const origin: Point = {
+    x: direction === "out" ? nodeView.x + NODE_WIDTH : nodeView.x,
+    y: nodeView.y + portCenter(index),
+  };
+  portDragState = {
+    pointerId: e.pointerId,
+    nodeId: nodeView.id,
+    portId: port.id,
+    direction,
+    kind: port.kind,
+    origin,
+  };
+  wirePreview.value = {
+    origin,
+    pointer: screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value),
+    kind: port.kind,
+  };
+  if (vp !== null) {
+    vp.setPointerCapture(e.pointerId);
+  }
+}
+
+function resolveConnectTarget(e: PointerEvent, drag: PortDragState): { nodeId: string; portId: string } | null {
+  const target: Element | null =
+    document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-port-node-id]") ?? null;
+  if (target === null) return null;
+
+  const nodeId = target.getAttribute("data-port-node-id");
+  const portId = target.getAttribute("data-port-port-id");
+  const direction = target.getAttribute("data-port-direction");
+  const kind = target.getAttribute("data-port-kind");
+  if (nodeId === null || portId === null) return null;
+
+  // Only the opposite direction and the same signal kind can be connected
+  const targetDirection = drag.direction === "out" ? "in" : "out";
+  if (direction !== targetDirection || kind !== drag.kind) return null;
+  if (nodeId === drag.nodeId && portId === drag.portId) return null;
+
+  return { nodeId, portId };
+}
+
+function cancelPortDrag(): void {
+  const vp = viewportRef.value;
+  if (portDragState !== null && vp !== null && vp.hasPointerCapture(portDragState.pointerId)) {
+    vp.releasePointerCapture(portDragState.pointerId);
+  }
+  portDragState = null;
+  wirePreview.value = null;
+}
+
 function onViewportPointerMove(e: PointerEvent): void {
   const origin = viewportOrigin();
-  lastPointerWorld.value = screenToWorld({ x: e.clientX, y: e.clientY }, origin, view.value);
+  const pointerWorld = screenToWorld({ x: e.clientX, y: e.clientY }, origin, view.value);
+  lastPointerWorld.value = pointerWorld;
+
+  if (portDragState !== null && e.pointerId === portDragState.pointerId) {
+    wirePreview.value = {
+      origin: portDragState.origin,
+      pointer: pointerWorld,
+      kind: portDragState.kind,
+    };
+    return;
+  }
 
   if (panState !== null && e.pointerId === panState.pointerId) {
     view.value = {
@@ -585,6 +694,26 @@ function onViewportPointerMove(e: PointerEvent): void {
 function finishViewportPointer(e: PointerEvent): void {
   const vp = viewportRef.value;
 
+  if (portDragState !== null && e.pointerId === portDragState.pointerId) {
+    const drag = portDragState;
+    portDragState = null;
+    wirePreview.value = null;
+    if (vp !== null && vp.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
+    // pointercancel (e.g. OS gesture interruption) must cancel cleanly without connecting
+    if (e.type !== "pointercancel") {
+      const target = resolveConnectTarget(e, drag);
+      if (target !== null) {
+        const source = { nodeId: drag.nodeId, portId: drag.portId };
+        if (drag.direction === "out") {
+          emit("connect-ports", { from: source, to: target });
+        } else {
+          emit("connect-ports", { from: target, to: source });
+        }
+      }
+    }
+    return;
+  }
+
   if (panState !== null && e.pointerId === panState.pointerId) {
     panState = null;
     isPanning.value = false;
@@ -609,10 +738,50 @@ function finishViewportPointer(e: PointerEvent): void {
   }
 }
 
+/* ── Palette Module Drag & Drop (add a module where it is dropped) ── */
+function onViewportDragOver(e: DragEvent): void {
+  const transfer = e.dataTransfer;
+  if (transfer === null) return;
+  transfer.dropEffect = "copy";
+  if (transfer.types.includes(MODULE_DRAG_MIME)) {
+    dragOverCanvas.value = true;
+  }
+}
+
+function onViewportDragEnter(e: DragEvent): void {
+  if (e.dataTransfer?.types.includes(MODULE_DRAG_MIME) ?? false) {
+    dragOverCanvas.value = true;
+  }
+}
+
+function onViewportDragLeave(e: DragEvent): void {
+  const related = e.relatedTarget;
+  const vp = viewportRef.value;
+  // Moving between children of the viewport is not actually leaving it
+  if (vp !== null && related instanceof Node && vp.contains(related)) return;
+  dragOverCanvas.value = false;
+}
+
+function onViewportDrop(e: DragEvent): void {
+  dragOverCanvas.value = false;
+  const transfer = e.dataTransfer;
+  if (transfer === null) return;
+  const moduleId = transfer.getData(MODULE_DRAG_MIME);
+  if (moduleId === "") return;
+
+  const world = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
+  emit("add-node-at", {
+    moduleId,
+    x: Math.round(world.x - 40),
+    y: Math.round(world.y - 20),
+  });
+}
+
 /* ── Node Card Pointer Interaction (Select, Multi-Select, Drag) ── */
 function onNodePointerDown(nodeView: NodeView, e: PointerEvent): void {
-  // Middle mouse button or Space+drag always pans canvas instead of dragging node
-  if (e.button === 1 || spaceHeld.value) return;
+  // Middle / right mouse button or Space+drag pan the canvas instead of dragging the node
+  // (the event bubbles up to the viewport pan handler).
+  if (e.button === 1 || e.button === 2 || spaceHeld.value) return;
   if (e.button !== 0) return;
 
   e.stopPropagation();
@@ -744,7 +913,12 @@ function onWindowKeyDown(e: KeyboardEvent): void {
   }
 
   if (e.key === "Escape") {
-    emit("clear-selection");
+    // Cancel an in-flight wire drag first; a second Esc clears the selection as before
+    if (portDragState !== null) {
+      cancelPortDrag();
+    } else {
+      emit("clear-selection");
+    }
     return;
   }
 
@@ -955,6 +1129,7 @@ onBeforeUnmount(() => {
             panning: isPanning,
             'space-pan': spaceHeld && !isPanning,
             'agent-active': agentPhase === 'working' || agentPhase === 'activating',
+            'drop-target': dragOverCanvas,
           }"
           :style="viewportBgStyle"
           @wheel="onViewportWheel"
@@ -963,6 +1138,11 @@ onBeforeUnmount(() => {
           @pointerup="finishViewportPointer"
           @pointercancel="finishViewportPointer"
           @auxclick.prevent
+          @contextmenu.prevent
+          @dragover.prevent="onViewportDragOver"
+          @dragenter="onViewportDragEnter"
+          @dragleave="onViewportDragLeave"
+          @drop.prevent="onViewportDrop"
         >
           <!-- Infinite World Layer (Transformed by Pan & Zoom) -->
           <div class="canvas-world" :style="worldTransformStyle">
@@ -981,6 +1161,12 @@ onBeforeUnmount(() => {
                 :d="wire.d"
                 class="wire-path"
                 :class="`kind-${wire.kind}`"
+              />
+              <path
+                v-if="wirePreviewPath !== null"
+                :d="wirePreviewPath.d"
+                class="wire-preview"
+                :class="`kind-${wirePreviewPath.kind}`"
               />
             </svg>
 
@@ -1071,6 +1257,11 @@ onBeforeUnmount(() => {
                 :class="`kind-${port.kind}`"
                 :style="{ top: `${portTop(index)}px` }"
                 :title="t('canvas.portIn', { portId: port.id, kind: port.kind })"
+                :data-port-node-id="nodeView.id"
+                :data-port-port-id="port.id"
+                data-port-direction="in"
+                :data-port-kind="port.kind"
+                @pointerdown="onPortPointerDown(nodeView, port, 'in', index, $event)"
               ></span>
 
               <span
@@ -1080,6 +1271,11 @@ onBeforeUnmount(() => {
                 :class="`kind-${port.kind}`"
                 :style="{ top: `${portTop(index)}px` }"
                 :title="t('canvas.portOut', { portId: port.id, kind: port.kind })"
+                :data-port-node-id="nodeView.id"
+                :data-port-port-id="port.id"
+                data-port-direction="out"
+                :data-port-kind="port.kind"
+                @pointerdown="onPortPointerDown(nodeView, port, 'out', index, $event)"
               ></span>
 
               <!-- Inline Parameter Controls (Liquid Glass Slider + Exact Numeric Input) -->
@@ -1516,6 +1712,10 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
+.canvas-viewport.drop-target {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--anae-accent-primary) 55%, transparent);
+}
+
 .canvas-world {
   position: absolute;
   left: 0;
@@ -1562,6 +1762,25 @@ onBeforeUnmount(() => {
 }
 
 .wire-path.kind-event {
+  stroke: var(--anae-signal-event);
+}
+
+/* Dashed preview wire while dragging from a port dot */
+.wire-preview {
+  fill: none;
+  stroke: var(--anae-signal-audio);
+  stroke-width: 2;
+  stroke-dasharray: 7 5;
+  stroke-linecap: round;
+  stroke-opacity: 0.9;
+  pointer-events: none;
+}
+
+.wire-preview.kind-control {
+  stroke: var(--anae-signal-control);
+}
+
+.wire-preview.kind-event {
   stroke: var(--anae-signal-event);
 }
 
@@ -1786,7 +2005,16 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--anae-signal-audio);
   box-shadow: 0 0 10px color-mix(in srgb, var(--anae-signal-audio) 75%, transparent);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+/* Generous invisible hit area so tiny port dots are easy to grab */
+.node-port::before {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
 }
 
 .node-port.out {

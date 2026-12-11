@@ -85,6 +85,8 @@ const {
   saveProjectAs,
   importAudioFile,
   addModule,
+  addModuleAt,
+  connectPorts,
   deleteNodes,
   setNodesLocked,
   toggleNodeLock,
@@ -963,6 +965,8 @@ function onBottomTabSelect(id: string): void {
           @copy-selection="copySelectedNodes"
           @paste-selection="pasteClipboard"
           @undo="undoLastCommand"
+          @connect-ports="(payload) => studio.connectPorts(payload.from, payload.to)"
+          @add-node-at="(payload) => studio.addModuleAt(payload.moduleId, { x: payload.x, y: payload.y })"
           @update:canvas-mode="onCanvasModeChange"
           @trigger-agent-preview="triggerAgentFxPreview"
         />

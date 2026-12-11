@@ -335,7 +335,7 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
     stopAndRelease() {},
   };
 
-  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost, autoStartProject: false });
   await store.bootstrap();
   await store.openProjectPath("plain.soundgraph.json");
   assert.equal(store.snapshot().authoritative.revision?.graphRevision, 1);
@@ -703,7 +703,7 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
     stopAndRelease() {},
   };
 
-  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost });
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost, autoStartProject: false });
   await store.bootstrap();
   await store.openProjectPath("plain.soundgraph.json");
 
