@@ -40,6 +40,14 @@ export interface ProjectSample {
   readonly channels: number | null;
 }
 
+export interface ProjectSampleBinding {
+  readonly assetId: string;
+  readonly name: string;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly channels: number;
+}
+
 export interface MonitorState {
   readonly wav: Blob | null;
   readonly sha256: string;
@@ -57,6 +65,7 @@ export interface AuthoritativeState {
   readonly projectPath: string | null;
   readonly diagnosticsCount: number;
   readonly samples: readonly ProjectSample[];
+  readonly sampleBindings: Readonly<Record<string, ProjectSampleBinding>>;
 }
 
 /** Layer 2: High-frequency local interactive state (does not mutate server graph). */
@@ -259,6 +268,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     projectPath: null,
     diagnosticsCount: 0,
     samples: [],
+    sampleBindings: {},
   };
 
   let monitor: MonitorState = {
@@ -526,10 +536,34 @@ export function createStudioController(options: StudioControllerOptions): Studio
     if (session === null) return;
     try {
       const info = await client.project(session);
-      const samples = (info.samples ?? []) as readonly Record<string, unknown>[];
+      const rawSamples = info.samples as unknown;
+      const container = (
+        rawSamples !== null && typeof rawSamples === "object" && !Array.isArray(rawSamples)
+          ? rawSamples
+          : {}
+      ) as { readonly assets?: readonly Record<string, unknown>[] };
+      const assets = Array.isArray(rawSamples)
+        ? (rawSamples as readonly Record<string, unknown>[])
+        : (container.assets ?? []);
+      const snapshot = info.snapshot as unknown as {
+        readonly metadata?: { readonly sampleBindings?: Readonly<Record<string, Record<string, unknown>>> };
+      } | undefined;
+      const rawBindings = snapshot?.metadata?.sampleBindings ?? {};
+      const bindings: Record<string, ProjectSampleBinding> = {};
+      for (const [nodeId, binding] of Object.entries(rawBindings)) {
+        if (binding === null || typeof binding !== "object") continue;
+        bindings[nodeId] = {
+          assetId: String(binding["assetId"] ?? ""),
+          name: String(binding["name"] ?? "sample"),
+          sampleRate: typeof binding["sampleRate"] === "number" ? binding["sampleRate"] : 48000,
+          durationSeconds: typeof binding["durationSeconds"] === "number" ? binding["durationSeconds"] : 1,
+          channels: typeof binding["channels"] === "number" ? binding["channels"] : 1,
+        };
+      }
       authoritative = {
         ...authoritative,
-        samples: samples.map((sample) => ({
+        sampleBindings: bindings,
+        samples: assets.map((sample) => ({
           assetId: String(sample["assetId"] ?? ""),
           name: String(sample["name"] ?? "sample"),
           mimeType: typeof sample["mimeType"] === "string" ? sample["mimeType"] : null,
@@ -541,6 +575,36 @@ export function createStudioController(options: StudioControllerOptions): Studio
       emit();
     } catch {
       // Sample listing is best-effort; the editor keeps working without it.
+    }
+  }
+
+  /** Decode a browser file to the metadata the v4 sample binding requires. */
+  async function decodeAudioFacts(
+    file: File,
+  ): Promise<{ sampleRate: number; channels: number; durationSeconds: number } | null> {
+    try {
+      const ctor = window.AudioContext
+        ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (ctor === undefined) return null;
+      const context = new ctor();
+      try {
+        const buffer = await context.decodeAudioData(await file.arrayBuffer());
+        const sampleRate = buffer.sampleRate;
+        const channels = buffer.numberOfChannels;
+        const durationSeconds = buffer.duration;
+        if (
+          !Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000
+          || !Number.isInteger(channels) || channels < 1 || channels > 8
+          || !Number.isFinite(durationSeconds) || durationSeconds <= 0
+        ) {
+          return null;
+        }
+        return { sampleRate, channels, durationSeconds };
+      } finally {
+        void context.close();
+      }
+    } catch {
+      return null;
     }
   }
 
@@ -1364,9 +1428,20 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.undoing"), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const undone = await client.undo(session);
+        let undone;
+        try {
+          undone = await client.undo(session);
+        } catch (error) {
+          if (error instanceof AneApiError && (error.status === 404 || error.code === "NOT_FOUND")) {
+            ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
+            emit();
+            return;
+          }
+          throw error;
+        }
         applyCommandResult(undone);
         await refreshEvents();
+        await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.undone", { rev: undone.revision.graphRevision }),
@@ -1381,6 +1456,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (session === null) throw new Error(t("error.noSession"));
         if (current === null) throw new Error(t("error.noGraph"));
 
+        const facts = await decodeAudioFacts(file);
+        if (facts === null) {
+          ephemeral = { ...ephemeral, status: t("status.action.importedAudioLocal", { name: file.name }) };
+          emit();
+          return;
+        }
+
         let assetId = `asset-${Date.now()}`;
         try {
           assetId = await sha256Fn(file);
@@ -1388,67 +1470,79 @@ export function createStudioController(options: StudioControllerOptions): Studio
           // Keep timestamp ID if subtle crypto is unavailable.
         }
         const bytes = await blobToBase64(file);
-        const ext = file.name.split(".").pop()?.toLowerCase() ?? "wav";
+        const mimeType = file.type !== "" ? file.type : "audio/wav";
         const sampleDef = moduleDefinitionById("anae.sample-player");
-
-        let createdNodeId: string | null = null;
-        if (sampleDef !== undefined) {
-          const planned = planModuleAdd(sampleDef, current);
-          const applied = await client.applyCommand(session, {
-            operations: planned.operations,
-            commandId: nextCommandId("import-audio-node"),
-            ...expectedRevisionBody(),
-          });
-          applyCommandResult(applied);
-          createdNodeId = planned.nodeId;
-          animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
+        if (sampleDef === undefined) {
+          ephemeral = { ...ephemeral, status: t("status.action.importedAudioLocal", { name: file.name }) };
+          emit();
+          return;
         }
 
+        const planned = planModuleAdd(sampleDef, current);
+        const applied = await client.applyCommand(session, {
+          operations: planned.operations,
+          commandId: nextCommandId("import-audio-node"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        const createdNodeId = planned.nodeId;
+
+        const binding: ProjectSampleBinding = {
+          assetId,
+          name: file.name,
+          sampleRate: facts.sampleRate,
+          durationSeconds: facts.durationSeconds,
+          channels: facts.channels,
+        };
         const rev = authoritative.revision;
         let embeddedOk = false;
         if (rev !== null) {
           try {
-            const editOps = [
-              {
-                type: "asset.put" as const,
-                asset: { assetId, bytes, name: file.name, format: ext },
-              },
-              ...(createdNodeId === null
-                ? []
-                : [
-                    {
-                      type: "metadata.set" as const,
-                      sampleBindings: { [createdNodeId]: { assetId, name: file.name } },
-                    },
-                  ]),
-            ];
             const committed = await client.commitEdit(session, {
-              operations: editOps,
+              operations: [
+                { type: "asset.put", asset: { assetId, bytes, name: file.name, mimeType } },
+                {
+                  type: "metadata.set",
+                  sampleBindings: { ...authoritative.sampleBindings, [createdNodeId]: binding },
+                },
+              ],
               editId: nextCommandId("import-audio-asset"),
               expectedGraphRevision: rev.graphRevision,
               expectedDefinitionRevision: rev.definitionRevision,
             });
             authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
             embeddedOk = true;
-          } catch {
-            // Non-WAV or restricted asset payload still keeps the sample-player node ready.
+          } catch (error) {
+            // Never leave a sample-player node without material: roll the node back.
+            try {
+              const rolled = await client.applyCommand(session, {
+                operations: [{ type: "node.remove", nodeId: createdNodeId }],
+                commandId: nextCommandId("import-audio-rollback"),
+                ...expectedRevisionBody(),
+              });
+              applyCommandResult(rolled);
+            } catch {
+              // Rollback is best-effort; the error below still reports the import failure.
+            }
+            await reportError(error);
           }
         }
 
-        await refreshEvents();
+        animation = { ...animation, highlightedNodeIds: embeddedOk ? [createdNodeId] : [] };
         ephemeral = {
           ...ephemeral,
-          ...(createdNodeId === null ? {} : { selectedNodeId: createdNodeId, selectedNodeIds: [createdNodeId] }),
-          status:
-            embeddedOk && authoritative.revision !== null
-              ? t("status.action.importedAudio", {
-                  name: file.name,
-                  rev: authoritative.revision.graphRevision,
-                })
-              : t("status.action.importedAudioLocal", { name: file.name }),
+          ...(embeddedOk ? { selectedNodeId: createdNodeId, selectedNodeIds: [createdNodeId] } : {}),
+          status: embeddedOk && authoritative.revision !== null
+            ? t("status.action.importedAudio", {
+                name: file.name,
+                rev: authoritative.revision.graphRevision,
+              })
+            : t("status.action.importedAudioLocal", { name: file.name }),
         };
         syncSelectionAndParameter(false);
         emit();
+        await refreshEvents();
+        await refreshSamplesInternal();
       });
     },
     async refreshSamples(): Promise<void> {
@@ -1461,9 +1555,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (session === null) throw new Error(t("error.noSession"));
         if (current === null) throw new Error(t("error.noGraph"));
         const sampleDef = moduleDefinitionById("anae.sample-player");
+        const sample = authoritative.samples.find((item) => item.assetId === assetId);
         if (sampleDef === undefined) {
           throw new Error(t("error.moduleMissing", { moduleId: "anae.sample-player" }));
         }
+        if (sample === undefined) throw new Error(t("error.notFound", { name }));
+
         const planned = planModuleAdd(sampleDef, current);
         const applied = await client.applyCommand(session, {
           operations: planned.operations,
@@ -1471,18 +1568,44 @@ export function createStudioController(options: StudioControllerOptions): Studio
           ...expectedRevisionBody(),
         });
         applyCommandResult(applied);
+
+        const binding: ProjectSampleBinding = {
+          assetId,
+          name: sample.name,
+          sampleRate: sample.sampleRate ?? 48000,
+          durationSeconds: sample.durationSeconds ?? 1,
+          channels: sample.channels ?? 1,
+        };
         const rev = authoritative.revision;
         if (rev !== null) {
-          const committed = await client.commitEdit(session, {
-            operations: [
-              { type: "metadata.set", sampleBindings: { [planned.nodeId]: { assetId, name } } },
-            ],
-            editId: nextCommandId("sample-binding"),
-            expectedGraphRevision: rev.graphRevision,
-            expectedDefinitionRevision: rev.definitionRevision,
-          });
-          authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+          try {
+            const committed = await client.commitEdit(session, {
+              operations: [
+                {
+                  type: "metadata.set",
+                  sampleBindings: { ...authoritative.sampleBindings, [planned.nodeId]: binding },
+                },
+              ],
+              editId: nextCommandId("sample-binding"),
+              expectedGraphRevision: rev.graphRevision,
+              expectedDefinitionRevision: rev.definitionRevision,
+            });
+            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+          } catch (error) {
+            try {
+              const rolled = await client.applyCommand(session, {
+                operations: [{ type: "node.remove", nodeId: planned.nodeId }],
+                commandId: nextCommandId("sample-binding-rollback"),
+                ...expectedRevisionBody(),
+              });
+              applyCommandResult(rolled);
+            } catch {
+              // Rollback is best-effort.
+            }
+            throw error;
+          }
         }
+
         animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
         ephemeral = {
           ...ephemeral,

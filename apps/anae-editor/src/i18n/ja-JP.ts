@@ -236,6 +236,8 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "error.missingAudioElement": "音声再生要素が見つかりません。",
   "error.shaMismatch": "チェックサム不一致（{local} / {remote}）。",
 
+  "status.nothingToUndo": "元に戻せる操作がありません。",
+  "error.notFound": "見つかりません：{name}",
   "status.triggerAdded": "トリガーを追加：{nodeId}.{portId} @ {seconds} 秒",
   "status.layerAdded": "レイヤー「{name}」を追加しました。",
   "samples.import": "オーディオを取り込む",

@@ -803,6 +803,9 @@ function finishViewportPointer(e: PointerEvent): void {
     if (e.type !== "pointercancel") {
       const target = resolveConnectTarget(e, drag);
       if (target !== null) {
+        // Freeze the current on-screen layout before the graph changes so the
+        // auto-layout pass cannot move nodes when a connection is added.
+        emit("update-positions", { ...resolvedPositions.value });
         const source = { nodeId: drag.nodeId, portId: drag.portId };
         // Wiring into the terminal output node sets the project output instead of
         // creating a graph connection (the output node is not a graph node).
@@ -986,7 +989,12 @@ const selectedNodePickerLabel = computed(() => {
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type;
+    // Number/range controls carry no text-edit undo; canvas shortcuts keep working.
+    return type !== "number" && type !== "range";
+  }
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
   return target.isContentEditable;
 }
 

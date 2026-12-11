@@ -236,6 +236,8 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "error.missingAudioElement": "Preview player missing.",
   "error.shaMismatch": "Checksum mismatch ({local} / {remote}).",
 
+  "status.nothingToUndo": "Nothing to undo.",
+  "error.notFound": "Not found: {name}.",
   "status.triggerAdded": "Trigger added: {nodeId}.{portId} @ {seconds}s.",
   "status.layerAdded": "Layer \u201c{name}\u201d added.",
   "samples.import": "Import audio",

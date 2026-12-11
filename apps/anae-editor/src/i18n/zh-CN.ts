@@ -234,6 +234,8 @@ export const zhCN = {
   "error.missingAudioElement": "缺少音频播放组件。",
   "error.shaMismatch": "音频文件校验不一致（{local} / {remote}）。",
 
+  "status.nothingToUndo": "没有可撤销的操作。",
+  "error.notFound": "找不到「{name}」。",
   "status.triggerAdded": "已添加触发器 {nodeId}.{portId} @ {seconds} 秒。",
   "status.layerAdded": "已新增声层「{name}」。",
   "samples.import": "导入音频",
