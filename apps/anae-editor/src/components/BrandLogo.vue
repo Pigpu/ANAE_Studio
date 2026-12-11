@@ -41,14 +41,26 @@ withDefaults(
 
 .logo-anae {
   fill: #da0201;
+  transition: fill 0.18s ease, filter 0.18s ease;
 }
 
 .logo-studio {
   fill: #454545;
-  transition: fill 0.18s ease;
+  paint-order: stroke fill;
+  stroke: transparent;
+  stroke-width: 0;
+  stroke-linejoin: round;
+  transition: fill 0.18s ease, stroke 0.18s ease;
+}
+
+:global([data-theme="dark"]) .logo-anae {
+  fill: #ff3b30;
+  filter: drop-shadow(0 0 8px rgba(255, 59, 48, 0.3));
 }
 
 :global([data-theme="dark"]) .logo-studio {
-  fill: #e6e8ee;
+  fill: #f8fafc;
+  stroke: rgba(10, 12, 18, 0.85);
+  stroke-width: 18px;
 }
 </style>

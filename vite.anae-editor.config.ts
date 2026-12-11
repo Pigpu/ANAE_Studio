@@ -45,6 +45,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         migration: "index.html",
+        pythonSdk: "python-sdk.html",
       },
     },
   },
