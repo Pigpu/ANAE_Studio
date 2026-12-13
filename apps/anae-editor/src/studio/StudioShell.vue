@@ -1287,6 +1287,15 @@ function onBottomTabSelect(id: string): void {
         <span class="status-label">{{ t("status.label.sha") }}</span>
         <code id="wav-sha">{{ snapshot.ephemeral.lastWavSha === "" ? "–" : snapshot.ephemeral.lastWavSha }}</code>
       </span>
+      <button
+        v-if="snapshot.ephemeral.syncState === 'outOfSync'"
+        id="resync"
+        class="status-resync"
+        type="button"
+        @click="studio.resyncProject()"
+      >
+        {{ t("action.resync") }}
+      </button>
       <span v-if="snapshot.ephemeral.error" id="error" class="status-error">
         {{ snapshot.ephemeral.error }}
       </span>
@@ -1697,6 +1706,23 @@ function onBottomTabSelect(id: string): void {
 
 .status-error-empty {
   display: none;
+}
+
+.status-resync {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--anae-accent-danger);
+  border-radius: var(--anae-radius-pill);
+  background: var(--anae-accent-danger-bg);
+  color: var(--anae-accent-danger);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-resync:hover {
+  background: var(--anae-accent-danger);
+  color: var(--anae-text-inverse);
 }
 
 @media (max-width: 1280px) {

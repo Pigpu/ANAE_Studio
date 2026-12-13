@@ -1,119 +1,151 @@
-"""Render-quality analysis for the seven acceptance projects (M2.5-10i)."""
+"""Render-quality analysis of the real Studio downloads (M2.5-10k-02).
+
+The analysis now reads the WAV file the Studio actually exported, validates its
+window (frames/channels) and SHA-256 against an independent render with the same
+parameters, and only then computes metrics. Float and integer metrics therefore
+describe the same audio.
+
+Usage::
+
+    .venv/Scripts/python.exe -B scripts/analyze-render-quality.py \
+        --records work/m2-5-closeout/10k/three-entry \
+        --downloads work/m2-5-closeout/10k/three-entry/browser/downloads \
+        --out work/m2-5-closeout/10k/audio/quality.json
+"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import math
-import struct
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packages" / "anae-core" / "python"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import anae  # noqa: E402
 
+import wav_metrics  # noqa: E402
 
-def analyze_samples(samples: List[float], channels: int, sample_rate: int) -> Dict[str, Any]:
-    total = len(samples)
-    if total == 0:
-        return {"frames": 0, "channels": channels, "silent": True}
-    finite = [value for value in samples if math.isfinite(value)]
-    non_finite = total - len(finite)
-    peak = max(abs(value) for value in finite) if finite else 0.0
-    full_scale = sum(1 for value in finite if abs(value) >= 1.0)
-    longest_run = 0
-    current_run = 0
-    for value in finite:
-        if abs(value) >= 1.0:
-            current_run += 1
-            longest_run = max(longest_run, current_run)
-        else:
-            current_run = 0
-    frames = total // channels
-    dc = []
-    rms_channels = []
-    for channel in range(channels):
-        values = finite[channel::channels]
-        dc.append(round(sum(values) / len(values), 6) if values else 0.0)
-        rms_channels.append(round(math.sqrt(sum(value * value for value in values) / len(values)), 6)
-                          if values else 0.0)
-    rms = math.sqrt(sum(value * value for value in finite) / len(finite)) if finite else 0.0
-    silent = sum(1 for value in finite if abs(value) <= 1e-5)
+
+def render_reading(path: Path, options: Mapping[str, Any]) -> Dict[str, Any]:
+    """One independent render through the SDK with the recorded parameters."""
+
+    project = anae.open(path)
+    try:
+        audio = project.render(
+            duration_seconds=options["durationSeconds"],
+            sample_rate=options["sampleRate"],
+            channels=options["channels"],
+            seed=options["seed"],
+            block_frames=options["blockFrames"],
+        )
+        second = project.render(
+            duration_seconds=options["durationSeconds"],
+            sample_rate=options["sampleRate"],
+            channels=options["channels"],
+            seed=options["seed"],
+            block_frames=options["blockFrames"],
+        )
+        samples = list(audio.samples)
+        return {
+            "wavSha256": audio.wav_sha256,
+            "frames": audio.frames,
+            "channels": audio.channels,
+            "sampleCount": len(samples),
+            "samples": samples,
+            "deterministic": audio.wav_sha256 == second.wav_sha256,
+            "secondSha256": second.wav_sha256,
+        }
+    finally:
+        project.close()
+
+
+def analyze_project(record_path: Path, downloads: Path) -> Dict[str, Any]:
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    name = record["name"]
+    download_name = (record.get("download") or {}).get("path")
+    if not download_name:
+        raise AssertionError(f"{name}: the record has no download path")
+    download_path = downloads / download_name
+    if not download_path.is_file():
+        raise AssertionError(f"{name}: download {download_path} is missing")
+    raw = download_path.read_bytes()
+    parsed = wav_metrics.parse_wav(raw)
+    options = record["options"]
+    saved_path = record_path.parent / "sessions" / "projects" / f"{name}.soundgraph.json"
+    if not saved_path.is_file():
+        raise AssertionError(f"{name}: saved project {saved_path} is missing")
+    rendered = render_reading(saved_path, options)
+    validation = wav_metrics.validate_render(record, parsed, rendered,
+                                             len(rendered["samples"]) // rendered["channels"])
+    int_metrics = wav_metrics.int16_metrics(parsed)
+    float_stats = wav_metrics.float_metrics(rendered["samples"], rendered["channels"])
     return {
-        "frames": frames,
-        "channels": channels,
-        "sampleRate": sample_rate,
-        "samplePeak": round(peak, 6),
-        "fullScaleSamples": full_scale,
-        "clipRatio": round(full_scale / total, 6),
-        "longestFullScaleRun": longest_run,
-        "rms": round(rms, 6),
-        "rmsDbfs": round(20 * math.log10(rms), 3) if rms > 0 else None,
-        "dcOffset": dc,
-        "channelRms": rms_channels,
-        "silentRatio": round(silent / total, 6),
-        "nonFiniteSamples": non_finite,
-        "clipping": peak >= 1.0,
+        "project": name,
+        "download": {"file": download_name, "bytes": parsed["bytes"],
+                     "sha256": parsed["sha256"], "chunks": parsed["chunks"]},
+        "render": {"sha256": rendered["wavSha256"], "frames": rendered["frames"],
+                   "channels": rendered["channels"], "deterministic": rendered["deterministic"]},
+        "validation": validation,
+        "int16": int_metrics,
+        "float": float_stats,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--projects", default="work/m2-5-closeout/10i/three-entry/sessions/projects")
-    parser.add_argument("--out", default="work/m2-5-closeout/10i/audio/quality.json")
+    parser.add_argument("--records", default="work/m2-5-closeout/10k/three-entry")
+    parser.add_argument("--downloads",
+                        default="work/m2-5-closeout/10k/three-entry/browser/downloads")
+    parser.add_argument("--out", default="work/m2-5-closeout/10k/audio/quality.json")
     arguments = parser.parse_args()
-    projects_dir = (ROOT / arguments.projects).resolve()
+    records_dir = (ROOT / arguments.records).resolve()
+    downloads = (ROOT / arguments.downloads).resolve()
     out_path = (ROOT / arguments.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     rows: List[Dict[str, Any]] = []
-    for path in sorted(projects_dir.glob("*.soundgraph.json")):
-        project = anae.open(path)
+    problems: List[str] = []
+    for record_path in sorted(records_dir.glob("*.record.json")):
         try:
-            graph = project.session.read_graph()
-            stereo = any(node.get("moduleId") == "anae.pan" for node in graph.get("nodes", []))
-            options = {
-                "duration": 0.5 if stereo else 0.25,
-                "sample_rate": 48000,
-                "channels": 2 if stereo else 1,
-                "seed": graph.get("seed", 42),
-                "block_frames": 128,
-            }
-            first = project.render(**options)
-            second = project.render(**options)
-            metrics = analyze_samples(list(first.samples), options["channels"], options["sample_rate"])
-            raw = project.session.render(**options)
-            wav_bytes = raw["value"]["wav"] if raw.get("ok") else b""
-            if wav_bytes:
-                count = (len(wav_bytes) - 44) // 2
-                ints = struct.unpack_from(f"<{count}h", wav_bytes, 44)
-                metrics["wavAbsPeak"] = max(abs(value) for value in ints)
-                metrics["wavFullScaleSamples"] = sum(1 for value in ints if abs(value) >= 32767)
-                metrics["wavNegativeFullScale"] = sum(1 for value in ints if value == -32768)
-            row = {
-                "project": path.stem.replace(".soundgraph", ""),
-                "file": str(path.relative_to(ROOT)),
-                "deterministic": first.wav_sha256 == second.wav_sha256,
-                "wavSha256": first.wav_sha256,
-                "stats": dict(first.stats or {}),
-                **metrics,
-            }
-            rows.append(row)
-            print(json.dumps({key: row[key] for key in (
-                "project", "frames", "channels", "samplePeak", "fullScaleSamples",
-                "longestFullScaleRun", "rmsDbfs", "dcOffset", "clipping",
-                "wavAbsPeak", "wavFullScaleSamples", "deterministic")},
-                ensure_ascii=False))
-        finally:
-            project.close()
+            row = analyze_project(record_path, downloads)
+        except Exception as error:  # noqa: BLE001 - recorded per project
+            problems.append(f"{record_path.name}: {type(error).__name__}: {error}")
+            print(f"FAIL {record_path.name}: {error}")
+            continue
+        rows.append(row)
+        if not row["validation"]["ok"]:
+            problems.extend(f"{row['project']}: {problem}"
+                            for problem in row["validation"]["problems"])
+        print(json.dumps({
+            "project": row["project"],
+            "frames": row["int16"]["frames"],
+            "channels": row["int16"]["channels"],
+            "samplePeak": row["int16"]["samplePeak"],
+            "positiveFullScale": row["int16"]["positiveFullScaleSamples"],
+            "negativeFullScale": row["int16"]["negativeFullScaleSamples"],
+            "oldMetric": row["int16"]["fullScaleSamplesOldMetric"],
+            "longestRun": row["int16"]["longestFullScaleRun"],
+            "rmsDbfs": row["int16"]["rmsDbfs"],
+            "floatPeak": row["float"].get("samplePeak"),
+            "floatAboveOne": row["float"].get("samplesAboveFullScale"),
+            "nonFinite": row["float"].get("nonFiniteSamples"),
+            "ok": row["validation"]["ok"],
+        }, ensure_ascii=False))
 
-    payload = {"projects": rows,
-               "fullScaleProjects": [row["project"] for row in rows if row.get("clipping")],
-               "ok": all(row.get("deterministic") for row in rows)}
+    payload = {
+        "projects": rows,
+        "problems": problems,
+        "ok": not problems and len(rows) > 0,
+        "environment": {"python": sys.version.split()[0]},
+    }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"ok": payload["ok"], "projects": len(rows),
+                      "problems": problems}, ensure_ascii=False))
     return 0 if payload["ok"] else 1
 
 

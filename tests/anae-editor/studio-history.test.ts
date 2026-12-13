@@ -298,7 +298,8 @@ function createFakeServer() {
       externalEdits += 1;
       undoStack.push(cloneState(state));
       state = { ...state, graphRevision: state.graphRevision + 1,
-        definitionRevision: state.definitionRevision + 1 };
+        definitionRevision: state.definitionRevision + 1,
+        graph: { ...state.graph, revision: state.graphRevision + 1 } };
     },
   };
 }

@@ -14,8 +14,13 @@ import {
   type ParameterDefinition,
   type ProjectInfo,
   type ProjectSummary,
+  type CommandResult,
+  type CommitEditResult,
+  type HistoryExpectations,
   type Revision,
+  type SaveResult,
   type SoundGraph,
+  type UndoResult,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
 import { connectionRemoveOperation } from "../../canvas-interaction.ts";
@@ -136,6 +141,12 @@ export interface EphemeralState {
   readonly undoDepth: number;
   /** Redo steps the user can take right now. */
   readonly redoDepth: number;
+  /**
+   * Whether the local snapshot is confirmed by the server. `recovering` while a
+   * consistency read runs, `outOfSync` when that read failed: writes stay
+   * blocked until a successful resync (M2.5-10j-01).
+   */
+  readonly syncState: "synced" | "recovering" | "outOfSync";
 }
 
 /** Layer 3: Non-blocking visual animation / feedback state. */
@@ -195,6 +206,8 @@ export interface StudioController {
   saveProjectAs(path?: string): Promise<void>;
   openProjectViaDialog(): Promise<boolean>;
   reopenProject(): Promise<void>;
+  /** Retry the authoritative resync after a failed recovery (M2.5-10j-01). */
+  resyncProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
   addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
   connectPorts(from: Endpoint, to: Endpoint): Promise<void>;
@@ -234,6 +247,42 @@ export interface StudioController {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A write whose outcome the client cannot know: the server may have committed
+ * it even though the response never arrived (timeout, connection loss, lost or
+ * unreadable body). It is never interpreted as "nothing changed"
+ * (M2.5-10j-01).
+ */
+class UnknownWriteOutcomeError extends Error {
+  readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(errorMessage(cause));
+    this.name = "UnknownWriteOutcomeError";
+    this.cause = cause;
+  }
+}
+
+/** A response from a session the user already left; it must not be applied. */
+class StaleSessionResponseError extends Error {
+  constructor() {
+    super("stale session response");
+    this.name = "StaleSessionResponseError";
+  }
+}
+
+/**
+ * 4xx answers are authoritative rejections: the transaction did not commit.
+ * 408/429 and every transport-level failure leave the outcome unknown.
+ */
+function isDefiniteWriteRejection(error: unknown): boolean {
+  return error instanceof AneApiError
+    && error.status >= 400
+    && error.status < 500
+    && error.status !== 408
+    && error.status !== 429;
 }
 
 function nextNodeId(moduleId: string, current: SoundGraph, extraReserved?: ReadonlySet<string>): string {
@@ -342,6 +391,12 @@ export function createStudioController(options: StudioControllerOptions): Studio
   // the depth: every mutation response echoes the authoritative
   // {undoDepth, redoDepth}, and a resync re-reads it from the session.
   let historyDepth: { undoDepth: number; redoDepth: number } = { undoDepth: 0, redoDepth: 0 };
+  // M2.5-10j-01: writes may overlap only when a project switch supersedes them,
+  // so the busy flag counts actions instead of being a single boolean.
+  let busyDepth = 0;
+  let recoveryToken = 0;
+  const sleep = (milliseconds: number): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds));
   const decodedFactsByAsset = new Map<
     string,
     { sampleRate: number; channels: number; durationSeconds: number }
@@ -422,6 +477,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     definitionEditor: null,
     undoDepth: 0,
     redoDepth: 0,
+    syncState: "synced",
   };
 
   let animation: AnimationState = {
@@ -430,6 +486,49 @@ export function createStudioController(options: StudioControllerOptions): Studio
     highlightedNodeIds: [],
     highlightedEdgeIds: [],
     agentPhase: "idle",
+  };
+
+  /**
+   * Mutation transport wrapper (M2.5-10j-01). A write that the server may have
+   * committed but whose response never arrived is reported as
+   * `UnknownWriteOutcomeError`, never as a plain failure; a response that
+   * belongs to a session the user already left is dropped.
+   */
+  async function mutation<T>(session: string, run: () => Promise<T>): Promise<T> {
+    try {
+      const result = await run();
+      if (authoritative.sessionId !== session) throw new StaleSessionResponseError();
+      return result;
+    } catch (error) {
+      if (error instanceof StaleSessionResponseError) throw error;
+      if (authoritative.sessionId !== session) throw new StaleSessionResponseError();
+      if (isDefiniteWriteRejection(error)) throw error;
+      throw new UnknownWriteOutcomeError(error);
+    }
+  }
+
+  const mutations = {
+    async applyCommand(
+      session: string,
+      request: Parameters<AneApiClient["applyCommand"]>[1],
+    ): Promise<CommandResult> {
+      return mutation(session, () => client.applyCommand(session, request));
+    },
+    async commitEdit(
+      session: string,
+      request: Parameters<AneApiClient["commitEdit"]>[1],
+    ): Promise<CommitEditResult> {
+      return mutation(session, () => client.commitEdit(session, request));
+    },
+    async undo(session: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      return mutation(session, () => client.undo(session, expectations));
+    },
+    async redo(session: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      return mutation(session, () => client.redo(session, expectations));
+    },
+    async save(session: string, request: { readonly path: string }): Promise<SaveResult> {
+      return mutation(session, () => client.save(session, request));
+    },
   };
 
   let events: readonly EventRecord[] = [];
@@ -658,7 +757,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       return;
     }
     try {
-      const committed = await client.commitEdit(session, {
+      const committed = await mutations.commitEdit(session, {
         operations: [{ type: "metadata.set", layout }],
         editId: nextCommandId("layout"),
         expectedGraphRevision: revision.graphRevision,
@@ -667,7 +766,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
       applyEditResult({ revision: committed.revision, graph: committed.graph, history: committed.history });
       ephemeral = { ...ephemeral, layoutDirty: false };
       emit();
-    } catch {
+    } catch (error) {
+      // An unknown layout outcome must not be written to disk as if nothing
+      // happened; other layout failures stay best-effort.
+      if (error instanceof UnknownWriteOutcomeError) throw error;
       // Layout metadata is optional; keep the dirty flag so a later save persists it.
     }
   }
@@ -695,7 +797,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     const merged = liveLayout({ ...serverLayout, ...ephemeral.localPositions }, graph);
     const bindings = prunedSampleBindings(graph);
     try {
-      const committed = await client.commitEdit(session, {
+      const committed = await mutations.commitEdit(session, {
         operations: [{ type: "metadata.set", layout: merged, sampleBindings: bindings }],
         editId: nextCommandId("metadata-repair"),
         expectedGraphRevision: revision.graphRevision,
@@ -711,6 +813,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   function resetSessionState(): void {
+    recoveryToken += 1;
     previewController.invalidate();
     eventSubscriber.reset();
     historyDepth = { undoDepth: 0, redoDepth: 0 };
@@ -734,6 +837,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       lastWavSha: "",
       undoDepth: 0,
       redoDepth: 0,
+      syncState: "synced",
     };
     animation = {
       ...animation,
@@ -754,47 +858,185 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
+  /** True when two revisions describe the same project state. */
+  function sameRevision(a: Revision | null | undefined, b: Revision | null | undefined): boolean {
+    return a !== null && a !== undefined && b !== null && b !== undefined
+      && a.graphId === b.graphId
+      && a.graphRevision === b.graphRevision
+      && a.definitionRevision === b.definitionRevision;
+  }
+
+  interface ConsistentSnapshot {
+    readonly graphPayload: GraphPayload;
+    readonly info: ProjectInfo;
+    readonly depth: { readonly undoDepth: number; readonly redoDepth: number };
+  }
+
   /**
-   * Re-read everything the authority owns: graph, revision, document
-   * (definitions, layouts, bindings, assets), history depth and events. Used
-   * after a conflict or a failed history move so the UI never keeps a state the
-   * server no longer has (M2.5-10h).
+   * Read one authoritative snapshot that is internally consistent (M2.5-10j-01).
+   *
+   * The graph, the document and the history depth come from separate reads. If
+   * another writer commits between them the revisions differ and the caller
+   * retries; a snapshot stitched from two revisions is never adopted.
    */
-  async function resyncAuthoritative(): Promise<void> {
-    const session = authoritative.sessionId;
-    if (session === null) return;
-    const payload = await client.graph(session);
-    applyGraphPayload(payload);
-    await refreshHistoryDepth();
-    try {
-      const info = await client.project(session);
-      applyDocumentInfo(info);
-      ephemeral = {
-        ...ephemeral,
-        localPositions: extractLayoutFromSnapshot(info.snapshot as unknown),
-        layoutDirty: false,
-      };
-    } catch {
-      // Graph-level resync already succeeded; document detail refreshes next action.
+  async function readConsistentSnapshot(session: string): Promise<ConsistentSnapshot> {
+    const first = await client.graph(session);
+    const info = await client.project(session);
+    const second = await client.graph(session);
+    const depth = await client.history(session);
+    const third = await client.graph(session);
+    const snapshotGraph = (info.snapshot as {
+      readonly graph?: { readonly revision?: unknown };
+    } | undefined)?.graph;
+    const consistent = sameRevision(first.revision, info.revision)
+      && sameRevision(first.revision, second.revision)
+      && sameRevision(first.revision, third.revision)
+      && typeof snapshotGraph?.revision === "number"
+      && snapshotGraph.revision === first.revision.graphRevision;
+    if (!consistent) throw new Error(t("error.inconsistentSnapshot"));
+    const eventsOutcome = await eventSubscriber.pollOnce();
+    if (eventsOutcome.stale) throw new Error(t("error.inconsistentSnapshot"));
+    if (eventsOutcome.error !== undefined) throw eventsOutcome.error;
+    return { graphPayload: third, info, depth };
+  }
+
+  /**
+   * Apply one fully-read snapshot in a single step: graph, revision, document,
+   * history depth and the local canvas layout. Local positions of nodes that
+   * still exist are kept so unsaved dragging is not thrown away.
+   */
+  function adoptConsistentSnapshot(snapshot: ConsistentSnapshot): void {
+    const serverLayout = extractLayoutFromSnapshot(snapshot.info.snapshot);
+    const nodeIds = new Set(snapshot.graphPayload.graph.nodes.map((node) => node.id));
+    const merged: Record<string, CanvasPoint> = { ...serverLayout };
+    for (const [nodeId, point] of Object.entries(ephemeral.localPositions)) {
+      if (nodeIds.has(nodeId)) merged[nodeId] = point;
     }
-    await refreshEvents();
+    const layoutDirty = Object.entries(merged).some(([nodeId, point]) => {
+      const server = serverLayout[nodeId];
+      return server === undefined || server.x !== point.x || server.y !== point.y;
+    });
+    authoritative = {
+      ...authoritative,
+      sessionId: snapshot.info.sessionId,
+      revision: snapshot.graphPayload.revision,
+      graph: snapshot.graphPayload.graph,
+      modules: snapshot.graphPayload.modules.length > 0
+        ? snapshot.graphPayload.modules
+        : authoritative.modules,
+      projectPath: snapshot.info.path,
+    };
+    applyDocumentInfo(snapshot.info);
+    applyHistoryDepth(snapshot.depth);
+    ephemeral = {
+      ...ephemeral,
+      localPositions: merged,
+      pinnedNodeIds: ephemeral.pinnedNodeIds.filter((nodeId) => nodeIds.has(nodeId)),
+      localLockedIds: ephemeral.localLockedIds.filter((nodeId) => nodeIds.has(nodeId)),
+      layoutDirty,
+      definitionEditor: null,
+    };
+    syncSelectionAndParameter();
     emit();
   }
 
-  async function resyncAfterConflict(): Promise<void> {
+  /**
+   * Adopt the authoritative state once, retrying when the reads race a writer.
+   * Returns false and records `outOfSync` when no consistent snapshot is
+   * available; callers decide the user-facing message.
+   */
+  async function resyncConfirmed(maxAttempts = 3): Promise<boolean> {
     const session = authoritative.sessionId;
-    if (session === null) return;
-    try {
-      await resyncAuthoritative();
-      ephemeral = { ...ephemeral, status: t("status.action.resynced") };
-    } catch (error) {
+    if (session === null) return false;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const snapshot = await readConsistentSnapshot(session);
+        if (authoritative.sessionId !== session) return false;
+        adoptConsistentSnapshot(snapshot);
+        return true;
+      } catch (error) {
+        if (authoritative.sessionId !== session) return false;
+        if (attempt === maxAttempts - 1) {
+          ephemeral = {
+            ...ephemeral,
+            error: t("error.outOfSyncDetail", { message: errorMessage(error) }),
+            status: t("status.action.outOfSync"),
+          };
+          emit();
+          return false;
+        }
+        await sleep(150 * (attempt + 1));
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Recover after a write whose outcome is unknown (M2.5-10j-01). The original
+   * write is never resent: the server state is read back and adopted, and the
+   * user is told that the operation result could not be confirmed. If the read
+   * fails, the controller enters `outOfSync`, keeps the local data and blocks
+   * further writes until a resync succeeds.
+   */
+  async function recoverUnknownWrite(): Promise<boolean> {
+    const session = authoritative.sessionId;
+    if (session === null) return false;
+    const token = ++recoveryToken;
+    ephemeral = {
+      ...ephemeral,
+      syncState: "recovering",
+      error: null,
+      status: t("status.action.confirming"),
+    };
+    emit();
+    const recovered = await resyncConfirmed();
+    if (token !== recoveryToken || authoritative.sessionId !== session) return false;
+    ephemeral = {
+      ...ephemeral,
+      syncState: recovered ? "synced" : "outOfSync",
+      error: recovered ? null : ephemeral.error,
+      status: recovered ? t("status.action.outcomeSynced") : t("status.action.outOfSync"),
+    };
+    emit();
+    return recovered;
+  }
+
+  /**
+   * Manual resync exposed to the UI ("重新同步"): re-read the authoritative
+   * state and clear `outOfSync` on success (M2.5-10j-01).
+   */
+  async function resyncProject(): Promise<void> {
+    if (busyDepth > 0) return;
+    await runAction(t("status.action.confirming"), async () => {
+      const recovered = await resyncConfirmed();
       ephemeral = {
         ...ephemeral,
-        error: t("error.resyncFailed", { message: errorMessage(error) }),
-        status: t("status.action.resyncFailed"),
+        syncState: recovered ? "synced" : "outOfSync",
+        error: recovered ? null : ephemeral.error,
+        status: recovered ? t("status.action.resynced") : t("status.action.outOfSync"),
       };
-    }
+      emit();
+    }, { write: false });
+  }
+
+  /**
+   * Adopt the server state after an explicit rejection (409, empty history).
+   * The write itself did not commit; the local snapshot may still be stale.
+   */
+  async function resyncAfterRejection(): Promise<boolean> {
+    const session = authoritative.sessionId;
+    if (session === null) return false;
+    const token = ++recoveryToken;
+    ephemeral = { ...ephemeral, syncState: "recovering" };
     emit();
+    const recovered = await resyncConfirmed();
+    if (token !== recoveryToken || authoritative.sessionId !== session) return false;
+    ephemeral = {
+      ...ephemeral,
+      syncState: recovered ? "synced" : "outOfSync",
+    };
+    emit();
+    return recovered;
   }
 
   async function refreshSamplesInternal(): Promise<void> {
@@ -895,20 +1137,30 @@ export function createStudioController(options: StudioControllerOptions): Studio
    * follow the restored project metadata so the canvas shows the restored layout.
    */
   async function adoptHistoryResult(result: { revision: Revision; graph: SoundGraph }): Promise<void> {
+    const session = authoritative.sessionId;
     authoritative = { ...authoritative, revision: result.revision, graph: result.graph };
     syncSelectionAndParameter();
-    const session = authoritative.sessionId;
     if (session !== null) {
       try {
         const info = await client.project(session);
+        if (authoritative.sessionId !== session) return;
         applyDocumentInfo(info);
         ephemeral = {
           ...ephemeral,
           localPositions: extractLayoutFromSnapshot(info.snapshot as unknown),
           layoutDirty: false,
         };
+        emit();
+        return;
       } catch {
-        // The graph restore succeeded; document detail refreshes on the next action.
+        // The graph half is restored but the document half is not confirmed.
+        // Read the whole state again instead of showing a half-restored project.
+        const recovered = await resyncConfirmed();
+        if (!recovered) {
+          ephemeral = { ...ephemeral, syncState: "outOfSync" };
+          emit();
+        }
+        return;
       }
     }
     emit();
@@ -1076,7 +1328,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       if (session === null) throw new Error(t("error.noSession"));
       // Flush custom dragged canvas layout into project metadata before writing to disk.
       await persistLayoutMetadata();
-      const saved = await client.save(session, { path: targetPath });
+      const saved = await mutations.save(session, { path: targetPath });
       authoritative = {
         ...authoritative,
         revision: saved.revision,
@@ -1322,6 +1574,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   async function reportError(error: unknown): Promise<void> {
+    if (error instanceof StaleSessionResponseError) return;
+    if (error instanceof UnknownWriteOutcomeError) {
+      // The server may have committed the write: read the authoritative state
+      // back instead of showing a failure against a stale snapshot.
+      await recoverUnknownWrite();
+      return;
+    }
     if (error instanceof AneApiError) {
       if (error.status === 409 || error.code === "REVISION_CONFLICT") {
         ephemeral = {
@@ -1330,7 +1589,17 @@ export function createStudioController(options: StudioControllerOptions): Studio
           status: t("status.action.conflict"),
         };
         emit();
-        await resyncAfterConflict();
+        const recovered = await resyncAfterRejection();
+        if (recovered) {
+          ephemeral = { ...ephemeral, status: t("status.action.resynced") };
+        } else {
+          ephemeral = {
+            ...ephemeral,
+            error: t("error.outOfSyncDetail", { message: error.message }),
+            status: t("status.action.outOfSync"),
+          };
+        }
+        emit();
         return;
       }
       const pathSuffix = error.path === undefined ? "" : ` (${error.path})`;
@@ -1349,18 +1618,66 @@ export function createStudioController(options: StudioControllerOptions): Studio
     emit();
   }
 
-  async function runAction(label: string, action: () => Promise<void>): Promise<void> {
-    if (ephemeral.busy) return;
+  interface RunActionOptions {
+    /** Read-only actions keep working while the project is out of sync. */
+    readonly write?: boolean;
+    /** A project switch supersedes an in-flight action (M2.5-10j-01). */
+    readonly force?: boolean;
+  }
+
+  async function runAction(
+    label: string,
+    action: () => Promise<void>,
+    options: RunActionOptions = {},
+  ): Promise<void> {
+    const write = options.write !== false;
+    if (busyDepth > 0 && options.force !== true) return;
+    // A write built on a snapshot that is not confirmed by the server must not
+    // run: confirm the authoritative state first (M2.5-10j-01).
+    if (write && ephemeral.syncState !== "synced") {
+      ephemeral = { ...ephemeral, status: t("status.action.confirming") };
+      emit();
+      const recovered = ephemeral.syncState === "outOfSync"
+        ? await recoverUnknownWrite()
+        : await resyncConfirmed();
+      if (!recovered) {
+        ephemeral = {
+          ...ephemeral,
+          syncState: "outOfSync",
+          error: t("error.outOfSyncBlocked"),
+          status: t("status.action.outOfSync"),
+        };
+        emit();
+        return;
+      }
+      ephemeral = { ...ephemeral, syncState: "synced", status: label };
+      emit();
+    }
+    busyDepth += 1;
     ephemeral = { ...ephemeral, busy: true, error: null, status: label };
     emit();
     try {
       await action();
     } catch (error) {
-      await reportError(error);
+      if (error instanceof StaleSessionResponseError) {
+        // The user moved to another session; the old result is irrelevant.
+      } else {
+        await reportError(error);
+      }
     } finally {
-      ephemeral = { ...ephemeral, busy: false };
+      busyDepth = Math.max(0, busyDepth - 1);
+      ephemeral = { ...ephemeral, busy: busyDepth > 0 };
       emit();
     }
+  }
+
+  /** Open/create/reopen: supersede any in-flight write or recovery. */
+  async function runProjectSwitch(
+    label: string,
+    action: () => Promise<void>,
+  ): Promise<void> {
+    recoveryToken += 1;
+    await runAction(label, action, { force: true, write: false });
   }
 
   async function closeCurrentSession(): Promise<void> {
@@ -1375,6 +1692,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   /** Opens a brand-new server project and mirrors the `createPlainProject` session wiring. */
   async function createProjectSession(request: CreateProjectRequest): Promise<ProjectSummary> {
+    recoveryToken += 1;
     previewController.invalidate();
     await closeCurrentSession();
     resetSessionState();
@@ -1444,7 +1762,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]),
         });
       }
-      const committed = await client.commitEdit(session, {
+      const committed = await mutations.commitEdit(session, {
         operations,
         editId: nextCommandId("node-add-edit"),
         expectedGraphRevision: revision.graphRevision,
@@ -1658,7 +1976,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           emit();
           return;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [connectionRemoveOperation(target)],
           commandId: nextCommandId("connection-remove"),
           ...expectedRevisionBody(),
@@ -1740,7 +2058,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ];
         // The starter project is the session baseline, not a user operation:
         // recordHistory:false keeps both sides at depth 0 (M2.5-10h).
-        const committed = await client.commitEdit(created.sessionId, {
+        const committed = await mutations.commitEdit(created.sessionId, {
           operations: [
             graphApplyOperation(startupOperations, created.revision, nextCommandId("startup")),
             { type: "metadata.set", layout: { "sine-1": { x: 280, y: 240 } } },
@@ -1763,7 +2081,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async createPlainProject(): Promise<void> {
-      await runAction(t("status.action.creatingPlain"), async () => {
+      await runProjectSwitch(t("status.action.creatingPlain"), async () => {
         const created = await createProjectSession({ graphId: "migration-plain", seed: 42 });
         const operations: GraphOperation[] = [
           {
@@ -1796,7 +2114,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           },
           { type: "output.set", output: { nodeId: "amp", portId: "audioOut" } },
         ];
-        const committed = await client.commitEdit(created.sessionId, {
+        const committed = await mutations.commitEdit(created.sessionId, {
           operations: [graphApplyOperation(operations, created.revision, nextCommandId("new-plain"))],
           editId: nextCommandId("new-plain-edit"),
           expectedGraphRevision: created.revision.graphRevision,
@@ -1816,7 +2134,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       });
     },
     async openProjectPath(path: string, reopened = false): Promise<void> {
-      await runAction(t("status.action.opening", { path }), () => openPathInternal(path, reopened));
+      await runProjectSwitch(t("status.action.opening", { path }), () => openPathInternal(path, reopened));
     },
     async saveProject(pathOverride?: string): Promise<void> {
       const target = pathOverride ?? authoritative.projectPath;
@@ -1862,8 +2180,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
         return true;
       }
     },
+    resyncProject,
     async reopenProject(): Promise<void> {
-      await runAction(t("status.action.reopening"), async () => {
+      await runProjectSwitch(t("status.action.reopening"), async () => {
         if (authoritative.sessionId === null) throw new Error(t("error.needSaveBeforeReopen"));
         const targetPath = authoritative.projectPath ?? PLAIN_PROJECT_PATH;
         await openPathInternal(targetPath, true);
@@ -1928,7 +2247,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations,
           commandId: nextCommandId("connection-add"),
           expectedRevision: current.revision,
@@ -1976,7 +2295,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }
       }
       await runAction(t("note.autoSetOutput"), async () => {
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "output.set", output: source }],
           commandId: nextCommandId("output-set"),
           expectedRevision: current.revision,
@@ -2031,7 +2350,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
             sampleBindings: prunedSampleBindings(remainingGraph),
           },
         ];
-        const committed = await client.commitEdit(session, {
+        const committed = await mutations.commitEdit(session, {
           operations,
           editId: nextCommandId("node-remove-edit"),
           expectedGraphRevision: revision.graphRevision,
@@ -2092,7 +2411,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           locked,
         }));
         try {
-          const applied = await client.applyCommand(session, {
+          const applied = await mutations.applyCommand(session, {
             operations,
             commandId: nextCommandId("node-lock"),
             ...expectedRevisionBody(),
@@ -2190,7 +2509,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         );
         if (plan === null) return;
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: plan.operations as unknown as readonly GraphOperation[],
           commandId: nextCommandId("paste"),
           ...expectedRevisionBody(),
@@ -2247,7 +2566,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           );
         }
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value }],
           commandId: nextCommandId("parameter-set"),
           ...expectedRevisionBody(),
@@ -2299,7 +2618,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           paramInput: String(value),
         };
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value }],
           commandId: nextCommandId("parameter-set"),
           ...expectedRevisionBody(),
@@ -2354,7 +2673,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
         try {
-          const undone = await client.undo(session, revision === null ? undefined : {
+          const undone = await mutations.undo(session, revision === null ? undefined : {
             expectedGraphRevision: revision.graphRevision,
             expectedDefinitionRevision: revision.definitionRevision,
           });
@@ -2363,7 +2682,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         } catch (error) {
           if (error instanceof AneApiError
               && (error.code === "NOT_FOUND" || error.code === "REVISION_CONFLICT")) {
-            await resyncAuthoritative();
+            await resyncAfterRejection();
             ephemeral = {
               ...ephemeral,
               error: null,
@@ -2418,7 +2737,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
         try {
-          const redone = await client.redo(session, revision === null ? undefined : {
+          const redone = await mutations.redo(session, revision === null ? undefined : {
             expectedGraphRevision: revision.graphRevision,
             expectedDefinitionRevision: revision.definitionRevision,
           });
@@ -2427,7 +2746,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         } catch (error) {
           if (error instanceof AneApiError
               && (error.code === "NOT_FOUND" || error.code === "REVISION_CONFLICT")) {
-            await resyncAuthoritative();
+            await resyncAfterRejection();
             ephemeral = {
               ...ephemeral,
               error: null,
@@ -2477,7 +2796,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           return;
         }
         try {
-          const committed = await client.commitEdit(session, {
+          const committed = await mutations.commitEdit(session, {
             operations: [{
               type: "asset.put",
               asset: { assetId, bytes: base64Bytes, name: file.name, mimeType: "audio/wav" },
@@ -2556,7 +2875,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
               : { layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]) }),
           },
         ];
-        const committed = await client.commitEdit(session, {
+        const committed = await mutations.commitEdit(session, {
           operations,
           editId: nextCommandId("sample-player-edit"),
           expectedGraphRevision: revision.graphRevision,
@@ -2620,7 +2939,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           counter += 1;
           eventId = `${base}-${counter}`;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [
             { type: "timeline.add", event: {
               id: eventId,
@@ -2642,7 +2961,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.deleting"), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "timeline.remove", eventId }],
           commandId: nextCommandId("timeline-remove"),
           ...expectedRevisionBody(),
@@ -2668,7 +2987,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           counter += 1;
           layerId = `${slug}-${counter}`;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "layer.add", layer: { id: layerId, name: label, locked: false } }],
           commandId: nextCommandId("layer-add"),
           ...expectedRevisionBody(),
@@ -2701,7 +3020,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           emit();
           return;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations,
           commandId: nextCommandId("node-layer"),
           ...expectedRevisionBody(),
@@ -2725,7 +3044,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (session === null) throw new Error(t("error.noSession"));
         const layer = authoritative.graph?.layers.find((item) => item.id === layerId);
         if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "layer.lock.set", layerId, locked }],
           commandId: nextCommandId("layer-lock"),
           ...expectedRevisionBody(),
@@ -2817,7 +3136,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           layout: layoutForNodeIds([...remainingNodes.map((node) => node.id), callNodeId]),
           sampleBindings: prunedSampleBindings(remainingGraph),
         });
-        const committed = await client.commitEdit(session, {
+        const committed = await mutations.commitEdit(session, {
           operations: transaction,
           editId: nextCommandId("subgraph-wrap-edit"),
           expectedGraphRevision: revision.graphRevision,
@@ -2860,7 +3179,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
             layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]),
           });
         }
-        const committed = await client.commitEdit(session, {
+        const committed = await mutations.commitEdit(session, {
           operations,
           editId: nextCommandId("subgraph-call-edit"),
           expectedGraphRevision: revision.graphRevision,
@@ -2890,7 +3209,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (rev === null) throw new Error(t("error.noGraph"));
         let committed;
         try {
-          committed = await client.commitEdit(session, {
+          committed = await mutations.commitEdit(session, {
             operations: [{ type: "definition.remove", id, version }],
             editId: nextCommandId("subgraph-remove"),
             expectedGraphRevision: rev.graphRevision,
@@ -3011,7 +3330,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }),
         };
         emit();
-      });
+      }, { write: false });
     },
     async openDefinitionEditor(id: string, version: string): Promise<void> {
       await runAction(t("status.action.openingDefinition"), async () => {
@@ -3088,7 +3407,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         };
         syncSelectionAndParameter();
         emit();
-      });
+      }, { write: false });
     },
     closeDefinitionEditor(): void {
       if (ephemeral.definitionEditor === null) return;
@@ -3153,7 +3472,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }
         // The new version, its layout and every call upgrade are one atomic
         // transaction: a rejected layout cannot leave a half-upgraded project.
-        const committed = await client.commitEdit(session, {
+        const committed = await mutations.commitEdit(session, {
           operations: saveOperations,
           editId: nextCommandId("definition-save"),
           expectedGraphRevision: revision.graphRevision,

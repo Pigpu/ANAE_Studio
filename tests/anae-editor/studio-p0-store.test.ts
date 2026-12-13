@@ -291,17 +291,25 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
       return [];
     },
     async project() {
-      throw new Error("not used");
+      const rev = graphCalls <= 1 ? 1 : 5;
+      const freq = rev === 1 ? 220 : 660;
+      return {
+        sessionId: "s-1",
+        revision: makeRevision(rev),
+        graphId: "demo",
+        path: "plain.soundgraph.json",
+        snapshot: { graph: makeGraph(rev, freq), metadata: { layout: {} } },
+      };
     },
     async graph() {
       graphCalls += 1;
-      // First load rev 1 (220 Hz); after conflict resync returns rev 5 (660 Hz).
+      // First load rev 1 (220 Hz); the conflict recovery reads rev 5 (660 Hz).
       const rev = graphCalls === 1 ? 1 : 5;
       const freq = graphCalls === 1 ? 220 : 660;
       return { revision: makeRevision(rev), graph: makeGraph(rev, freq), modules: sampleModules };
     },
     async events(_sid, after = 0) {
-      return { events: [], lastSequence: after, revision: makeRevision(graphCalls === 1 ? 1 : 5) };
+      return { events: [], lastSequence: after, revision: makeRevision(graphCalls <= 1 ? 1 : 5) };
     },
     async applyCommand() {
       applyCalls += 1;
@@ -355,9 +363,9 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
   store.setParamInput("440");
   await store.applyParameter();
 
-  // Must NOT retry applyCommand; must have refreshed graph to rev 5.
+  // Must NOT retry applyCommand; the consistency recovery re-reads the graph.
   assert.equal(applyCalls, 1);
-  assert.equal(graphCalls, 2);
+  assert.equal(graphCalls, 4, "graph is read three times inside the consistency window");
   assert.equal(store.snapshot().authoritative.revision?.graphRevision, 5);
   assert.equal(store.snapshot().authoritative.graph?.nodes[0]?.parameters["frequency"], 660);
   assert.match(store.snapshot().ephemeral.error ?? "", /409.*expected revision 1 does not match 5/);

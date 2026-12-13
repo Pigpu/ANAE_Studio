@@ -1051,18 +1051,8 @@ test("workspace echoes the post-commit history depth and honours recordHistory (
   const ws = workspace.value;
   assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 0 } });
 
-  const first = ws.commit({
-    editId: "depth-one",
-    expectedGraphRevision: 0,
-    expectedDefinitionRevision: 0,
-    operations: [{ type: "metadata.set", nodeNames: { call: "Renamed" } }],
-  } as never);
-  assert.equal(first.ok, true);
-  if (!first.ok) return;
-  assert.deepEqual(first.value.history, { undoDepth: 1, redoDepth: 0 });
-  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
-
-  // A session-initialisation write does not occupy a history step.
+  // A session-initialisation write does not occupy a history step, and is only
+  // allowed while the session has no history at all (M2.5-10j-02).
   const revision = ws.revision();
   const baseline = ws.commit({
     editId: "depth-baseline",
@@ -1072,7 +1062,32 @@ test("workspace echoes the post-commit history depth and honours recordHistory (
   } as never, { recordHistory: false });
   assert.equal(baseline.ok, true);
   if (!baseline.ok) return;
-  assert.deepEqual(baseline.value.history, { undoDepth: 1, redoDepth: 0 });
+  assert.deepEqual(baseline.value.history, { undoDepth: 0, redoDepth: 0 });
+
+  const firstRevision = ws.revision();
+  const first = ws.commit({
+    editId: "depth-one",
+    expectedGraphRevision: firstRevision.graphRevision,
+    expectedDefinitionRevision: firstRevision.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Renamed" } }],
+  } as never);
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.deepEqual(first.value.history, { undoDepth: 1, redoDepth: 0 });
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
+
+  // Once history exists the baseline flag is rejected instead of corrupting it.
+  const afterEdit = ws.revision();
+  const rejected = ws.commit({
+    editId: "depth-baseline-after",
+    expectedGraphRevision: afterEdit.graphRevision,
+    expectedDefinitionRevision: afterEdit.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Later" } }],
+  } as never, { recordHistory: false });
+  assert.equal(rejected.ok, false);
+  if (rejected.ok) return;
+  assert.equal(rejected.error.code, "INVALID_SCHEMA");
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
 
   const undone = ws.undo();
   assert.equal(undone.ok, true);
@@ -1082,6 +1097,75 @@ test("workspace echoes the post-commit history depth and honours recordHistory (
   assert.equal(redone.ok, true);
   if (!redone.ok) return;
   assert.deepEqual(redone.value.history, { undoDepth: 1, redoDepth: 0 });
+});
+
+test("workspace keeps recordHistory=false to the empty-history baseline (M2.5-10j-02)", () => {
+  const definition = sourceDefinition();
+  const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
+  assert.equal(call.ok, true);
+  if (!call.ok) return;
+  const graph: SoundGraph = { ...emptyGraph("baseline"), nodes: [call.value], output: { nodeId: "call", portId: "audioOut" } };
+  const workspace = createSubgraphWorkspace({ graph, subgraphDefinitions: [definition] }, { modules });
+  assert.equal(workspace.ok, true);
+  if (!workspace.ok) return;
+  const ws = workspace.value;
+
+  // Baseline writes on an empty history are allowed and add no step.
+  const revision = ws.revision();
+  const baseline = ws.applyGraph({
+    schemaVersion: "0.2.0", type: "graph.apply", graphId: "baseline",
+    commandId: "baseline-command", expectedRevision: revision.graphRevision,
+    operations: [{ type: "parameter.set", nodeId: "call", parameterId: "pitch", value: 330 }],
+  } as never, { recordHistory: false });
+  assert.equal(baseline.ok, true);
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 0 } });
+
+  // A recorded write creates the branch, then the baseline flag is rejected.
+  const current = ws.revision();
+  const recorded = ws.commit({
+    editId: "recorded",
+    expectedGraphRevision: current.graphRevision,
+    expectedDefinitionRevision: current.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Recorded" } }],
+  } as never);
+  assert.equal(recorded.ok, true);
+  const after = ws.revision();
+  const rejected = ws.applyGraph({
+    schemaVersion: "0.2.0", type: "graph.apply", graphId: "baseline",
+    commandId: "late-baseline", expectedRevision: after.graphRevision,
+    operations: [{ type: "parameter.set", nodeId: "call", parameterId: "pitch", value: 440 }],
+  } as never, { recordHistory: false });
+  assert.equal(rejected.ok, false);
+  if (rejected.ok) return;
+  assert.equal(rejected.error.code, "INVALID_SCHEMA");
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
+
+  // After undo the redo branch is protected as well.
+  assert.equal(ws.undo().ok, true);
+  const branch = ws.revision();
+  const branchRejected = ws.commit({
+    editId: "branch-baseline",
+    expectedGraphRevision: branch.graphRevision,
+    expectedDefinitionRevision: branch.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Late" } }],
+  } as never, { recordHistory: false });
+  assert.equal(branchRejected.ok, false);
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 1 } });
+  assert.equal(ws.redo().ok, true);
+
+  // Illegal types are rejected before any state changes.
+  const typed = ws.revision();
+  for (const bad of ["false", 0, null, [], {}]) {
+    const result = ws.commit({
+      editId: `bad-${String(bad)}`,
+      expectedGraphRevision: typed.graphRevision,
+      expectedDefinitionRevision: typed.definitionRevision,
+      operations: [{ type: "metadata.set", nodeNames: { call: "Bad" } }],
+    } as never, { recordHistory: bad as never });
+    assert.equal(result.ok, false);
+    if (result.ok) continue;
+    assert.equal(result.error.code, "INVALID_SCHEMA");
+  }
 });
 
 test("workspace rejects a history move from a stale revision (M2.5-10h)", () => {

@@ -44,7 +44,14 @@ composite edit, so the history depth counts user actions. The depth is capped at
 revisions and answer 409 `REVISION_CONFLICT` when the caller saw another
 revision, without moving the history. `recordHistory: false` marks
 session-initialisation writes (the Studio starter project) that must not occupy
-a history step.
+a history step. It is only legal while the session has no history at all
+(`undoDepth == 0` and `redoDepth == 0`); a non-boolean value or a baseline write
+with an existing undo/redo branch is rejected with 422 `INVALID_SCHEMA` and
+`path: /recordHistory`, so a stale redo can never restore an older edit over a
+non-history write (M2.5-10j-02). A mutation response that never arrives leaves
+the outcome unknown to the client: the safe recovery is to re-read `graph`,
+`project` and `history` and adopt one consistent snapshot, not to resend the
+write (M2.5-10j-01).
 `POST /undo` restores the state before the newest entry and `POST /redo`
 re-applies the newest undone state; both advance `graphRevision` and
 `definitionRevision` monotonically, so a request written before a history move

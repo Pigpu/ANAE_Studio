@@ -611,6 +611,27 @@ export function createSubgraphWorkspace(
   const undoHistory: State[] = [];
   const redoHistory: State[] = [];
   const MAX_HISTORY_DEPTH = 50;
+  /**
+   * Validate the `recordHistory` write flag (M2.5-10j-02).
+   *
+   * `recordHistory: false` marks a baseline write that must not occupy a user
+   * undo step. It is only meaningful while the session has no history at all:
+   * once an undo or redo branch exists, a non-history write would either be
+   * lost from the branch or let a stale redo restore an older edit over it.
+   */
+  const recordHistoryProblem = (writeOptions?: SubgraphWriteOptions): Result<never> | null => {
+    const record = writeOptions?.recordHistory;
+    if (record === undefined) return null;
+    if (typeof record !== "boolean") {
+      return failure("INVALID_SCHEMA", "recordHistory must be a boolean.", "recordHistory");
+    }
+    if (!record && (undoHistory.length > 0 || redoHistory.length > 0)) {
+      return failure("INVALID_SCHEMA",
+        "recordHistory=false is only allowed for an initialisation write: this session already has undo or redo history.",
+        "recordHistory");
+    }
+    return null;
+  };
   const recordHistory = (state: State): void => {
     undoHistory.push(state);
     if (undoHistory.length > MAX_HISTORY_DEPTH) undoHistory.shift();
@@ -700,6 +721,8 @@ export function createSubgraphWorkspace(
       return snapshot(modulesWithDefinitions(modules, state.definitions));
     },
     applyGraph(command, writeOptions) {
+      const historyProblem = recordHistoryProblem(writeOptions);
+      if (historyProblem !== null) return historyProblem;
       if (isRecord(command)) {
         if (typeof command.commandId !== "string" || command.commandId.length === 0) {
           return failure("INVALID_SCHEMA", "A graph command needs a commandId.");
@@ -785,6 +808,8 @@ export function createSubgraphWorkspace(
       return { ok: true, value: result };
     },
     commit(edit, writeOptions) {
+      const historyProblem = recordHistoryProblem(writeOptions);
+      if (historyProblem !== null) return historyProblem;
       if (!isRecord(edit)) return failure("INVALID_SCHEMA", "A document edit must be an object.");
       if (hasVoidedCommand(edit)) return failure("INVALID_GRAPH", "This command ID was undone and cannot be replayed; submit a new command.");
       const editId = typeof edit.editId === "string" ? edit.editId : "";

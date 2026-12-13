@@ -22,6 +22,8 @@ interface HarnessState {
   revision: number | null;
   /** Session-local definition revision, exposed for the acceptance harness. */
   definitionRevision: number | null;
+  /** M2.5-10j: "synced" | "recovering" | "outOfSync" for recovery checks. */
+  syncState: "synced" | "recovering" | "outOfSync";
   cursor: number;
   sessionId: string | null;
   projectPath: string | null;
@@ -100,6 +102,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     harnessWindow.__migrationState = {
       revision: current.authoritative.revision?.graphRevision ?? null,
       definitionRevision: current.authoritative.revision?.definitionRevision ?? null,
+      syncState: current.ephemeral.syncState,
       cursor: current.cursor,
       sessionId: current.authoritative.sessionId,
       projectPath: current.authoritative.projectPath,
@@ -240,6 +243,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     openProjectViaDialog: () => controller.openProjectViaDialog(),
     saveProjectAs: (path: string) => void controller.saveProject(path),
     reopenProject: () => void controller.reopenProject(),
+    resyncProject: () => void controller.resyncProject(),
     importAudioFile: (file: File) => void controller.importAudioFile(file),
     addModule: (moduleId: string) => void controller.addModule(moduleId),
     addModuleAt: (moduleId: string, position: { readonly x: number; readonly y: number }) =>

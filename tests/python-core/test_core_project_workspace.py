@@ -922,6 +922,193 @@ class GroupedTransactionHistoryTests(unittest.TestCase):
         self.assertEqual(fresh.undo()["error"]["code"], "NOT_FOUND")
 
 
+class RecordHistorySemanticsTests(unittest.TestCase):
+    """M2.5-10j-02: recordHistory=false is an initialisation-only baseline write.
+
+    The flag exists so the Studio starter project does not occupy a user undo
+    step. Once the session has an undo or redo branch, a non-history write would
+    either be lost from the branch or let a stale redo restore an older edit over
+    it, so it is rejected instead of silently corrupting the history.
+    """
+
+    def create(self):
+        definition = source_definition()
+        created = workspace.create_subgraph_workspace(
+            document_for(definition), {"modules": support.module_catalog()})
+        self.assertTrue(created["ok"], created.get("error"))
+        return created["value"]
+
+    def names_edit(self, edit_id: str, name: str, revision: int) -> dict:
+        return edit(edit_id, [{"type": "metadata.set", "nodeNames": {"call": name}}],
+                    definition_revision=revision)
+
+    def add_node_command(self, command_id: str, expected: int) -> dict:
+        return {
+            "schemaVersion": "0.2.0", "type": "graph.apply", "graphId": "m04-workspace",
+            "commandId": command_id, "expectedRevision": expected,
+            "operations": [{"type": "node.add", "node": {
+                "id": f"gain-{command_id}", "moduleId": "anae.gain",
+                "moduleVersion": "0.1.0", "layerId": "main",
+                "parameters": {"gain": 0.5}}}],
+        }
+
+    def test_j17_initialisation_write_does_not_occupy_a_history_step(self):
+        instance = self.create()
+        baseline = instance.commit(self.names_edit("baseline", "Base", 0), record_history=False)
+        self.assertTrue(baseline["ok"], baseline.get("error"))
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+        self.assertEqual(instance.undo()["error"]["code"], "NOT_FOUND")
+        # The baseline is part of the document, not of the undo branch.
+        self.assertEqual(instance.snapshot()["metadata"]["nodeNames"], {"call": "Base"})
+
+    def test_j17b_initialisation_works_on_a_reopened_project(self):
+        instance = self.create()
+        document = instance.read_document()
+        reopened = workspace.create_subgraph_workspace(
+            document, {"modules": support.module_catalog()})
+        self.assertTrue(reopened["ok"])
+        fresh = reopened["value"]
+        baseline = fresh.commit(self.names_edit("reopen-baseline", "Base", 0),
+                                record_history=False)
+        self.assertTrue(baseline["ok"], baseline.get("error"))
+        self.assertEqual(fresh.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+    def test_default_and_explicit_true_record_history(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("default", "A", 0))["ok"])
+        self.assertTrue(instance.commit(self.names_edit("explicit", "B", 1),
+                                        record_history=True)["ok"])
+        self.assertEqual(instance.history()["value"], {"undoDepth": 2, "redoDepth": 0})
+        self.assertEqual(instance.apply_graph(
+            self.add_node_command("graph-default", instance.revision()["graphRevision"]))["ok"], True)
+        self.assertEqual(instance.history()["value"]["undoDepth"], 3)
+
+    def test_consecutive_non_history_writes_are_allowed_while_empty(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("b1", "A", 0), record_history=False)["ok"])
+        self.assertTrue(instance.commit(self.names_edit("b2", "B", 1), record_history=False)["ok"])
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+    def test_non_history_write_after_undo_history_is_rejected(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("first", "A", 0))["ok"])
+        before = instance.snapshot()
+        rejected = instance.commit(self.names_edit("late-baseline", "B", 1),
+                                   record_history=False)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(rejected["error"]["path"], "recordHistory")
+        self.assertEqual(instance.snapshot(), before)
+        self.assertEqual(instance.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+    def test_non_history_write_after_undo_branch_is_rejected(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("first", "A", 0))["ok"])
+        self.assertTrue(instance.undo()["ok"])
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        before = instance.snapshot()
+        rejected = instance.commit(self.names_edit("late-baseline", "B", 1),
+                                   record_history=False)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(instance.snapshot(), before)
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        # The redo branch still restores the old edit, not the rejected write.
+        self.assertTrue(instance.redo()["ok"])
+        self.assertEqual(instance.snapshot()["metadata"]["nodeNames"], {"call": "A"})
+
+    def test_illegal_record_history_types_are_rejected(self):
+        instance = self.create()
+        for bad in ("false", 0, 1, None, [], {}):
+            with self.subTest(value=bad):
+                rejected = instance.commit(self.names_edit("bad", "A", 0),
+                                           record_history=bad)  # type: ignore[arg-type]
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+                self.assertEqual(rejected["error"]["path"], "recordHistory")
+        rejected_graph = instance.apply_graph(
+            self.add_node_command("bad-graph", 0), record_history="false")  # type: ignore[arg-type]
+        self.assertFalse(rejected_graph["ok"])
+        self.assertEqual(rejected_graph["error"]["path"], "recordHistory")
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+    def test_failed_non_history_transaction_keeps_the_valid_history(self):
+        instance = self.create()
+        # A rejected baseline write leaves an empty history empty.
+        failed_baseline = instance.commit(edit(
+            "broken-baseline",
+            [{"type": "metadata.set", "layout": {"missing": {"x": 1, "y": 2}}}],
+            graph_revision=0, definition_revision=0), record_history=False)
+        self.assertFalse(failed_baseline["ok"])
+        self.assertNotEqual(failed_baseline["error"]["path"], "recordHistory")
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+        # A rejected normal write keeps the valid history untouched.
+        self.assertTrue(instance.commit(self.names_edit("first", "A", 0))["ok"])
+        failed = instance.commit(edit(
+            "broken", [{"type": "metadata.set", "layout": {"missing": {"x": 1, "y": 2}}}],
+            graph_revision=0, definition_revision=1))
+        self.assertFalse(failed["ok"])
+        self.assertEqual(instance.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+    def test_no_op_non_history_write_is_still_governed_by_the_same_rule(self):
+        instance = self.create()
+        # A no-op baseline write on an empty history is allowed and adds no step.
+        self.assertTrue(instance.commit(self.names_edit("noop", "", 0),
+                                        record_history=False)["ok"])
+        self.assertEqual(instance.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+        self.assertTrue(instance.commit(self.names_edit("first", "A", 1))["ok"])
+        # The same no-op request with the baseline flag is now rejected.
+        rejected = instance.commit(self.names_edit("noop-late", "A", 2), record_history=False)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+
+    def test_duplicate_receipts_do_not_change_the_history(self):
+        instance = self.create()
+        first = instance.commit(self.names_edit("replay-me", "A", 0))
+        self.assertTrue(first["ok"])
+        depth = instance.history()["value"]
+        replay = instance.commit(self.names_edit("replay-me", "A", 0))
+        self.assertTrue(replay["ok"])
+        self.assertTrue(replay["value"]["replayed"])
+        self.assertEqual(instance.history()["value"], depth)
+        command = self.add_node_command("replay-command", instance.revision()["graphRevision"])
+        self.assertTrue(instance.apply_graph(command)["ok"])
+        depth = instance.history()["value"]
+        again = instance.apply_graph(command)
+        self.assertTrue(again["ok"])
+        self.assertEqual(instance.history()["value"], depth)
+
+    def test_revision_conflict_keeps_the_history(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("first", "A", 0))["ok"])
+        rejected = instance.commit(self.names_edit("stale", "B", 0))
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "REVISION_CONFLICT")
+        self.assertEqual(instance.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+        # A baseline write with a stale revision is also a conflict, not a
+        # recordHistory violation, while the history is still empty.
+        fresh = self.create()
+        conflict = fresh.commit(self.names_edit("stale-baseline", "B", 3),
+                                record_history=False)
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["error"]["code"], "REVISION_CONFLICT")
+        self.assertEqual(fresh.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+    def test_history_cap_still_counts_only_recorded_transactions(self):
+        instance = self.create()
+        self.assertTrue(instance.commit(self.names_edit("baseline", "Base", 0),
+                                        record_history=False)["ok"])
+        for index in range(55):
+            result = instance.commit(self.names_edit(f"names-{index}", f"N{index}", index + 1))
+            self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(instance.history()["value"]["undoDepth"],
+                         workspace.MAX_HISTORY_DEPTH)
+        for _ in range(workspace.MAX_HISTORY_DEPTH):
+            self.assertTrue(instance.undo()["ok"])
+        self.assertEqual(instance.history()["value"]["undoDepth"], 0)
+        self.assertEqual(instance.undo()["error"]["code"], "NOT_FOUND")
+
+
 class WorkspaceTransactionTests(unittest.TestCase):
     def create(self, document: dict | None = None, options: dict | None = None):
         definition = source_definition()

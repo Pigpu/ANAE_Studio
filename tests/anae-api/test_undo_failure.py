@@ -397,5 +397,202 @@ class GroupedHistoryOverHttpTests(support.ApiTestCase):
                              "NOT_FOUND", context="undo on a reopened project")
 
 
+_OMIT = object()
+
+
+class RecordHistorySemanticsOverHttpTests(support.ApiTestCase):
+    """M2.5-10j-02: the baseline flag is initialisation-only and cannot bypass
+    the redo branch, on both the commands and the edits endpoint."""
+
+    def new_session(self, graph_id: str) -> str:
+        return self.create_project(graph_id)["sessionId"]
+
+    def history(self, session_id: str) -> dict:
+        return support.assert_ok(self, self.client.get(f"/projects/{session_id}/history"),
+                                 context="history")
+
+    def graph(self, session_id: str) -> dict:
+        return support.assert_ok(self, self.client.get(f"/projects/{session_id}/graph"),
+                                 context="graph")
+
+    def add_gain(self, session_id: str, node_id: str = "amp", gain: float = 0.5,
+                 record_history: object = _OMIT, command_id: str = "add-amp") -> tuple:
+        revision = self.graph(session_id)["revision"]
+        body = {
+            "operations": [{"type": "node.add", "node": {
+                "id": node_id, "moduleId": "anae.gain", "moduleVersion": "0.1.0",
+                "layerId": "main", "parameters": {"gain": gain}}}],
+            "commandId": command_id,
+            "expectedRevision": revision["graphRevision"],
+        }
+        if record_history is not _OMIT:
+            body["recordHistory"] = record_history
+        return self.client.post(f"/projects/{session_id}/commands", body)
+
+    def set_gain(self, session_id: str, gain: float, command_id: str,
+                 record_history: object = _OMIT) -> tuple:
+        revision = self.graph(session_id)["revision"]
+        body = {
+            "operations": [{"type": "parameter.set", "nodeId": "amp",
+                            "parameterId": "gain", "value": gain}],
+            "commandId": command_id,
+            "expectedRevision": revision["graphRevision"],
+        }
+        if record_history is not _OMIT:
+            body["recordHistory"] = record_history
+        return self.client.post(f"/projects/{session_id}/commands", body)
+
+    def rename(self, session_id: str, edit_id: str, name: str,
+               record_history: object = _OMIT) -> tuple:
+        revision = self.graph(session_id)["revision"]
+        body = {
+            "operations": [{"type": "metadata.set", "nodeNames": {"amp": name}}],
+            "editId": edit_id,
+            "expectedGraphRevision": revision["graphRevision"],
+            "expectedDefinitionRevision": revision["definitionRevision"],
+        }
+        if record_history is not _OMIT:
+            body["recordHistory"] = record_history
+        return self.client.post(f"/projects/{session_id}/edits", body)
+
+    def gain_value(self, session_id: str) -> float:
+        graph = self.graph(session_id)["graph"]
+        node = next(node for node in graph["nodes"] if node["id"] == "amp")
+        return node["parameters"]["gain"]
+
+    def test_j17_a_baseline_write_does_not_occupy_a_history_step(self):
+        session_id = self.new_session("j17-project")
+        support.assert_ok(self, self.add_gain(session_id, record_history=False),
+                          context="baseline commands")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 0})
+        support.assert_error(self, self.client.post(f"/projects/{session_id}/undo"),
+                             "NOT_FOUND", context="undo baseline")
+        # The edits endpoint has the same baseline semantics.
+        support.assert_ok(self, self.rename(session_id, "baseline-edit", "Base",
+                                            record_history=False),
+                          context="baseline edits")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 0})
+
+    def test_j18_commands_non_history_write_cannot_bypass_the_redo_branch(self):
+        session_id = self.new_session("j18-project")
+        support.assert_ok(self, self.add_gain(session_id, gain=0.5, record_history=False),
+                          context="baseline")
+        support.assert_ok(self, self.set_gain(session_id, 0.7, "to-0.7"), context="to 0.7")
+        self.assertEqual(self.history(session_id), {"undoDepth": 1, "redoDepth": 0})
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/undo"), context="undo")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 1})
+        self.assertEqual(self.gain_value(session_id), 0.5)
+        rejected = self.set_gain(session_id, 0.3, "to-0.3", record_history=False)
+        support.assert_error(self, rejected, "INVALID_SCHEMA", context="non-history write")
+        self.assertEqual(rejected.json["error"]["path"], "/recordHistory")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 1})
+        self.assertEqual(self.gain_value(session_id), 0.5)
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/redo"), context="redo")
+        self.assertEqual(self.gain_value(session_id), 0.7)
+
+    def test_j19_edits_non_history_write_cannot_bypass_the_redo_branch(self):
+        session_id = self.new_session("j19-project")
+        support.assert_ok(self, self.add_gain(session_id, record_history=False), context="baseline")
+        support.assert_ok(self, self.rename(session_id, "first", "First"), context="first rename")
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/undo"), context="undo")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 1})
+        rejected = self.rename(session_id, "late-baseline", "Late", record_history=False)
+        support.assert_error(self, rejected, "INVALID_SCHEMA", context="non-history edit")
+        self.assertEqual(rejected.json["error"]["path"], "/recordHistory")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 1})
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/redo"), context="redo")
+        # The redo restored the first edit, not the rejected one.
+        document = support.assert_ok(self, self.client.get(f"/projects/{session_id}"))
+        self.assertEqual(document["snapshot"]["metadata"]["nodeNames"], {"amp": "First"})
+
+    def test_j20_illegal_record_history_types_are_rejected(self):
+        session_id = self.new_session("j20-project")
+        for bad in ("false", 0, 1, None, [], {}):
+            with self.subTest(value=bad):
+                command = self.add_gain(session_id, record_history=bad)
+                support.assert_error(self, command, "INVALID_SCHEMA", context="commands type")
+                edit = self.rename(session_id, "type-edit", "X", record_history=bad)
+                support.assert_error(self, edit, "INVALID_SCHEMA", context="edits type")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 0})
+
+    def test_j21_baseline_is_allowed_on_a_reopened_project(self):
+        session_id = self.new_session("j21-project")
+        support.assert_ok(self, self.add_gain(session_id, record_history=False), context="baseline")
+        support.assert_ok(self, self.rename(session_id, "first", "First"), context="first")
+        support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/save", {"path": "j21-project.soundgraph.json"}),
+            context="save")
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/close"), context="close")
+        opened = support.assert_ok(self, self.client.post(
+            "/projects/open", {"path": "j21-project.soundgraph.json"}), context="reopen")
+        reopened = opened["sessionId"]
+        self.assertEqual(self.history(reopened), {"undoDepth": 0, "redoDepth": 0})
+        support.assert_ok(self, self.rename(reopened, "reopen-baseline", "Base",
+                                            record_history=False),
+                          context="reopen baseline")
+        self.assertEqual(self.history(reopened), {"undoDepth": 0, "redoDepth": 0})
+
+    def test_j22_failed_baseline_transaction_keeps_the_history(self):
+        session_id = self.new_session("j22-project")
+        revision = self.graph(session_id)["revision"]
+        failed = self.client.post(f"/projects/{session_id}/edits", {
+            "operations": [{"type": "metadata.set",
+                            "layout": {"missing": {"x": 1, "y": 2}}}],
+            "editId": "broken-baseline",
+            "expectedGraphRevision": revision["graphRevision"],
+            "expectedDefinitionRevision": revision["definitionRevision"],
+            "recordHistory": False,
+        })
+        support.assert_error(self, failed, "INVALID_SCHEMA", context="broken baseline")
+        self.assertNotEqual(failed.json["error"].get("path"), "/recordHistory")
+        self.assertEqual(self.history(session_id), {"undoDepth": 0, "redoDepth": 0})
+
+    def test_j23_receipt_replay_does_not_change_the_history(self):
+        session_id = self.new_session("j23-project")
+        support.assert_ok(self, self.add_gain(session_id, record_history=False), context="baseline")
+        revision = self.graph(session_id)["revision"]
+        body = {
+            "operations": [{"type": "parameter.set", "nodeId": "amp",
+                            "parameterId": "gain", "value": 0.7}],
+            "commandId": "replay-command",
+            "expectedRevision": revision["graphRevision"],
+        }
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/commands", body),
+                          context="command")
+        depth = self.history(session_id)
+        replay = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/commands", body), context="command replay")
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(self.history(session_id), depth)
+        revision = self.graph(session_id)["revision"]
+        edit_body = {
+            "operations": [{"type": "metadata.set", "nodeNames": {"amp": "Replay"}}],
+            "editId": "replay-edit",
+            "expectedGraphRevision": revision["graphRevision"],
+            "expectedDefinitionRevision": revision["definitionRevision"],
+        }
+        support.assert_ok(self, self.client.post(f"/projects/{session_id}/edits", edit_body),
+                          context="edit")
+        depth = self.history(session_id)
+        replay_edit = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/edits", edit_body), context="edit replay")
+        self.assertTrue(replay_edit["replayed"])
+        self.assertEqual(self.history(session_id), depth)
+
+    def test_j24_history_cap_counts_only_recorded_transactions(self):
+        session_id = self.new_session("j24-project")
+        support.assert_ok(self, self.add_gain(session_id, record_history=False), context="baseline")
+        for index in range(55):
+            support.assert_ok(self, self.set_gain(session_id, 0.5, f"edit-{index}"),
+                              context=f"edit {index}")
+        self.assertEqual(self.history(session_id)["undoDepth"], 50)
+        for _ in range(50):
+            support.assert_ok(self, self.client.post(f"/projects/{session_id}/undo"),
+                              context="undo")
+        self.assertEqual(self.history(session_id)["undoDepth"], 0)
+        support.assert_error(self, self.client.post(f"/projects/{session_id}/undo"),
+                             "NOT_FOUND", context="undo past cap")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

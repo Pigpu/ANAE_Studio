@@ -17,7 +17,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -3713,24 +3713,33 @@ async function scenarioThreeEntryUi(cdp, context) {
           throw new Error(`${project.name}: opened graphId ${opened.graph.graphId}, expected ${project.graphId}`);
         }
 
-        // Real UI edit: focus the node card's first numeric parameter and commit
-        // it with Enter (the store's commitNodeParameter path).
-        const hasInput = await evaluate(cdp, `(() => {
-          const element = document.querySelector('[data-node-id="${project.editNodeId}"] .node-num-input');
-          if (element === null) return false;
-          element.scrollIntoView({ block: "center", inline: "nearest" });
-          return true;
-        })()`);
-        if (!hasInput) throw new Error(`${project.name}: no parameter input on ${project.editNodeId}`);
-        await typeInto(cdp, `[data-node-id="${project.editNodeId}"] .node-num-input`, String(project.editValue));
-        await waitFor(cdp, `(async () => {
-          const info = await window.__migrationClient.project(window.__migrationState.sessionId);
-          const node = info.snapshot.graph.nodes.find((item) => item.id === ${JSON.stringify(project.editNodeId)});
-          if (node === undefined) return false;
-          return Object.values(node.parameters ?? {})
-            .some((value) => Math.abs(Number(value) - ${project.editValue}) < 1e-6);
-        })()`, { timeout: 15_000 });
+        const editKind = project.editKind ?? "graph-command";
+        if (editKind === "definition-wrap") {
+          // A real document edit: wrap two nodes into a new subgraph definition
+          // through the Studio panel (definition.put + graph command + layout).
+          await wrapSelectionInto(cdp, project.wrapName ?? "Acceptance Wrap",
+            project.editNodeIds ?? []);
+        } else {
+          // Real UI edit: focus the node card's first numeric parameter and
+          // commit it with Enter (the store's commitNodeParameter path).
+          const hasInput = await evaluate(cdp, `(() => {
+            const element = document.querySelector('[data-node-id="${project.editNodeId}"] .node-num-input');
+            if (element === null) return false;
+            element.scrollIntoView({ block: "center", inline: "nearest" });
+            return true;
+          })()`);
+          if (!hasInput) throw new Error(`${project.name}: no parameter input on ${project.editNodeId}`);
+          await typeInto(cdp, `[data-node-id="${project.editNodeId}"] .node-num-input`, String(project.editValue));
+          await waitFor(cdp, `(async () => {
+            const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+            const node = info.snapshot.graph.nodes.find((item) => item.id === ${JSON.stringify(project.editNodeId)});
+            if (node === undefined) return false;
+            return Object.values(node.parameters ?? {})
+              .some((value) => Math.abs(Number(value) - ${project.editValue}) < 1e-6);
+          })()`, { timeout: 15_000 });
+        }
         const edited = await reading();
+        const beforeSave = await reading();
 
         // 文件 > 保存 writes the opened path (no dialog for a project that already
         // has a path); wait for the real "已保存" status.
@@ -3759,6 +3768,14 @@ async function scenarioThreeEntryUi(cdp, context) {
         if (downloaded.sha256 !== reportedSha) {
           throw new Error(`${project.name}: downloaded bytes ${downloaded.sha256} != export SHA ${reportedSha}`);
         }
+        // Chrome names the export after the revision, so two projects can share
+        // a name and overwrite each other. Keep a uniquely named copy and record
+        // that path, otherwise the audio analysis reads another project's WAV.
+        const uniqueName = `${project.name}-${downloaded.sha256.slice(0, 12)}.wav`;
+        const uniquePath = join(downloadsDir, uniqueName);
+        await copyFile(downloaded.path, uniquePath);
+        downloaded.path = uniquePath;
+        downloaded.name = uniqueName;
 
         // Close the session so the next open can own the same path again, then
         // reload and open the saved file once more through the same UI path.
@@ -3773,29 +3790,35 @@ async function scenarioThreeEntryUi(cdp, context) {
         await sleep(400);
         const reopened = await reading();
 
+        const entryOf = (value) => ({
+          graph: value.graph, definitions: value.definitions,
+          definitionLayouts: value.definitionLayouts, metadata: value.metadata,
+          assets: value.assets, wavSha256: value.wavSha256,
+          frames: value.frames, channels: value.channels,
+          sessionRevision: value.sessionRevision, projectPath: value.projectPath,
+        });
         results.push({
           name: project.name,
           path: project.path,
           graphId: project.graphId,
-          editNodeId: project.editNodeId,
-          editValue: project.editValue,
+          editKind,
+          expectedDefinitionEdits: editKind === "document-edit" ? 1 : 0,
+          editNodeId: project.editNodeId ?? null,
+          editValue: project.editValue ?? null,
+          editNodeIds: project.editNodeIds ?? null,
           options: edited.options,
-          opened: { graph: opened.graph, definitions: opened.definitions,
-            definitionLayouts: opened.definitionLayouts, metadata: opened.metadata,
-            assets: opened.assets },
-          edited: { graph: edited.graph, definitions: edited.definitions,
-            definitionLayouts: edited.definitionLayouts, metadata: edited.metadata,
-            assets: edited.assets, wavSha256: edited.wavSha256,
-            sessionRevision: edited.sessionRevision, projectPath: edited.projectPath },
-          reopened: { graph: reopened.graph, definitions: reopened.definitions,
-            definitionLayouts: reopened.definitionLayouts, metadata: reopened.metadata,
-            assets: reopened.assets, wavSha256: reopened.wavSha256,
-            sessionRevision: reopened.sessionRevision, projectPath: reopened.projectPath },
+          opened: entryOf(opened),
+          edited: entryOf(edited),
+          beforeSave: entryOf(beforeSave),
+          afterSave: entryOf(await reading()),
+          reopened: entryOf(reopened),
           savedSha256: savedSha,
           savedBytes,
           savedRevision,
           downloadedSha256: downloaded.sha256,
           downloadedBytes: downloaded.bytes,
+          downloadedPath: downloaded.path,
+          downloadedName: downloaded.name,
         });
         details.push(`${project.name}: saved ${savedSha.slice(0, 12)} download ${downloaded.sha256.slice(0, 12)}`);
       }
@@ -3804,6 +3827,136 @@ async function scenarioThreeEntryUi(cdp, context) {
       }
       return details.join("; ");
     });
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10j-01: a lost mutation response must recover to the server state
+ * ------------------------------------------------------------------ */
+
+async function scenarioRecoveryUi(cdp, context) {
+  const { base, recorder } = context;
+  const group = "recovery-ui";
+
+  // Install a fetch wrapper for every new document: it can drop the next
+  // successful mutation response or fail the next graph reads (M2.5-10j-01).
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const raw = window.fetch.bind(window);
+      window.__anaeDropNext = null;
+      window.__anaeFailReads = 0;
+      window.__anaeDropCount = 0;
+      window.fetch = async (...args) => {
+        const url = String(args[0]);
+        let path = url;
+        try { path = new URL(url).pathname; } catch { /* keep url */ }
+        if (window.__anaeFailReads > 0 && path.endsWith("/graph")) {
+          window.__anaeFailReads -= 1;
+          throw new TypeError("simulated graph read failure");
+        }
+        const response = await raw(...args);
+        if (window.__anaeDropNext !== null && path.endsWith(window.__anaeDropNext) && response.ok) {
+          window.__anaeDropNext = null;
+          window.__anaeDropCount += 1;
+          await response.text();
+          throw new DOMException("response lost", "TimeoutError");
+        }
+        return response;
+      };
+    })();`,
+  });
+
+  const serverState = () => evaluate(cdp, `(async () => {
+    const graph = await window.__migrationClient.graph(window.__migrationState.sessionId);
+    const history = await window.__migrationClient.history(window.__migrationState.sessionId);
+    return { revision: graph.revision, depth: history, nodes: graph.graph.nodes.length };
+  })()`);
+  const setDrop = (suffix) => evaluate(cdp, `window.__anaeDropNext = ${JSON.stringify(suffix)}`);
+  const setFailReads = (count) => evaluate(cdp, `window.__anaeFailReads = ${count}`);
+  const waitSynced = async () => {
+    await waitUntil(cdp, "window.__migrationState?.syncState === 'synced'", { timeout: 25_000 });
+    await waitIdle(cdp).catch(() => null);
+  };
+  const assertMatchesServer = async (label) => {
+    const state = await readHarness(cdp);
+    const server = await serverState();
+    if (state.revision !== server.revision.graphRevision) {
+      throw new Error(`${label}: studio revision ${state.revision} != server ${server.revision.graphRevision}`);
+    }
+    if (state.undoDepth !== server.depth.undoDepth || state.redoDepth !== server.depth.redoDepth) {
+      throw new Error(`${label}: depth ${state.undoDepth}/${state.redoDepth} != server ${server.depth.undoDepth}/${server.depth.redoDepth}`);
+    }
+    if (state.nodeCount !== server.nodes) {
+      throw new Error(`${label}: node count ${state.nodeCount} != server ${server.nodes}`);
+    }
+    return { state, server };
+  };
+
+  await recorder.run(group, "recovery-ui.lost-edits", "A lost add response recovers without duplicating the node", async () => {
+    await freshSession(cdp, base);
+    await addModule(cdp, "anae.gain");
+    await setDrop("/edits");
+    await addModule(cdp, "anae.gain");
+    await waitSynced();
+    const { state } = await assertMatchesServer("lost edits");
+    const status = await readStatus(cdp);
+    if (!/未能确认|not be confirmed/.test(status)) {
+      throw new Error(`status does not say the outcome is unconfirmed: ${status}`);
+    }
+    const ids = await evaluate(cdp, "window.__migrationState.nodeCount");
+    if (ids !== 3) throw new Error(`expected 3 nodes (starter + 2 adds), got ${ids}`);
+    if ((state.syncState) !== "synced") throw new Error(`syncState ${state.syncState}`);
+    return `nodes ${state.nodeCount}, revision ${state.revision}, status truthful`;
+  });
+
+  await recorder.run(group, "recovery-ui.lost-undo", "A lost undo response adopts the server history depth", async () => {
+    await freshSession(cdp, base);
+    await addModule(cdp, "anae.gain");
+    await setDrop("/undo");
+    await undoOnce(cdp, "recovery undo");
+    await waitSynced();
+    await assertMatchesServer("lost undo");
+    return "undo depth and revision match the server";
+  });
+
+  await recorder.run(group, "recovery-ui.lost-redo", "A lost redo response adopts the server history depth", async () => {
+    await freshSession(cdp, base);
+    await addModule(cdp, "anae.gain");
+    await undoOnce(cdp, "pre-redo undo");
+    await setDrop("/redo");
+    await redoOnce(cdp, "recovery redo");
+    await waitSynced();
+    await assertMatchesServer("lost redo");
+    return "redo depth and revision match the server";
+  });
+
+  await recorder.run(group, "recovery-ui.out-of-sync", "Failed recovery blocks writes, then the resync button recovers", async () => {
+    await freshSession(cdp, base);
+    await addModule(cdp, "anae.gain");
+    await addModule(cdp, "anae.gain");
+    const before = await readHarness(cdp);
+    await setDrop("/undo");
+    await setFailReads(99);
+    await press(cdp, "z", { modifiers: 2 });
+    await waitUntil(cdp, "window.__migrationState?.syncState === 'outOfSync'", { timeout: 25_000 });
+    const stuck = await readHarness(cdp);
+    if (stuck.revision?.graphRevision !== before.revision?.graphRevision) {
+      throw new Error("an unconfirmed recovery must keep the last confirmed revision");
+    }
+    const resyncVisible = await evaluate(cdp, "document.querySelector('#resync') !== null");
+    if (!resyncVisible) throw new Error("the resync button is not shown while out of sync");
+    // A write while out of sync is refused instead of being sent on a stale snapshot.
+    const dropCountBefore = await evaluate(cdp, "window.__anaeDropCount");
+    await press(cdp, "z", { modifiers: 2 });
+    await sleep(600);
+    if ((await evaluate(cdp, "window.__anaeDropCount")) !== dropCountBefore) {
+      throw new Error("a write was sent while the project was out of sync");
+    }
+    await setFailReads(0);
+    await clickSelector(cdp, "#resync");
+    await waitSynced();
+    await assertMatchesServer("resync");
+    return "writes paused while out of sync; resync restored the server state";
+  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -4071,6 +4224,7 @@ async function main() {
     "three-entry": scenarioThreeEntry,
     "three-entry-ui": scenarioThreeEntryUi,
     "history-ui": scenarioHistoryUi,
+    "recovery-ui": scenarioRecoveryUi,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {

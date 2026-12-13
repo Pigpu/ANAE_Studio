@@ -535,6 +535,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         operations = body.get("operations")
         if not isinstance(operations, list) or not operations:
             return _bad_request("commands needs a non-empty operations array.")
+        record_history = body.get("recordHistory", True)
+        if not isinstance(record_history, bool):
+            return _bad_request("recordHistory must be a boolean.")
         session = entry["session"]
         identifier, digest = mutation_id(body, "commandId", operations)
         with session_lock(entry):
@@ -545,7 +548,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 operations,
                 command_id=body.get("commandId"),
                 expected_revision=body.get("expectedRevision"),
-                record_history=body.get("recordHistory") is not False,
+                record_history=record_history,
             )
             if not applied.get("ok"):
                 return result_response(applied)
@@ -566,6 +569,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         operations = body.get("operations")
         if not isinstance(operations, list) or not operations:
             return _bad_request("edits needs a non-empty operations array.")
+        record_history = body.get("recordHistory", True)
+        if not isinstance(record_history, bool):
+            return _bad_request("recordHistory must be a boolean.")
         session = entry["session"]
         identifier, digest = mutation_id(body, "editId", operations)
         with session_lock(entry):
@@ -577,7 +583,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 edit_id=body.get("editId"),
                 expected_graph_revision=body.get("expectedGraphRevision"),
                 expected_definition_revision=body.get("expectedDefinitionRevision"),
-                record_history=body.get("recordHistory") is not False,
+                record_history=record_history,
             )
             if not committed.get("ok"):
                 return result_response(committed)

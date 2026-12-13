@@ -303,6 +303,61 @@ class UndoTests(unittest.TestCase):
                              "redo restores the audio of the replayed content")
 
 
+class RecordHistorySemanticsTests(unittest.TestCase):
+    """M2.5-10j-02: recordHistory=false is only an initialisation baseline."""
+
+    def test_sdk_passes_the_baseline_flag_and_rejects_it_after_history(self):
+        sdk = support.new_sdk()
+        self.addCleanup(sdk.close)
+        session = unwrap(sdk.create_project("sdk-baseline", seed=42))
+        baseline = session.commit_operations(
+            [{"type": "metadata.set", "nodeNames": {}}],
+            edit_id="sdk-baseline", record_history=False)
+        self.assertTrue(baseline["ok"], baseline.get("error"))
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+        recorded = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-recorded",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"])
+        self.assertTrue(recorded["ok"], recorded.get("error"))
+        rejected = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-late-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history=False)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(rejected["error"]["path"].lstrip("/"), "recordHistory")
+        self.assertEqual(session.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+        # The redo branch is protected the same way through the SDK.
+        self.assertTrue(session.undo()["ok"])
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        branch_rejected = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-branch-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history=False)
+        self.assertFalse(branch_rejected["ok"])
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        self.assertTrue(session.redo()["ok"])
+
+        # An illegal flag type is rejected before any state changes.
+        typed = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-typed-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history="false")
+        self.assertFalse(typed["ok"])
+        self.assertEqual(typed["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(session.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+
 class MultiStepHistoryTests(unittest.TestCase):
     """M2.5-10f-02: one ordered undo/redo history for every operation kind."""
 

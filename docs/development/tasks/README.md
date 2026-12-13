@@ -4,12 +4,14 @@
 
 ## 接下来做什么
 
+[M3 单人开发顺序和演示目标](../m3-execution-review.md)待审查。
+
 Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验。下一阶段是 M3。下表为规划，新增公共字段先交契约评审。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
-| 当前 | [M2.5-10j](../m2-5-10hi-review.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。 |
-| 当前 | [M2.5-10k](../m2-5-10hi-review.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。 |
+| 已验收 | [M2.5-10j](../m2-5-10j-recovery-history-repair.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。未知结果进入恢复/未同步状态，一致性快照后采纳，不重发写入；`recordHistory:false` 仅空历史基线。独立复验通过。 |
+| 已验收 | [M2.5-10k](../m2-5-10k-evidence-audio-integrity.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。证据结构校验、定义修订阶段断言、真实下载+独立渲染核对、K01–K30 反例、八组真实 UI 8/8。独立复验通过。 |
 | 下一阶段 | [M3-01 至 12](plan/m3.md) | Agent 自主创作、试听、评价与修改。先定评测和动态接口，再接模型与分析器。 |
 | 规划 | [M4-01 至 07](plan/m4.md) | 图片和参考音频指导声音设计。 |
 | 规划 | [M5-01 至 10](plan/m5.md) | Electron 桌面创作、协同与交付。 |
@@ -56,3 +58,7 @@ Tech Leader 在 fb7ece4 工作树核对事务、浏览器、七组 UI 对照及�
 ## 10h / 10i 独立复验
 
 Tech Leader 依托本地原生库、API 与浏览器复测历史边界、失败恢复、三入口及回归。仅更新验收文档与 work/tl-1213-10hi 证据。
+
+## 10j / 10k 收尾与 M3 评审
+
+Tech Leader 用本地原生库、API 和浏览器复验四项问题及核心回归。范围为 docs 和 work/tl-jk-review。M3 只规划，不开发。

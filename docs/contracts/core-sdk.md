@@ -90,6 +90,13 @@ Tech Leader 复验发现 Studio 的一个用户操作可能包含两次写入（
 - 修订规则不变：每次提交与每次历史移动都让 `graphRevision`/`definitionRevision` 单调增长；被撤销
   的请求 ID 永久作废；新提交清空重做栈；历史仍只存内存、不写入工程文件。
 
+## 初始化基线写入（M2.5-10j-02，2026-12-13）
+
+`apply_graph`/`commit` 的 `recordHistory` 参数（默认 `true`）只允许在会话没有任何历史时传
+`false`：这是初始化基线写入，不占撤销步，也不清空重做栈。类型必须是布尔；历史非空时传 `false`
+返回 `INVALID_SCHEMA`，路径 `recordHistory`。该规则在 Core、TypeScript Workspace、Python SDK 与
+HTTP 入口一致，重放请求、失败事务和无变化写入都遵循同一判定。
+
 ## 有界历史：多步撤销与重做（M2.5-10f-02，2026-12-12）
 
 Tech Leader 批准在现有 Workspace 会话内补齐撤销/重做接入，不改变公共工程格式、Schema、错误码或原生执行语义。语义如下：

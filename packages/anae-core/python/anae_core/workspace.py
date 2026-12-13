@@ -331,6 +331,28 @@ class SubgraphWorkspace:
 
     # -- internal history helpers ---------------------------------------
 
+    def _record_history_problem(self, record_history: Any) -> Optional[dict]:
+        """Validate the ``recordHistory`` write flag (M2.5-10j-02).
+
+        ``recordHistory: false`` marks a baseline write (the Studio starter
+        project) that must not occupy a user undo step. It is only meaningful
+        while the session has no history at all: once an undo or redo branch
+        exists, a non-history write would either be lost from the branch or let a
+        stale redo restore an older edit over it. Restricting the flag to the
+        empty-history baseline keeps one interpretation in Core, SDK and HTTP.
+        """
+
+        if not isinstance(record_history, bool):
+            return failure(INVALID_SCHEMA, "recordHistory must be a boolean.", "recordHistory")
+        if not record_history and (len(self._undo_history) > 0 or len(self._redo_history) > 0):
+            return failure(
+                INVALID_SCHEMA,
+                "recordHistory=false is only allowed for an initialisation write: "
+                "this session already has undo or redo history.",
+                "recordHistory",
+            )
+        return None
+
     def _record_history(self, previous_state: dict) -> None:
         """Push the pre-commit state and drop the invalidated redo branch."""
 
@@ -864,6 +886,9 @@ class SubgraphWorkspace:
 
     @_synchronized
     def apply_graph(self, command: Any, *, record_history: bool = True) -> dict:
+        record_history_problem = self._record_history_problem(record_history)
+        if record_history_problem is not None:
+            return record_history_problem
         if is_record(command):
             command = normalize_numbers(command)
             command_id = command.get("commandId")
@@ -956,6 +981,9 @@ class SubgraphWorkspace:
 
     @_synchronized
     def commit(self, edit: Any, *, record_history: bool = True) -> dict:
+        record_history_problem = self._record_history_problem(record_history)
+        if record_history_problem is not None:
+            return record_history_problem
         if not is_record(edit):
             return failure(INVALID_SCHEMA, "A document edit must be an object.")
         # Same number reading as the Core boundary: validation, staging and the

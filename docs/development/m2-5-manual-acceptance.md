@@ -83,6 +83,34 @@
     内容。
 11. 用“文件 → 保存”保存后关闭并重新打开：预期“撤销/重做”都不可用，历史不跨会话保留。
 
+## 4b. 异常恢复与重新同步（M2.5-10j）
+
+1. 打开 A-plain，添加一个增益节点，确认状态栏修订号前进。
+2. 打开浏览器开发者工具的 Network 面板，切换到 Offline，再从“模块”面板添加一个增益节点：
+   预期状态栏先显示“正在确认工程状态”，随后显示“操作结果未能确认，已同步到服务端最新状态”，
+   不出现“操作失败”，也不出现两个相同节点。
+3. 恢复网络，等待两秒：预期状态栏修订号与撤销深度继续可用，撤销一次只撤销一个操作。
+4. 再次切到 Offline 后按 Ctrl+Z：预期进入“工程状态尚未同步，写入已暂停”，状态栏出现“重新同步”
+   按钮；此时再按 Ctrl+Z 不会发出请求（Network 面板没有新的 `/undo` 请求）。
+5. 恢复网络后点“重新同步”：预期提示“已同步最新工程状态”，修订号与服务端一致，撤销/重做可用。
+6. 在“正在确认工程状态”期间用“文件 → 最近打开”打开另一个工程：预期最终停留在新打开的工程，
+   旧工程的状态不会覆盖它。
+
+## 4c. 三入口验收与音频检查（M2.5-10k）
+
+1. 运行 `scripts/verify-three-entry-ui.py --out work/m2-5-closeout/10k/three-entry`：预期八组工程
+   全部 PASS，命令退出码为 0。
+2. 用记事本打开 `work/m2-5-closeout/10k/three-entry/A-plain.record.json`，删掉
+   `studioEdited.sessionRevision.definitionRevision` 一行后另存到临时目录，运行
+   `scripts/verify-three-entry-ui.py --records-only <临时目录>`：预期退出码为 1，输出指出
+   `definitionRevision missing or invalid`。
+3. 打开 `H-definition-change.record.json`：预期 `studioEdited.sessionRevision.definitionRevision`
+   为 1，`studioReopened.sessionRevision.definitionRevision` 为 0，图修订三入口与文件一致。
+4. 打开 `work/m2-5-closeout/10k/audio/quality.json`：预期 C 的旧口径满幅样本为 4326、D 为 27、
+   E 为 1285，帧数 A–F/H 为 12000、G 为 24000，所有工程 `validation.ok` 为 true。
+5. 试听 C、E：预期能听到明显的满刻度削波感；试听 D：预期是正常满刻度正弦，没有持续失真平台。
+   听感结论单独记录，不用程序化指标代替。
+
 ## 5. 真实声卡试听
 
 1. 打开 `A-plain.soundgraph.json`，点击“试听”。
