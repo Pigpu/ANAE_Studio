@@ -1691,10 +1691,14 @@ void main() {
 }
 `
 
-function createEngine(): GlassEngine | null {
+async function createEngine(): Promise<GlassEngine | null> {
   const glCanvas = document.createElement('canvas')
   const gl = glCanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
   if (!gl) return null
+  // ANAE: never block the editor on a synchronous shader compile. Keep the
+  // existing CSS controls on browsers without non-blocking completion queries.
+  const parallel = gl.getExtension('KHR_parallel_shader_compile')
+  if (!parallel) return null
   const compile = (type: number, src: string) => {
     const s = gl.createShader(type)
     if (!s) return null
@@ -1709,6 +1713,12 @@ function createEngine(): GlassEngine | null {
   gl.attachShader(program, vs)
   gl.attachShader(program, fs)
   gl.linkProgram(program)
+  gl.flush()
+  const deadline = performance.now() + 30000
+  while (!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+    if (gl.isContextLost() || performance.now() > deadline) return null
+    await new Promise<void>(resolve => window.setTimeout(resolve, 32))
+  }
   // A shader's own status is asked for only when linking fails: every such question waits for
   // the GPU, and a program that linked has answered it.
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -3579,7 +3589,20 @@ let engine: GlassEngine | null | undefined
 
 /** The shared engine (created on first use, client only). `null` = no WebGL2: use the CSS look. */
 export function getGlassEngine(): GlassEngine | null {
-  if (typeof window === 'undefined') return null
-  if (engine === undefined) engine = createEngine()
-  return engine
+  return engine ?? null
+}
+
+// The two lenses share one compilation, including across editor tab changes.
+const subscribers = new Set<() => void>()
+export function subscribeGlassEngine(notify: () => void) {
+  subscribers.add(notify)
+  if (engine === undefined) {
+    engine = null
+    void createEngine().then(ready => {
+      if (!ready) return
+      engine = ready
+      for (const listener of subscribers) listener()
+    }).catch(error => console.warn('[liquid-glass] CSS fallback', error))
+  }
+  return () => { subscribers.delete(notify) }
 }

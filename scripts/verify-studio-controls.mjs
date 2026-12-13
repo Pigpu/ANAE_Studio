@@ -46,9 +46,13 @@ try {
   await tap("#stop");
   await until("au.paused && Number($('.transport-strip output').textContent)===0");
   console.log("PASS transport and event log");
+  await run("window.scriptStart = performance.now()");
   await tap("[data-tab-id=script]");
   await until("ed.value.includes('frequency=220')");
   await until("!!$('.script-tools [role=toolbar] #apply-script')");
+  const coldMs = await run("new Promise(resolve=>requestAnimationFrame(()=>resolve(performance.now()-window.scriptStart)))");
+  console.log("Cold script controls ready (ms)", Math.round(coldMs));
+  assert.ok(coldMs < 1500, "First script switch stalled");
   assert.ok(await run("(()=>{const box=$('.code-editor-card').getBoundingClientRect(), tools=$('.script-tools').getBoundingClientRect();return tools.top>=box.top && tools.top-box.top<20 && tools.right<=box.right && box.right-tools.right<24})()"));
   await until("getComputedStyle($('.agent-capsule-wrap')).display === 'none'");
   assert.ok(await run(`(() => {
