@@ -11,10 +11,6 @@ import type {
 import LiquidGlassMenu, { type LiquidMenuItem } from "../fx/glass/LiquidGlassMenu.vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
 import { SUPPORTED_LOCALES, type Locale } from "../i18n/index.ts";
-import type {
-  AgentProgressStep,
-  AgentRunSummaryState,
-} from "../panels/AgentProgressCard.vue";
 import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.vue";
 import EventsPanel from "../panels/EventsPanel.vue";
 import ModuleCatalogPanel from "../panels/ModuleCatalogPanel.vue";
@@ -24,13 +20,8 @@ import LayersPanel from "../panels/LayersPanel.vue";
 import MonitorPanel from "../panels/MonitorPanel.vue";
 import TimelinePanel from "../panels/TimelinePanel.vue";
 import StudioModals, { type ActiveModalKind } from "../panels/StudioModals.vue";
-import {
-  defaultAgentModelSettings,
-  type AgentAttachment,
-  type AgentHistoryEntry,
-  type AgentModelSettings,
-  type AgentThoughtItem,
-} from "./agent/types.ts";
+import type { AgentAttachment, AgentMode } from "./agent/types.ts";
+import { useAgentChat } from "./agent/useAgentChat.ts";
 import {
   BOTTOM_DOCK_DEFAULT_HEIGHT,
   clampAllDockSizes,
@@ -42,7 +33,6 @@ import {
   RIGHT_DOCK_DEFAULT_WIDTH,
   type DockLayoutSizes,
 } from "./layout/dockResize.ts";
-import { generateAgentPreviewPython } from "./script/soundGraphToPython.ts";
 import { COMBINED_PROJECT_PATH, PLAIN_PROJECT_PATH } from "./store/projectStore.ts";
 import { useStudio } from "./store/useStudio.ts";
 
@@ -53,7 +43,6 @@ const canvasStageRef = ref<InstanceType<typeof CanvasStage> | null>(null);
 const paletteAddCount = ref(0);
 
 const RECENT_STORAGE_KEY = "anae.recentPaths";
-const AGENT_SETTINGS_STORAGE_KEY = "anae.agentSettings";
 const LAYOUT_SIZES_STORAGE_KEY = "anae.layoutSizes";
 const DEFAULT_RECENT_PATHS: readonly string[] = [PLAIN_PROJECT_PATH, COMBINED_PROJECT_PATH];
 
@@ -201,40 +190,9 @@ function rememberRecentPath(path: string): void {
   }
 }
 
-const agentSettings = ref<AgentModelSettings>(
-  (() => {
-    const fallback = defaultAgentModelSettings();
-    try {
-      const raw = window.localStorage.getItem(AGENT_SETTINGS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<AgentModelSettings>;
-        const mode =
-          parsed.mode === "manual" || parsed.mode === "agent" || parsed.mode === "advanced"
-            ? parsed.mode
-            : fallback.mode;
-        return {
-          mode,
-          provider: typeof parsed.provider === "string" ? (parsed.provider as AgentModelSettings["provider"]) : fallback.provider,
-          modelName: typeof parsed.modelName === "string" ? parsed.modelName : fallback.modelName,
-          apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
-          baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
-        };
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-    return fallback;
-  })(),
-);
-
-function updateAgentSettings(patch: Partial<AgentModelSettings>): void {
-  agentSettings.value = { ...agentSettings.value, ...patch };
-  try {
-    window.localStorage.setItem(AGENT_SETTINGS_STORAGE_KEY, JSON.stringify(agentSettings.value));
-  } catch {
-    // Ignore storage errors.
-  }
-}
+/* ── Agent chat: one composable owns real runs, streams and settings ── */
+const agent = useAgentChat({ onPhase: (next) => setAgentPhase(next) });
+const agentMode = computed<AgentMode>(() => agent.mode.value);
 
 // Keep recent list synced when authoritative projectPath updates
 watch(
@@ -376,21 +334,12 @@ function onLanguageSelect(itemId: string): void {
   }
 }
 
-/* ── Agent Visual Choreography (Centered Canvas Sweep-to-Halo + Right Panel Thinking Stream) ── */
-const agentButtonStatus = ref<ActionButtonStatus>("idle");
-const agentRunState = ref<AgentRunSummaryState>("idle");
-const agentPromptHistory = ref("");
-const agentAttachmentsHistory = ref<AgentAttachment[]>([]);
-const agentActiveStepIndex = ref(-1);
-const agentThinkingSeconds = ref(0);
-const agentGeneratedScript = ref("");
-const agentHistory = ref<AgentHistoryEntry[]>([]);
+/* ── Agent Chat Wiring (real model runs; the aura follows real events) ── */
+const agentButtonStatus = computed<ActionButtonStatus>(() => {
+  if (agent.working.value) return "pending";
+  return "idle";
+});
 const auraOrigin = ref<AuraOrigin | null>(null);
-
-let historyCounter = 0;
-let auraTimers: ReturnType<typeof setTimeout>[] = [];
-let thinkingClock: ReturnType<typeof setInterval> | null = null;
-let thinkingStartedAt = 0;
 
 function revokeAttachments(items: readonly AgentAttachment[]): void {
   if (typeof URL === "undefined") return;
@@ -401,228 +350,38 @@ function revokeAttachments(items: readonly AgentAttachment[]): void {
   }
 }
 
-function stopThinkingClock(): void {
-  if (thinkingClock !== null) {
-    clearInterval(thinkingClock);
-    thinkingClock = null;
-  }
-}
-
-const isAdvancedMode = computed(() => agentSettings.value.mode === "advanced");
-
-const agentSteps = computed<readonly AgentProgressStep[]>(() => {
-  const labels = isAdvancedMode.value
-    ? [t("agent.step1"), t("agent.step2"), t("agent.step3"), t("agent.step4"), t("agent.stepAdvanced")]
-    : [t("agent.step1"), t("agent.step2"), t("agent.step3"), t("agent.step4")];
-  const idx = agentActiveStepIndex.value;
-  const completedAll =
-    agentRunState.value === "draft-ready" ||
-    agentRunState.value === "approved" ||
-    agentRunState.value === "discarded";
-  return labels.map((label, i) => ({
-    id: `step-${i}`,
-    label,
-    status: completedAll ? "done" : i < idx ? "done" : i === idx ? "in_progress" : "pending",
-  }));
-});
-
-const agentThoughts = computed<readonly AgentThoughtItem[]>(() => {
-  const idx = agentActiveStepIndex.value;
-  if (idx < 0 || agentRunState.value === "idle") return [];
-
-  const loc = snapshot.value.locale;
-  const graph = snapshot.value.authoritative.graph;
-  const nodeCount = graph?.nodes.length ?? 0;
-  const graphName = graph?.graphId ?? "untitled";
-  const images = agentAttachmentsHistory.value.filter((a) => a.kind === "image");
-  const audios = agentAttachmentsHistory.value.filter((a) => a.kind === "audio");
-  const completedAll =
-    agentRunState.value === "draft-ready" ||
-    agentRunState.value === "approved" ||
-    agentRunState.value === "discarded";
-
-  const statusFor = (stepIdx: number): "thinking" | "done" => {
-    if (completedAll || idx > stepIdx || agentRunState.value === "cancelled") return "done";
-    return "thinking";
+function triggerAgentFxPreview(payload?: {
+  prompt?: string;
+  attachments?: readonly AgentAttachment[];
+  origin?: ActionButtonClickPayload;
+  thinking?: boolean;
+}): void {
+  // A click while a run is active must not start a second request; stopping is
+  // the explicit control in the progress card.
+  if (agent.working.value) return;
+  const attachments = payload?.attachments ? [...payload.attachments] : [];
+  const trimmedPrompt = payload?.prompt?.trim() ?? "";
+  const text =
+    trimmedPrompt.length > 0
+      ? trimmedPrompt
+      : attachments.length > 0
+        ? t("agent.attachDefaultPrompt")
+        : t("agent.defaultPrompt");
+  auraOrigin.value = payload?.origin ?? null;
+  rightTab.value = "thinking";
+  const sendInput = {
+    text,
+    attachments,
+    ...(payload?.thinking === undefined ? {} : { thinking: payload.thinking }),
   };
-
-  const items: AgentThoughtItem[] = [];
-
-  let detail0: string;
-  if (loc === "zh-CN") {
-    const parts = [`检查当前工程「${graphName}」（${nodeCount} 个节点）与模块库能力。`];
-    if (images.length > 0) {
-      parts.push(`解析图片 ${images.map((i) => i.name).join("、")} 的材质张力与高频瞬态。`);
-    }
-    if (audios.length > 0) {
-      parts.push(`提取参考音频 ${audios.map((a) => a.name).join("、")} 的频谱重心与包络。`);
-    }
-    detail0 = parts.join(" ");
-  } else if (loc === "ja-JP") {
-    const parts = [`プロジェクト「${graphName}」（${nodeCount} ノード）とモジュール定義を確認しています。`];
-    if (images.length > 0) {
-      parts.push(`画像 ${images.map((i) => i.name).join("、")} の質感とトランジェント特徴を解析。`);
-    }
-    if (audios.length > 0) {
-      parts.push(`参照音声 ${audios.map((a) => a.name).join("、")} のスペクトルとエンベロープを抽出。`);
-    }
-    detail0 = parts.join(" ");
-  } else {
-    const parts = [`Inspecting project "${graphName}" (${nodeCount} nodes) and active module catalog.`];
-    if (images.length > 0) {
-      parts.push(`Analyzing visual texture and transient cues from ${images.map((i) => i.name).join(", ")}.`);
-    }
-    if (audios.length > 0) {
-      parts.push(`Extracting spectral centroid and envelope contour from ${audios.map((a) => a.name).join(", ")}.`);
-    }
-    detail0 = parts.join(" ");
-  }
-
-  items.push({
-    id: "thought-0",
-    title: loc === "zh-CN" ? "上下文与多模态感知" : loc === "ja-JP" ? "コンテキスト・マルチモーダル解析" : "Context & Multimodal Perception",
-    detail: detail0,
-    status: statusFor(0),
-  });
-
-  if (idx >= 1 || completedAll) {
-    items.push({
-      id: "thought-1",
-      title: loc === "zh-CN" ? "声学分层与 SoundPlan 规划" : loc === "ja-JP" ? "音響レイヤーと SoundPlan 設計" : "SoundPlan & Layer Design",
-      detail:
-        loc === "zh-CN"
-          ? "拆分白噪声空气感层与双算子 FM 金属核心层，通过 LFO 调制构建呼吸脉冲包络。"
-          : loc === "ja-JP"
-            ? "ホワイトノイズの空気感レイヤーと 2-op FM 金属コア層に分離し、LFO 変調でパルス感を設計します。"
-            : "Splitting texture into filtered white-noise air layer + 2-op FM metallic core, modulated by a 1.4 Hz LFO.",
-      status: statusFor(1),
-    });
-  }
-
-  if (idx >= 2 || completedAll) {
-    items.push({
-      id: "thought-2",
-      title: loc === "zh-CN" ? "编写 Python 合成脚本" : loc === "ja-JP" ? "Python 合成スクリプト生成" : "Authoring Python SDK Graph",
-      detail:
-        loc === "zh-CN"
-          ? '构建 anae.white-noise / anae.lowpass / anae.fm / anae.mixer 节点链，可点击「查看脚本」检视代码。'
-          : loc === "ja-JP"
-            ? 'anae.white-noise / anae.lowpass / anae.fm / anae.mixer を接続。「スクリプトを見る」で確認できます。'
-            : 'Constructing anae.white-noise, anae.lowpass, anae.fm, and anae.mixer routed to output.',
-      status: statusFor(2),
-    });
-  }
-
-  if (idx >= 3 || completedAll) {
-    items.push({
-      id: "thought-3",
-      title: loc === "zh-CN" ? "草稿渲染与峰值安全校验" : loc === "ja-JP" ? "ドラフト試聴・ヘッドルーム検証" : "Draft Verification & Headroom Check",
-      detail:
-        loc === "zh-CN"
-          ? "确认输出增益余量安全无削波，草稿图与脚本已就绪。"
-          : loc === "ja-JP"
-            ? "出力ゲインのクリッピング回避を確認しました。ドラフトが準備完了です。"
-            : "Verified output headroom (gain 0.42, no clipping). Draft graph and script are ready.",
-      status: statusFor(3),
-    });
-  }
-
-  if (isAdvancedMode.value && (idx >= 4 || completedAll)) {
-    items.push({
-      id: "thought-4",
-      title: loc === "zh-CN" ? "CLAP 听感评价与迭代优化" : loc === "ja-JP" ? "CLAP 音質評価・反復最適化" : "CLAP Evaluation & Optimizer Loop",
-      detail:
-        loc === "zh-CN"
-          ? "已结合 CLAP 语义相似度微调滤波截止频率与 FM 调制深度，准备交回审批。"
-          : loc === "ja-JP"
-            ? "CLAP 類似度に基づきフィルターカットオフと FM 変調深度を微調整しました。"
-            : "Refined cutoff frequency and FM index against CLAP audio-text similarity before handing back for approval.",
-      status: statusFor(4),
-    });
-  }
-
-  return items;
-});
-
-function statusLabelFor(state: AgentRunSummaryState): string {
-  if (state === "approved") return t("agent.stateApproved");
-  if (state === "discarded") return t("agent.stateDiscarded");
-  if (state === "cancelled") return t("agent.stateCancelled");
-  return t("agent.stateDraftReady");
+  void agent
+    .send(sendInput)
+    .finally(() => revokeAttachments(attachments));
 }
 
-function archiveCurrentTurnIfFinished(): void {
-  if (
-    agentRunState.value === "approved" ||
-    agentRunState.value === "discarded" ||
-    agentRunState.value === "cancelled"
-  ) {
-    historyCounter += 1;
-    agentHistory.value = [
-      ...agentHistory.value,
-      {
-        id: `turn-${historyCounter}`,
-        prompt: agentPromptHistory.value,
-        attachments: [...agentAttachmentsHistory.value],
-        mode: agentSettings.value.mode,
-        thoughts: agentThoughts.value.map((item) => ({ ...item, status: "done" })),
-        elapsedSeconds: agentThinkingSeconds.value,
-        statusLabel: statusLabelFor(agentRunState.value),
-      },
-    ];
-    agentAttachmentsHistory.value = [];
-  } else {
-    revokeAttachments(agentAttachmentsHistory.value);
-    agentAttachmentsHistory.value = [];
-  }
-}
-
-function clearAuraTimers(): void {
-  for (const timer of auraTimers) clearTimeout(timer);
-  auraTimers = [];
-  stopThinkingClock();
-}
-
-function stopAgentFxPreview(): void {
-  clearAuraTimers();
-  agentButtonStatus.value = "idle";
-  agentRunState.value = "cancelled";
-  setAgentPhase("cancelled");
-  auraTimers.push(
-    setTimeout(() => {
-      setAgentPhase("idle");
-    }, 260),
-  );
-}
-
-function approveAgentFxPreview(): void {
-  clearAuraTimers();
-  agentButtonStatus.value = "idle";
-  agentRunState.value = "approved";
-  setAgentPhase("idle");
-}
-
-function discardAgentFxPreview(): void {
-  clearAuraTimers();
-  agentButtonStatus.value = "idle";
-  agentRunState.value = "discarded";
-  setAgentPhase("idle");
-}
-
-function clearAgentPanel(): void {
-  clearAuraTimers();
-  for (const entry of agentHistory.value) {
-    revokeAttachments(entry.attachments);
-  }
-  revokeAttachments(agentAttachmentsHistory.value);
-  agentHistory.value = [];
-  agentAttachmentsHistory.value = [];
-  agentPromptHistory.value = "";
-  agentGeneratedScript.value = "";
-  agentActiveStepIndex.value = -1;
-  agentRunState.value = "idle";
-  agentButtonStatus.value = "idle";
-  setAgentPhase("idle");
+function openModelSettingsFromModal(): void {
+  activeModal.value = null;
+  rightTab.value = "model";
 }
 
 function onCanvasModeChange(mode: CanvasViewMode): void {
@@ -630,102 +389,6 @@ function onCanvasModeChange(mode: CanvasViewMode): void {
     scriptViewSource.value = "graph";
   }
   canvasMode.value = mode;
-}
-
-function openAgentScriptView(): void {
-  scriptViewSource.value = "agent";
-  canvasMode.value = "script";
-}
-
-function triggerAgentFxPreview(payload?: {
-  prompt?: string;
-  attachments?: readonly AgentAttachment[];
-  origin?: ActionButtonClickPayload;
-}): void {
-  if (agentRunState.value === "working") {
-    stopAgentFxPreview();
-    return;
-  }
-
-  clearAuraTimers();
-  archiveCurrentTurnIfFinished();
-
-  const nextAttachments = payload?.attachments ? [...payload.attachments] : [];
-  agentAttachmentsHistory.value = nextAttachments;
-
-  auraOrigin.value = payload?.origin ?? null;
-  const trimmedPrompt = payload?.prompt?.trim() ?? "";
-  agentPromptHistory.value =
-    trimmedPrompt.length > 0
-      ? trimmedPrompt
-      : nextAttachments.length > 0
-        ? t("agent.attachDefaultPrompt")
-        : t("agent.defaultPrompt");
-
-  // Surface live thinking stream immediately in the Right Panel while Canvas plays Sweep-to-Halo unobstructed
-  rightTab.value = "thinking";
-
-  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const advanced = isAdvancedMode.value;
-  agentRunState.value = "working";
-  agentButtonStatus.value = "pending";
-  agentActiveStepIndex.value = 0;
-  agentThinkingSeconds.value = 0.1;
-  agentGeneratedScript.value = "";
-  setAgentPhase("activating");
-
-  thinkingStartedAt = performance.now();
-  thinkingClock = setInterval(() => {
-    agentThinkingSeconds.value = Math.max(0.1, (performance.now() - thinkingStartedAt) / 1000);
-  }, 120);
-
-  auraTimers.push(
-    setTimeout(() => {
-      setAgentPhase("working");
-    }, reducedMotion ? 20 : 240),
-  );
-
-  auraTimers.push(
-    setTimeout(() => {
-      agentActiveStepIndex.value = 1;
-    }, 1200),
-  );
-
-  auraTimers.push(
-    setTimeout(() => {
-      agentActiveStepIndex.value = 2;
-      agentGeneratedScript.value = generateAgentPreviewPython(
-        agentPromptHistory.value,
-        agentAttachmentsHistory.value,
-        snapshot.value.authoritative.graph,
-      );
-    }, 2350),
-  );
-
-  auraTimers.push(
-    setTimeout(() => {
-      agentActiveStepIndex.value = 3;
-    }, 3500),
-  );
-
-  if (advanced) {
-    auraTimers.push(
-      setTimeout(() => {
-        agentActiveStepIndex.value = 4;
-      }, 4500),
-    );
-  }
-
-  auraTimers.push(
-    setTimeout(() => {
-      stopThinkingClock();
-      agentThinkingSeconds.value = Math.max(0.1, (performance.now() - thinkingStartedAt) / 1000);
-      agentActiveStepIndex.value = advanced ? 5 : 4;
-      agentRunState.value = "draft-ready";
-      agentButtonStatus.value = "success";
-      setAgentPhase("draft-ready");
-    }, advanced ? 5600 : 4600),
-  );
 }
 
 /* ── Resizable Docks (Clamped to Baseline Minimums: Left >= 248, Right >= 316, Bottom >= 190) ── */
@@ -897,16 +560,12 @@ function addSampleFromLibrary(assetId: string): void {
 onMounted(() => {
   window.addEventListener("keydown", onGlobalKeyDown);
   window.addEventListener("resize", onWindowResize);
+  void agent.initialize();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onGlobalKeyDown);
   window.removeEventListener("resize", onWindowResize);
-  clearAuraTimers();
-  for (const entry of agentHistory.value) {
-    revokeAttachments(entry.attachments);
-  }
-  revokeAttachments(agentAttachmentsHistory.value);
 });
 
 const leftTabOptions = computed<readonly LiquidGlassTabOption[]>(() => [
@@ -1145,12 +804,12 @@ function onBottomTabSelect(id: string): void {
           :playing="transport?.playing ?? false"
           :dark="theme === 'dark'"
           :canvas-mode="canvasMode"
-          :show-agent-bar="agentSettings.mode !== 'manual'"
+          :show-agent-bar="agentMode !== 'manual'"
           :script-view-source="scriptViewSource"
           :agent-phase="snapshot.animation.agentPhase"
           :aura-origin="auraOrigin"
           :agent-button-status="agentButtonStatus"
-          :agent-generated-script="agentGeneratedScript"
+          :agent-generated-script="''"
           :t="t"
           :module-label="moduleLabel"
           :module-definition-for="moduleDefinitionFor"
@@ -1179,28 +838,14 @@ function onBottomTabSelect(id: string): void {
         />
       </main>
 
-      <!-- Zone 4: Right Dock (2 Tabs: Thinking Process & Chat History | Model Settings) -->
+      <!-- Zone 4: Right Dock (2 Tabs: Agent Chat | Model Settings) -->
       <AgentRightPanel
         :active-tab="rightTab"
         :dark="theme === 'dark'"
         :max-tab-width="dockSizes.rightWidth - 20"
-        :settings="agentSettings"
-        :history="agentHistory"
-        :prompt="agentPromptHistory"
-        :attachments="agentAttachmentsHistory"
-        :thoughts="agentThoughts"
-        :thinking-seconds="agentThinkingSeconds"
-        :has-agent-script="agentGeneratedScript.length > 0"
-        :run-state="agentRunState"
-        :steps="agentSteps"
+        :agent="agent"
         :t="t"
         @update:active-tab="(tab) => (rightTab = tab)"
-        @update-settings="updateAgentSettings"
-        @stop="stopAgentFxPreview"
-        @approve="approveAgentFxPreview"
-        @discard="discardAgentFxPreview"
-        @clear="clearAgentPanel"
-        @view-agent-script="openAgentScriptView"
       />
 
       <!-- Draggable Vertical Splitters (Left & Right Docks) -->
@@ -1341,7 +986,7 @@ function onBottomTabSelect(id: string): void {
       <span v-else id="error" class="status-error-empty"></span>
     </footer>
 
-    <!-- Studio Modals (Open / Save As / General+Model Settings / Plugins / About) -->
+    <!-- Studio Modals (Open / Save As / Preferences / Plugins / About) -->
     <StudioModals
       :kind="activeModal"
       :recent-paths="recentPaths"
@@ -1349,14 +994,13 @@ function onBottomTabSelect(id: string): void {
       :module-count="snapshot.authoritative.modules.length"
       :theme="theme"
       :locale="snapshot.locale"
-      :model-settings="agentSettings"
       :t="t"
       @close="activeModal = null"
       @open-path="handleOpenPathFromModal"
       @save-as="handleSaveAsFromModal"
       @set-theme="setTheme"
       @set-locale="setLocale"
-      @update-model-settings="updateAgentSettings"
+      @open-model-settings="openModelSettingsFromModal"
     />
 
     <!-- Hidden browser audio element managed exclusively by PreviewController -->

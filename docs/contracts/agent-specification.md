@@ -2,11 +2,17 @@
 
 多模态扩展为评审草案。已实现的文本入口使用指令、工程摘要、模块目录与结构化工具建议。现有后端只接收文本，草稿工具限于加节点、连线和设输出。浏览器负责草稿验证、实际渲染和用户确认。 [当前 Provider](../../services/agent-runtime/src/provider.ts) · [现有工具](../../packages/agent-tools/src/index.ts) · [编排决策](../adr/0006-agent-task-orchestration.md)
 
+**历史说明（M3-01）：** 本文件描述的是不接在产品入口上的旧原型，`services/agent-runtime`
+与 `packages/agent-tools` 只保留作回归参考。当前模型调用、BYOK 配置与执行事件以
+[Agent Model Provider API](agent-model-provider.md)、[Agent Execution Events](agent-execution-events.md)
+和 [ADR 0011](../adr/0011-agent-model-provider.md) 为准。以下“整改”“M4 接入”等编号属于旧计划，
+M3 的实际顺序见[任务卡](../development/tasks/plan/m3.md)。
+
 ## M3 整改的依赖
 
 当前暂停案例优化，先独立验收 M2-R 的公共能力。之后对照直接生成、计划与建图、交互式工具和混合方式。拟让工具覆盖基础编程（L0）与通用组合（L1），模型负责设计决策（L2）。普通执行使用模块查询、图结构和明确授权。保留 Qwen 与 DeepSeek，用同预算和目录比较模型。计划约束、声学证据与人工听评各自记录，CLAP 是可选评价。
 
-Runtime 管任务、预算、模型、取消、候选和恢复。实际修改经公共 SDK，草稿与正式工程有独立权威状态。用户确认、修订检查、锁与撤销沿用当前路径。M4 正式接入等 M3 的独立验收。 [整改任务](../development/tasks/plan/m3-text-agent.md#整改任务) · [Core SDK](core-sdk.md)
+Runtime 管任务、预算、模型、取消、候选和恢复。实际修改经公共 SDK，草稿与正式工程有独立权威状态。用户确认、修订检查、锁与撤销沿用当前路径。多模态正式接入安排在 M4，等 M3 独立验收后开始。 [Core SDK](core-sdk.md)
 
 ## Agent Context 与 Model Provider
 

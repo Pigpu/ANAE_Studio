@@ -1,0 +1,231 @@
+"""High-level agent facade used by the HTTP router (and by tests directly).
+
+The service owns exactly three collaborators:
+
+- ``SettingsStore`` — BYOK profiles and their redacted status;
+- ``ConversationRuns`` — conversations, runs, event logs and cancellation;
+- provider adapters — created lazily for one explicit call (list/test/list
+  models) or for one run.
+
+There is no background model polling, no automatic connection test and no
+silent mock fallback: every model call starts from an explicit user action.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+from .config import SettingsStore
+from .contracts import ModelRequest, ChatMessage, ProfileConfig
+from .conversations import ConversationRuns
+from .errors import AgentError
+from .providers import create_provider, preset, preset_catalog, preset_capabilities
+from .providers.base import ModelProvider
+
+
+class AgentService:
+    def __init__(self, settings_file: Optional[Path] = None,
+                 settings: Optional[SettingsStore] = None,
+                 system_prompt: Optional[str] = None) -> None:
+        self.settings = settings or SettingsStore(path=settings_file)
+        self.runs = ConversationRuns(self.settings, system_prompt=system_prompt)
+        self._model_lock = threading.Lock()
+        self._model_cache: Dict[str, Dict[str, Any]] = {}
+
+    # -- provider catalog and settings ----------------------------------
+
+    def providers(self) -> Dict[str, Any]:
+        return {"providers": preset_catalog(),
+                "capabilityNote": "本轮只接入真实模型的流式对话；模型不能修改 SoundGraph，也不能渲染音频。"}
+
+    def settings_status(self) -> Dict[str, Any]:
+        return self.settings.status()
+
+    def save_profile(self, body: Mapping[str, Any],
+                     profile_id: Optional[str] = None) -> Dict[str, Any]:
+        config = self.settings.save(body, profile_id)
+        return {"profile": config.to_dict(), **self.settings.status()}
+
+    def delete_profile(self, profile_id: str) -> Dict[str, Any]:
+        self.settings.delete(profile_id)
+        return self.settings.status()
+
+    def activate_profile(self, profile_id: str) -> Dict[str, Any]:
+        self.settings.activate(profile_id)
+        return self.settings.status()
+
+    def clear_active_secret(self) -> Dict[str, Any]:
+        return self.settings.clear_active_secret()
+
+    _CANDIDATE_KEYS = frozenset({"kind", "preset", "baseUrl", "modelId", "apiKey", "options"})
+
+    def test_connection(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """One explicit round-trip for a saved profile or unsaved candidate fields."""
+
+        if not isinstance(body, Mapping):
+            raise AgentError("INVALID_REQUEST", "请提供要测试的配置。")
+        profile_id = body.get("profileId")
+        if profile_id is not None:
+            if not isinstance(profile_id, str):
+                raise AgentError("INVALID_REQUEST", "profileId 必须是字符串。")
+            resolved = self.settings.resolve(profile_id)
+            provider = create_provider(resolved)
+            result = provider.test_connection()
+            return {
+                "ok": result.ok,
+                "message": result.message,
+                "model": result.model,
+                "latencyMs": result.latency_ms,
+                "detail": result.detail,
+                "profileId": profile_id,
+                "capabilities": _candidate_capabilities(resolved.config.kind,
+                                                       resolved.config.model_id),
+            }
+        # Candidate fields are tested without being saved (and without touching
+        # an existing stored key unless the caller supplied this very endpoint).
+        saved_id = None
+        saved = None
+        if body.get("baseUrl") is None and body.get("modelId") is None:
+            saved_id = self.settings.status().get("activeProfileId")
+            if saved_id:
+                saved = self.settings.resolve(saved_id)
+        candidate: Dict[str, Any] = {
+            "kind": body.get("kind") or (saved.config.kind if saved else "cloud"),
+            "preset": body.get("preset") or (saved.config.preset if saved else "custom"),
+            "baseUrl": body.get("baseUrl") if body.get("baseUrl") is not None else (
+                saved.config.base_url if saved else ""),
+            "modelId": body.get("modelId") if body.get("modelId") is not None else (
+                saved.config.model_id if saved else ""),
+        }
+        if body.get("apiKey") is not None:
+            candidate["apiKey"] = body.get("apiKey")
+        elif saved is not None:
+            candidate["apiKey"] = saved.api_key
+        if body.get("options") is not None:
+            candidate["options"] = body.get("options")
+        temp = self.settings.candidate(candidate)
+        provider = create_provider(temp)
+        result = provider.test_connection()
+        return {
+            "ok": result.ok,
+            "message": result.message,
+            "model": result.model,
+            "latencyMs": result.latency_ms,
+            "detail": result.detail,
+            "profileId": saved_id,
+            "capabilities": _candidate_capabilities(temp.config.kind, temp.config.model_id),
+        }
+
+    def list_models(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
+        resolved = self.settings.resolve(profile_id)
+        provider = create_provider(resolved)
+        try:
+            models = provider.list_models()
+        except AgentError as error:
+            if error.code == "UNSUPPORTED_CAPABILITY":
+                return {"models": [], "supported": False, "message": error.message}
+            raise
+        return {
+            "models": [model.to_dict() for model in models],
+            "supported": True,
+            "message": "",
+            "profileId": resolved.id,
+        }
+
+    def list_models_for_candidate(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """List models for unsaved form fields (no profile write required).
+
+        When the caller passes ``profileId`` and leaves the endpoint/model
+        unchanged, the stored key is reused for this explicit request only.
+        """
+
+        resolved = self._candidate_resolved(body)
+        provider = create_provider(resolved)
+        try:
+            models = provider.list_models()
+        except AgentError as error:
+            if error.code == "UNSUPPORTED_CAPABILITY":
+                return {"models": [], "supported": False, "message": error.message}
+            raise
+        return {"models": [model.to_dict() for model in models],
+                "supported": True, "message": "", "profileId": resolved.id}
+
+    def _candidate_resolved(self, body: Mapping[str, Any]):
+        from .urls import canonical_base_url
+
+        profile_id = body.get("profileId")
+        if profile_id is None:
+            return self.settings.candidate(body)
+        if not isinstance(profile_id, str):
+            raise AgentError("INVALID_REQUEST", "profileId 必须是字符串。")
+        saved = self.settings.resolve(profile_id)
+        merged: Dict[str, Any] = {
+            "kind": body.get("kind", saved.config.kind),
+            "preset": body.get("preset", saved.config.preset),
+            "baseUrl": body.get("baseUrl", saved.config.base_url),
+            "modelId": body.get("modelId", saved.config.model_id),
+            "options": body.get("options", saved.config.options.to_dict()),
+        }
+        if body.get("apiKey") is not None:
+            merged["apiKey"] = body.get("apiKey")
+        elif saved.api_key and canonical_base_url(merged["baseUrl"]) == saved.config.base_url:
+            merged["apiKey"] = saved.api_key
+        return self.settings.candidate(merged)
+
+    def capabilities(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
+        resolved = self.settings.resolve(profile_id)
+        provider = create_provider(resolved)
+        capabilities = provider.get_capabilities().to_dict()
+        capabilities["providerId"] = provider.provider_id
+        capabilities["kind"] = resolved.config.kind
+        capabilities["model"] = resolved.config.model_id
+        return capabilities
+
+    # -- conversations and runs -----------------------------------------
+
+    def create_conversation(self, title: str = "") -> Dict[str, Any]:
+        return self.runs.create_conversation(title)
+
+    def list_conversations(self) -> List[Dict[str, Any]]:
+        return self.runs.list_conversations()
+
+    def conversation(self, conversation_id: str) -> Dict[str, Any]:
+        return self.runs.conversation(conversation_id)
+
+    def send_message(self, conversation_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
+        text = body.get("text")
+        if not isinstance(text, str):
+            raise AgentError("INVALID_REQUEST", "text 必须是字符串。")
+        attachments = body.get("attachments")
+        if attachments is not None and not isinstance(attachments, list):
+            raise AgentError("INVALID_REQUEST", "attachments 必须是数组。")
+        profile_id = body.get("profileId")
+        if profile_id is not None and not isinstance(profile_id, str):
+            raise AgentError("INVALID_REQUEST", "profileId 必须是字符串。")
+        thinking = body.get("thinking")
+        if thinking is not None and not isinstance(thinking, bool):
+            raise AgentError("INVALID_REQUEST", "thinking 必须是布尔值。")
+        return self.runs.start_run(conversation_id, text, attachments, profile_id,
+                                   thinking=thinking)
+
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        return self.runs.cancel(run_id)
+
+    def run_snapshot(self, run_id: str) -> Dict[str, Any]:
+        return self.runs.snapshot(run_id)
+
+    def stats(self) -> Dict[str, Any]:
+        return self.runs.stats()
+
+
+def _candidate_capabilities(kind: str, model: str) -> Dict[str, Any]:
+    if kind == "mock":
+        capabilities = preset_capabilities(preset("mock") or {})
+        capabilities["model"] = model
+        return capabilities
+    capabilities = preset_capabilities({})
+    capabilities["model"] = model
+    capabilities["kind"] = kind
+    return capabilities

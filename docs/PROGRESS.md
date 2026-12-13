@@ -1,3 +1,48 @@
+# 2026-12-13 · M3-01 技术复验
+
+Tech Leader 在功能分支独立复验，模拟服务范围通过，真实云端和本地模型待实测。未发现阻塞 M3-02 准备工作的缺陷。未合并主线。
+
+- 前端构建通过，Node 测试 796 项通过。Python 六组共 738 项通过，含 Provider 76 项。
+- 调整面板后重新构建，以隔离配置启动 API，浏览器对接模拟 OpenAI 兼容服务。Agent 功能 23/23 通过，环境检查通过，控制台和网络错误均为零。覆盖模型设置、流式增量、多轮上下文、取消保留部分回复、防重复提交、失败恢复和工程不变性。
+- 运行 ID 返回后曾追加第二张进度卡。现仅保留一个回复气泡，思考区默认折叠，正文到达后结束思考提示。停止与计时在同一行。浏览器回归新增单气泡和无额外卡片断言。
+- 后续用获授权的云端及本地模型各复测能力探测、流式回复、取消与超时，限流用可控服务验证。模拟结果不代表真实模型兼容性。本轮未做视觉截图比对。
+
+# 2026-12-13 · M3-01 Model Provider（Programmer 自测）
+
+分支 `feat/m3-01-model-provider`，基于 M2.5 验收 `76c33be`，并叠加项目负责人提交 `d8cbf8a`。
+报告：[M3-01 Model Provider](development/m3-01-model-provider.md)；
+合同：[模型 Provider](contracts/agent-model-provider.md)、
+[执行事件](contracts/agent-execution-events.md)；架构决定：[ADR 0011](adr/0011-agent-model-provider.md)。
+证据在 `work/m3-01-model-provider/`。
+
+- 审计：旧 Agent 原型（services/agent-runtime、services/api、packages/agent-client、
+  pilot-agent）只接 Vite 中间件与已退役编辑器，保留为历史参考；现有 Studio 的聊天面板、
+  运行光效与模型设置复用，只替换数据来源。固定计时、假思考与假脚本从产品路径删除。
+- 后端：`services/anae-api/anae_agent` 新增 Provider 接口、OpenAI 兼容适配器（云端/本地）、
+  Mock、BYOK 配置（Windows DPAPI，其他平台仅会话）、会话与运行、SSE 事件、调用统计；
+  `app.py` 挂载 `/api/anae/v1/agent/*`。
+- 前端：`studio/agent` 新增纯状态模型、API 状态与表单模型；模型设置支持多配置、模板、
+  模型列表、测试连接、切换删除、能力标签与脱敏密钥；聊天支持真实流式、停止、多轮、刷新
+  恢复、新建对话、增量自动滚动；光效由真实事件驱动；中英日与深浅主题同步。
+- 读数：Provider 76 项、前端/客户端 39 项、浏览器 agent 场景 23 项功能通过（0 失败、
+  0 控制台错误）；契约 11、Core 357、SDK 161、API 92、验收 41、Node 796 全部通过，
+  合计 1534 项；浏览器全量 186 项功能 173 通过、0 失败、8 人工、5 未自动化；
+  `vue-tsc`、生产构建、版本一致性、`git diff --check` 通过。
+- 用户反馈修复（2026-12-13）：点「添加配置」后表单未滚入窄 Dock 可见区域，表现为无
+  反应。现在自动滚动并聚焦名称输入，浏览器场景新增 `agent.model-settings-add` 回归检查。
+- 用户反馈补充（2026-12-13 晚）：新增 Qwen 北京模板、未保存配置直接获取模型列表、
+  实际请求地址预览与错误诊断；新增深度思考开关与 `model.reasoning` 事件，思考内容在
+  聊天面板单独折叠显示；三个工作模式的原有介绍未改。
+- 界面与连接返修（2026-12-13 晚第二轮）：模型设置模板选择恢复为 Liquid Glass 菜单，
+  深度思考按钮放到发送键右侧并支持逐条消息覆盖；Base URL 自动去掉误粘贴的 /models
+  后缀，连接诊断带请求方法与路径，模型列表失败改为提示，保存后滚动回列表并显示确认。
+  Provider 测试增至 76 项、前端增至 39 项、Agent 浏览器场景增至 23 项。
+- 深度思考改为发送键左侧的 Liquid Glass 开关（上游 Switch 源码逐字复制 + React 挂载，
+  主题与三语随界面切换），旧的操作按钮已移除；23/23 Agent 检查与全量 186 项回归通过。
+- 未验证：真实云端模型、真实本地 Ollama/LM Studio（本机未运行，未下载、未使用私有密钥、
+  未产生费用）；长回复取消延迟只在本机模拟服务上测过。
+- 交付状态：Programmer 自测完成，等待 Tech Leader 独立验收。未提交、未推送、未合并主线。
+
 # 2026-12-13 · Tech Leader 独立复验
 
 M2.5 技术通过。基于 dadf661 加 10j、10k 交付，未发现重大阻塞，不再开返修单。[M3 计划待审](development/m3-execution-review.md)。

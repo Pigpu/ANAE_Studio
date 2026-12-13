@@ -609,6 +609,243 @@ export interface CodeApplyResult {
 }
 
 /* ------------------------------------------------------------------ */
+/* Agent Model Provider (M3-01)                                        */
+/* ------------------------------------------------------------------ */
+
+export type AgentProviderKind = "cloud" | "local" | "mock";
+
+/** One provider preset from `GET /agent/providers` (protocol description only). */
+export interface AgentProviderPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: AgentProviderKind;
+  readonly defaultBaseUrl: string;
+  readonly defaultModel: string;
+  readonly requiresApiKey: boolean;
+  /** False until a real authorised key has verified the service here. */
+  readonly verified: boolean;
+  readonly note: string;
+}
+
+/** Advanced request parameters saved with one profile. */
+export interface AgentProfileOptions {
+  readonly temperature?: number | null;
+  readonly top_p?: number | null;
+  readonly max_output_tokens?: number | null;
+  readonly timeout_ms?: number | null;
+  readonly thinking?: boolean | null;
+}
+
+/** A saved BYOK profile as returned by the API; never carries the key itself. */
+export interface AgentProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: AgentProviderKind;
+  readonly preset: string;
+  readonly baseUrl: string;
+  readonly modelId: string;
+  readonly hasApiKey: boolean;
+  readonly maskedKey: string | null;
+  readonly options: AgentProfileOptions;
+  readonly readOnly: boolean;
+  readonly createdAt: string;
+}
+
+export interface AgentSettingsStatus {
+  readonly contractVersion: string;
+  readonly activeProfileId: string | null;
+  readonly profiles: readonly AgentProfile[];
+  readonly configured: boolean;
+  readonly keyStorage: "protected" | "session";
+  readonly settingsPersistent: boolean;
+  readonly settingsPath: string;
+  readonly loadFailed: boolean;
+  readonly notice: string | null;
+}
+
+export interface AgentCapabilities {
+  readonly streaming: boolean;
+  readonly tools: boolean;
+  readonly json_mode: boolean;
+  readonly usage_reporting: boolean;
+  readonly model_listing: boolean;
+  readonly reasoning?: boolean;
+  readonly max_context_tokens: number | null;
+  readonly supported_parameters: readonly string[];
+  readonly hidden_reasoning_ignored?: boolean;
+  readonly syntheticUsage?: boolean;
+  readonly providerId?: string;
+  readonly kind?: AgentProviderKind;
+  readonly model?: string;
+  readonly requiresApiKey?: boolean;
+  readonly verified?: boolean;
+}
+
+export interface AgentModelInfo {
+  readonly id: string;
+  readonly owned_by?: string | null;
+  readonly context_tokens?: number | null;
+}
+
+export interface AgentTokenUsage {
+  readonly input_tokens: number | null;
+  readonly output_tokens: number | null;
+  readonly total_tokens: number | null;
+  readonly reported: boolean;
+  readonly synthetic: boolean;
+}
+
+export interface AgentAttachmentRef {
+  readonly kind: "image" | "audio";
+  readonly name: string;
+}
+
+export interface AgentMessageError {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable?: boolean;
+  readonly detail?: string;
+}
+
+export interface AgentConversationMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly runId: string | null;
+  readonly status: string;
+  readonly model: string | null;
+  readonly provider: string | null;
+  /** Provider-supplied reasoning text, kept separate from `text`. */
+  readonly reasoning?: string | null;
+  readonly usage: AgentTokenUsage | null;
+  readonly error: AgentMessageError | null;
+  readonly attachments: readonly AgentAttachmentRef[];
+}
+
+export interface AgentConversation {
+  readonly id: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly AgentConversationMessage[];
+}
+
+export interface AgentConversationSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messageCount: number;
+  readonly lastStatus: string | null;
+}
+
+/** One agent execution event (frozen envelope, see docs/contracts). */
+export interface AgentEvent {
+  readonly eventId: string;
+  readonly runId: string;
+  readonly conversationId: string;
+  readonly sequence: number;
+  readonly timestamp: string;
+  readonly type:
+    | "agent.started"
+    | "model.requested"
+    | "model.delta"
+    | "model.reasoning"
+    | "model.usage"
+    | "model.completed"
+    | "agent.completed"
+    | "agent.cancelled"
+    | "agent.failed";
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+export interface AgentRunStart {
+  readonly runId: string;
+  readonly conversationId: string;
+  readonly userMessageId: string;
+  readonly providerId: string;
+  readonly kind: AgentProviderKind;
+  readonly model: string;
+}
+
+export interface AgentRunSnapshot {
+  readonly runId: string;
+  readonly conversationId: string;
+  readonly status: "running" | "completed" | "cancelled" | "failed";
+  readonly terminal: boolean;
+  readonly providerId: string;
+  readonly kind: AgentProviderKind;
+  readonly profileId: string;
+  readonly model: string;
+  readonly createdAt: string;
+  readonly finishedAt: string | null;
+  readonly usage: AgentTokenUsage | null;
+  readonly finishReason: string | null;
+  readonly reasoning?: string | null;
+  readonly firstTokenMs: number | null;
+  readonly latencyMs: number | null;
+  readonly error: AgentMessageError | null;
+  readonly events: readonly AgentEvent[];
+}
+
+export interface AgentConnectionTestResult {
+  readonly ok: boolean;
+  readonly message: string;
+  readonly model: string | null;
+  readonly latencyMs: number | null;
+  readonly detail: string | null;
+  readonly profileId: string | null;
+  readonly capabilities: AgentCapabilities;
+}
+
+export interface AgentModelsResult {
+  readonly models: readonly AgentModelInfo[];
+  readonly supported: boolean;
+  readonly message: string;
+  readonly profileId?: string;
+}
+
+/** Body accepted by `POST`/`PATCH /agent/settings/profiles`. */
+export interface AgentProfileInput {
+  readonly name?: string;
+  readonly kind?: AgentProviderKind;
+  readonly preset?: string;
+  readonly baseUrl?: string;
+  readonly modelId?: string;
+  /** Omit to keep the stored key (only while the endpoint is unchanged). */
+  readonly apiKey?: string;
+  readonly options?: {
+    readonly temperature?: number;
+    readonly topP?: number;
+    readonly maxOutputTokens?: number;
+    readonly timeoutMs?: number;
+    readonly thinking?: boolean;
+  };
+}
+
+/** Body accepted by `POST /agent/settings/test` (saved profile or candidate). */
+export interface AgentConnectionTestInput extends AgentProfileInput {
+  readonly profileId?: string;
+}
+
+export interface AgentMessageInput {
+  readonly text: string;
+  readonly attachments?: readonly AgentAttachmentRef[];
+  readonly profileId?: string;
+  /** Per-message override for the service thinking switch. */
+  readonly thinking?: boolean;
+}
+
+export interface AgentStreamOptions {
+  /** Only events after this sequence are delivered (resume after a refresh). */
+  readonly after?: number;
+  readonly signal?: AbortSignal;
+  /** Called for every event in sequence order; late duplicates are dropped. */
+  readonly onEvent: (event: AgentEvent) => void;
+}
+
+/* ------------------------------------------------------------------ */
 /* Client options / surface                                            */
 /* ------------------------------------------------------------------ */
 
@@ -651,6 +888,31 @@ export interface AneApiClient {
   renderMetadata(sessionId: string, options?: RenderOptions): Promise<RenderMetadata>;
   analyze(sessionId: string, options?: RenderOptions): Promise<Analysis>;
   close(sessionId: string): Promise<CloseResult>;
+
+  /* M3-01 Model Provider ------------------------------------------------- */
+
+  agentProviders(): Promise<{
+    readonly providers: readonly AgentProviderPreset[];
+    readonly capabilityNote: string;
+  }>;
+  agentSettings(): Promise<AgentSettingsStatus>;
+  saveAgentProfile(request: AgentProfileInput, profileId?: string): Promise<AgentSettingsStatus>;
+  deleteAgentProfile(profileId: string): Promise<AgentSettingsStatus>;
+  activateAgentProfile(profileId: string): Promise<AgentSettingsStatus>;
+  testAgentConnection(request: AgentConnectionTestInput): Promise<AgentConnectionTestResult>;
+  agentModels(profileId?: string): Promise<AgentModelsResult>;
+  /** List models for unsaved form fields (no profile write required). */
+  listAgentModelsForDraft(request: AgentConnectionTestInput): Promise<AgentModelsResult>;
+  agentCapabilities(profileId?: string): Promise<AgentCapabilities>;
+  agentStats(): Promise<Readonly<Record<string, unknown>>>;
+  createAgentConversation(title?: string): Promise<AgentConversation>;
+  listAgentConversations(): Promise<readonly AgentConversationSummary[]>;
+  getAgentConversation(conversationId: string): Promise<AgentConversation>;
+  sendAgentMessage(conversationId: string, request: AgentMessageInput): Promise<AgentRunStart>;
+  cancelAgentRun(runId: string): Promise<{ readonly runId: string; readonly status: string; readonly cancelled: boolean }>;
+  agentRunSnapshot(runId: string): Promise<AgentRunSnapshot>;
+  /** Follow one run's SSE stream until a terminal event arrives. */
+  streamAgentRun(runId: string, options: AgentStreamOptions): Promise<void>;
 }
 
 /** Header names carrying the composite revision. */
@@ -742,7 +1004,7 @@ function expectArray(value: unknown, context: string): readonly unknown[] {
 /* ------------------------------------------------------------------ */
 
 type JsonRequest = {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
   readonly body?: unknown;
 };
 
@@ -872,6 +1134,92 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
     const path = typeof request === "string" ? request : request.path;
     if (typeof path !== "string" || path.trim() === "") throw new TypeError("save needs a non-empty project path.");
     return path;
+  }
+
+  const AGENT_TERMINAL = new Set(["agent.completed", "agent.cancelled", "agent.failed"]);
+
+  function profileQuery(profileId: string | undefined): string {
+    if (profileId === undefined || profileId === "") return "";
+    return `?profileId=${encodeURIComponent(profileId)}`;
+  }
+
+  function requireRunId(runId: string): string {
+    if (typeof runId !== "string" || runId.trim() === "") throw new TypeError("agent run id must be a non-empty string.");
+    return encodeURIComponent(runId);
+  }
+
+  function agentEvent(value: unknown, runId: string): AgentEvent {
+    const record = expectRecord(value, "agent event");
+    if (typeof record["eventId"] !== "string" || typeof record["sequence"] !== "number"
+      || typeof record["type"] !== "string" || typeof record["runId"] !== "string"
+      || !isRecord(record["payload"])) {
+      throw protocolFailure("Malformed agent event: missing envelope fields.");
+    }
+    if (record["runId"] !== runId) throw protocolFailure("Agent event belongs to another run.");
+    return record as unknown as AgentEvent;
+  }
+
+  /**
+   * Read one SSE stream. Sequence numbers are authoritative: a duplicate, a
+   * late event from a previous connection or an out-of-order frame is dropped
+   * here so no UI state can be polluted twice.
+   */
+  async function streamAgentEvents(runId: string, options: AgentStreamOptions): Promise<void> {
+    const after = Number.isFinite(options.after ?? 0) && (options.after ?? 0) > 0
+      ? Math.trunc(options.after as number) : 0;
+    const url = `${baseUrl}/agent/runs/${requireRunId(runId)}/events?after=${after}`;
+    const init: RequestInit = {
+      method: "GET",
+      headers: { accept: "text/event-stream" },
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    };
+    const response = injectedFetch === undefined
+      ? await globalThis.fetch(url, init)
+      : await injectedFetch(url, init);
+    if (!response.ok) {
+      const body = await readBody(response);
+      throw new AneApiError(response.status, failureFromBody(body, response.status, response.statusText));
+    }
+    if (response.body === null) throw protocolFailure("The agent event stream has no body.");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let lastSequence = after;
+    let finished = false;
+
+    const handleFrame = (frame: string): void => {
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      if (dataLines.length === 0) return; // comment / ping frame
+      const event = agentEvent(JSON.parse(dataLines.join("\n")) as unknown, runId);
+      if (event.sequence <= lastSequence) return;
+      lastSequence = event.sequence;
+      options.onEvent(event);
+      if (AGENT_TERMINAL.has(event.type)) finished = true;
+    };
+
+    try {
+      while (!finished) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (;;) {
+          const boundary = buffer.indexOf("\n\n");
+          if (boundary < 0) break;
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          handleFrame(frame);
+          if (finished) break;
+        }
+      }
+      if (!finished && buffer.trim() !== "") handleFrame(buffer);
+    } finally {
+      // Do not await cancel: a server that keeps the socket open can make the
+      // cancel promise wait for the peer, and the caller only needs the events.
+      reader.cancel().catch(() => undefined);
+    }
   }
 
   return {
@@ -1085,6 +1433,136 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
     async close(sessionId: string): Promise<CloseResult> {
       const value = await requestValue<unknown>(`${sessionPath(sessionId)}/close`, { method: "POST" });
       return expectRecord(value, "close") as unknown as CloseResult;
+    },
+
+    /* M3-01 Model Provider ---------------------------------------------- */
+
+    async agentProviders() {
+      const value = expectRecord(await requestValue<unknown>("/agent/providers", { method: "GET" }), "agentProviders");
+      const providers = expectArray(value["providers"], "agentProviders.providers");
+      if (typeof value["capabilityNote"] !== "string") {
+        throw protocolFailure("Malformed agentProviders response: missing capabilityNote.");
+      }
+      return {
+        providers: providers as readonly AgentProviderPreset[],
+        capabilityNote: value["capabilityNote"],
+      };
+    },
+
+    async agentSettings(): Promise<AgentSettingsStatus> {
+      const value = expectRecord(await requestValue<unknown>("/agent/settings", { method: "GET" }), "agentSettings");
+      expectArray(value["profiles"], "agentSettings.profiles");
+      return value as unknown as AgentSettingsStatus;
+    },
+
+    async saveAgentProfile(request: AgentProfileInput, profileId?: string): Promise<AgentSettingsStatus> {
+      const method = profileId === undefined ? "POST" : "PATCH";
+      const path = profileId === undefined
+        ? "/agent/settings/profiles"
+        : `/agent/settings/profiles/${encodeURIComponent(profileId)}`;
+      const value = expectRecord(await requestValue<unknown>(path, { method, body: request }), "saveAgentProfile");
+      expectArray(value["profiles"], "saveAgentProfile.profiles");
+      return value as unknown as AgentSettingsStatus;
+    },
+
+    async deleteAgentProfile(profileId: string): Promise<AgentSettingsStatus> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/settings/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" }), "deleteAgentProfile");
+      expectArray(value["profiles"], "deleteAgentProfile.profiles");
+      return value as unknown as AgentSettingsStatus;
+    },
+
+    async activateAgentProfile(profileId: string): Promise<AgentSettingsStatus> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/settings/active", { method: "POST", body: { profileId } }), "activateAgentProfile");
+      expectArray(value["profiles"], "activateAgentProfile.profiles");
+      return value as unknown as AgentSettingsStatus;
+    },
+
+    async testAgentConnection(request: AgentConnectionTestInput): Promise<AgentConnectionTestResult> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/settings/test", { method: "POST", body: request }), "testAgentConnection");
+      if (typeof value["ok"] !== "boolean" || typeof value["message"] !== "string") {
+        throw protocolFailure("Malformed connection test response.");
+      }
+      return value as unknown as AgentConnectionTestResult;
+    },
+
+    async agentModels(profileId?: string): Promise<AgentModelsResult> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/models${profileQuery(profileId)}`, { method: "GET" }), "agentModels");
+      expectArray(value["models"], "agentModels.models");
+      return value as unknown as AgentModelsResult;
+    },
+
+    async listAgentModelsForDraft(request: AgentConnectionTestInput): Promise<AgentModelsResult> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/models", { method: "POST", body: request }), "listAgentModelsForDraft");
+      expectArray(value["models"], "listAgentModelsForDraft.models");
+      return value as unknown as AgentModelsResult;
+    },
+
+    async agentCapabilities(profileId?: string): Promise<AgentCapabilities> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/capabilities${profileQuery(profileId)}`, { method: "GET" }), "agentCapabilities");
+      if (typeof value["streaming"] !== "boolean") {
+        throw protocolFailure("Malformed capabilities response.");
+      }
+      return value as unknown as AgentCapabilities;
+    },
+
+    async agentStats(): Promise<Readonly<Record<string, unknown>>> {
+      return expectRecord(await requestValue<unknown>("/agent/stats", { method: "GET" }), "agentStats");
+    },
+
+    async createAgentConversation(title = ""): Promise<AgentConversation> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/conversations", { method: "POST", body: { title } }), "createAgentConversation");
+      expectArray(value["messages"], "createAgentConversation.messages");
+      return value as unknown as AgentConversation;
+    },
+
+    async listAgentConversations(): Promise<readonly AgentConversationSummary[]> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/conversations", { method: "GET" }), "listAgentConversations");
+      return expectArray(value["conversations"], "listAgentConversations.conversations") as readonly AgentConversationSummary[];
+    },
+
+    async getAgentConversation(conversationId: string): Promise<AgentConversation> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/conversations/${encodeURIComponent(conversationId)}`, { method: "GET" }), "getAgentConversation");
+      expectArray(value["messages"], "getAgentConversation.messages");
+      return value as unknown as AgentConversation;
+    },
+
+    async sendAgentMessage(conversationId: string, request: AgentMessageInput): Promise<AgentRunStart> {
+      if (typeof request.text !== "string" || request.text.trim() === "") {
+        throw new TypeError("sendAgentMessage needs non-empty text.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/conversations/${encodeURIComponent(conversationId)}/messages`,
+        { method: "POST", body: request }), "sendAgentMessage");
+      if (typeof value["runId"] !== "string" || typeof value["conversationId"] !== "string") {
+        throw protocolFailure("Malformed sendAgentMessage response: missing runId.");
+      }
+      return value as unknown as AgentRunStart;
+    },
+
+    async cancelAgentRun(runId: string): Promise<{ readonly runId: string; readonly status: string; readonly cancelled: boolean }> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/runs/${requireRunId(runId)}/cancel`, { method: "POST" }), "cancelAgentRun");
+      return value as unknown as { readonly runId: string; readonly status: string; readonly cancelled: boolean };
+    },
+
+    async agentRunSnapshot(runId: string): Promise<AgentRunSnapshot> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/agent/runs/${requireRunId(runId)}`, { method: "GET" }), "agentRunSnapshot");
+      expectArray(value["events"], "agentRunSnapshot.events");
+      return value as unknown as AgentRunSnapshot;
+    },
+
+    streamAgentRun(runId: string, options: AgentStreamOptions): Promise<void> {
+      return streamAgentEvents(runId, options);
     },
   };
 }

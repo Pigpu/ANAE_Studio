@@ -3,9 +3,7 @@ import { computed, ref, watch } from "vue";
 import BrandLogo from "../components/BrandLogo.vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
 import { SUPPORTED_LOCALES, type Locale, type MessageKey } from "../i18n/index.ts";
-import type { AgentModelSettings } from "../studio/agent/types.ts";
 import type { StudioTheme } from "../studio/store/useStudio.ts";
-import ModelSettingsPanel from "./ModelSettingsPanel.vue";
 
 export type ActiveModalKind = "open" | "saveAs" | "settings" | "plugins" | "about" | null;
 
@@ -16,7 +14,6 @@ const props = defineProps<{
   moduleCount: number;
   theme: StudioTheme;
   locale: Locale;
-  modelSettings: AgentModelSettings;
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
 }>();
 
@@ -26,7 +23,7 @@ const emit = defineEmits<{
   (e: "save-as", path: string): void;
   (e: "set-theme", theme: StudioTheme): void;
   (e: "set-locale", locale: Locale): void;
-  (e: "update-model-settings", patch: Partial<AgentModelSettings>): void;
+  (e: "open-model-settings"): void;
 }>();
 
 const pathDraft = ref("");
@@ -163,11 +160,17 @@ function submitSaveAs(): void {
 
             <div class="modal-divider"></div>
 
-            <ModelSettingsPanel
-              :settings="modelSettings"
-              :t="t"
-              @update="(patch) => emit('update-model-settings', patch)"
-            />
+            <!-- Model settings live in the right dock (M3-01); this modal only
+                 points there instead of duplicating a second settings surface. -->
+            <div class="model-entry">
+              <div class="model-entry-copy">
+                <strong>{{ t("modal.settings.modelTitle") }}</strong>
+                <p>{{ t("modal.settings.modelHint") }}</p>
+              </div>
+              <button type="button" class="btn-primary" @click="emit('open-model-settings')">
+                {{ t("modal.settings.openModel") }}
+              </button>
+            </div>
           </div>
 
           <!-- Plugins Modal -->
@@ -379,6 +382,37 @@ function submitSaveAs(): void {
 .modal-divider {
   height: 1px;
   background: var(--anae-border-subtle);
+}
+
+.model-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--anae-radius-sm);
+  border: 1px solid var(--anae-border-subtle);
+  background: var(--anae-bg-control);
+}
+
+.model-entry-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-entry-copy strong {
+  font-size: 12.5px;
+  color: var(--anae-text-primary);
+}
+
+.model-entry-copy p {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--anae-text-muted);
+}
+
+.model-entry .btn-primary {
+  align-self: flex-start;
 }
 
 .plugin-card {

@@ -4,12 +4,13 @@
 
 ## 接下来做什么
 
-[M3 单人开发顺序和演示目标](../m3-execution-review.md)待审查。
+[M3 单人开发顺序和演示目标](../m3-execution-review.md)待审查。M3-01 模拟服务技术复验通过，真实云端及本地模型待实测。
 
 Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验。下一阶段是 M3。下表为规划，新增公共字段先交契约评审。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
+| 部分通过 | [M3-01 Model Provider](../m3-01-model-provider.md) | 统一 Provider 接口、BYOK 配置、真实流式对话、执行事件、深度思考与 Studio 集成。Programmer 自测：Provider 76 项、前端 39 项、浏览器 agent 场景 23/23 功能通过，原有 1419 项回归通过。[技术复验](../../PROGRESS.md)通过，真实模型待测。 |
 | 已验收 | [M2.5-10j](../m2-5-10j-recovery-history-repair.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。未知结果进入恢复/未同步状态，一致性快照后采纳，不重发写入；`recordHistory:false` 仅空历史基线。独立复验通过。 |
 | 已验收 | [M2.5-10k](../m2-5-10k-evidence-audio-integrity.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。证据结构校验、定义修订阶段断言、真实下载+独立渲染核对、K01–K30 反例、八组真实 UI 8/8。独立复验通过。 |
 | 下一阶段 | [M3-01 至 12](plan/m3.md) | Agent 自主创作、试听、评价与修改。先定评测和动态接口，再接模型与分析器。 |
@@ -62,3 +63,7 @@ Tech Leader 依托本地原生库、API 与浏览器复测历史边界、失败�
 ## 10j / 10k 收尾与 M3 评审
 
 Tech Leader 用本地原生库、API 和浏览器复验四项问题及核心回归。范围为 docs 和 work/tl-jk-review。M3 只规划，不开发。
+
+## M3-01 技术复验
+
+Tech Leader 复验 Provider、会话、取消、生成状态与回归。使用独立设置、模拟服务和浏览器，仅处理展示问题、测试及验收文档。

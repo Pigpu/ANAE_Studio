@@ -15,6 +15,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -913,7 +914,10 @@ async function playPreview(cdp) {  await clickSelector(cdp, "button.btn-play");
 }
 
 async function stopPreview(cdp) {
-  await clickText(cdp, "button", LABELS.stop);
+  // The M2.5 transport bar uses an icon-only stop button (#stop).
+  const hasTransportStop = await evaluate(cdp, 'document.querySelector("#stop") !== null');
+  if (hasTransportStop) await clickSelector(cdp, "#stop");
+  else await clickText(cdp, "button", LABELS.stop);
 
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
@@ -4185,6 +4189,555 @@ async function scenarioHistoryUi(cdp, context) {
   });
 }
 
+
+/* ------------------------------------------------------------------ */
+/* M3-01 Model Provider: real HTTP streaming into the existing Studio  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Local OpenAI-compatible model service for the browser scenario.
+ *
+ * The Studio talks to it through the production provider adapter, so the test
+ * exercises URL joining, the Authorization header, SSE framing, usage parsing
+ * and abort-for-cancel exactly as a real service would.
+ */
+async function startFakeProviderServer() {
+  const state = { scenario: "fast", delay: 8, reasoning: false, requests: [] };
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      let body = null;
+      try { body = raw === "" ? null : JSON.parse(raw); } catch { body = null; }
+      state.requests.push({
+        method: req.method ?? "GET",
+        url: req.url ?? "",
+        authorization: req.headers.authorization ?? null,
+        body,
+      });
+      if (req.method === "GET" && (req.url ?? "").endsWith("/models")) {
+        res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ data: [{ id: "fake-chat" }, { id: "fake-mini" }] }));
+        return;
+      }
+      if (!(req.url ?? "").endsWith("/chat/completions")) {
+        res.writeHead(404, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ error: { message: "not found" } }));
+        return;
+      }
+      if (state.scenario === "error") {
+        res.writeHead(500, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ error: { message: "fake provider failed" } }));
+        return;
+      }
+      if (body !== null && body.stream !== true) {
+        res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({
+          model: "fake-chat",
+          choices: [{ message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        }));
+        return;
+      }
+      const pieces = state.scenario === "slow"
+        ? ["slow-", "stream-", "one-", "two-", "three-", "four-", "five-", "six-", "seven-", "done"]
+        : ["AGENT ", "REAL ", "STREAM ", "OK"];
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        "connection": "close",
+      });
+      let index = 0;
+      const send = (payload) => { res.write("data: " + JSON.stringify(payload) + "\n\n"); };
+      if (state.reasoning) {
+        for (const piece of ["先分析", "再作答。"]) {
+          send({ model: "fake-chat", choices: [{ index: 0, delta: { reasoning_content: piece }, finish_reason: null }] });
+        }
+      }
+      const tick = () => {
+        if (res.destroyed) return;
+        if (state.scenario === "interrupt" && index === 2) { res.destroy(); return; }
+        if (index >= pieces.length) {
+          send({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+          send({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        send({ model: "fake-chat", choices: [{ index: 0, delta: { content: pieces[index] }, finish_reason: null }] });
+        index += 1;
+        setTimeout(tick, state.delay);
+      };
+      tick();
+    });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    state,
+    baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
+    async close() { await new Promise((done) => server.close(done)); },
+    chatRequests() { return state.requests.filter((item) => item.url.endsWith("/chat/completions")); },
+    lastChatBody() { const list = this.chatRequests(); return list[list.length - 1]?.body ?? null; },
+  };
+}
+
+/** Call the agent API from Node (setup and assertions that are not UI driven). */
+async function agentApi(base, path, method = "GET", body = undefined) {
+  const response = await fetch(base + "/api/anae/v1/agent" + path, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = await response.json();
+  if (!payload.ok) throw new Error("agent API " + method + " " + path + " failed: " + JSON.stringify(payload.error));
+  return payload.value;
+}
+
+async function resetAgentProfiles(base) {
+  const settings = await agentApi(base, "/settings");
+  for (const profile of settings.profiles) {
+    if (!profile.readOnly) await agentApi(base, "/settings/profiles/" + encodeURIComponent(profile.id), "DELETE");
+  }
+}
+
+async function configureFakeProfile(base, fake) {
+  const created = await agentApi(base, "/settings/profiles", "POST", {
+    kind: "local",
+    preset: "qwen-beijing",
+    name: "Fake Local",
+    baseUrl: fake.baseUrl,
+    modelId: "fake-chat",
+  });
+  return created.activeProfileId;
+}
+
+async function scenarioAgent(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-01 Model Provider";
+  const fake = await startFakeProviderServer();
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const waitText = (selector, needle, timeout = 15_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  const waitAura = (visible, timeout = 12_000) => waitFor(cdp,
+    `(document.querySelectorAll(".canvas-viewport.agent-active").length > 0) === ${visible}`,
+    { timeout });
+  const sendMessage = async (message) => {
+    await typeInto(cdp, ".capsule-input", message, { enter: true });
+  };
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+    const revisionBefore = await evaluate(cdp, "window.__migrationState.revision");
+    const nodesBefore = await evaluate(cdp,
+      "(window.__migrationState.nodeCount ?? 0)");
+
+    await rec.run(group, "agent.model-settings-profile", "Existing model settings surface shows the backend profile", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .profile-row").length >= 1', { timeout: 10_000 });
+      const row = await evaluate(cdp, `(() => {
+        const element = document.querySelector(".dock-right .profile-row");
+        return { text: element.textContent.replace(/\\s+/g, " "), active: element.classList.contains("active") };
+      })()`);
+      if (!row.text.includes("fake-chat")) throw new Error("profile row lacks the model id: " + row.text);
+      if (!row.text.includes("Fake Local")) throw new Error("profile row lacks the profile name: " + row.text);
+      if (!row.active) throw new Error("the configured profile is not the active one");
+      await screenshotNamed(cdp, shotsDir, "agent-01-model-settings");
+      return "profile Fake Local · fake-chat is active";
+    });
+
+    await rec.run(group, "agent.model-settings-models", "Fetch models from the saved profile", async () => {
+      await clickSelector(cdp, ".dock-right .profile-main");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await clickText(cdp, ".dock-right .mini-btn", "获取模型列表");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .model-select option").length === 2',
+        { timeout: 12_000 });
+      const options = await evaluate(cdp,
+        '[...document.querySelectorAll(".dock-right .model-select option")].map((option) => option.value)');
+      if (options.join(",") !== "fake-chat,fake-mini") throw new Error("unexpected models: " + options.join(","));
+      return "model list = " + options.join(", ");
+    });
+
+    await rec.run(group, "agent.model-settings-test", "Explicit connection test succeeds", async () => {
+      await clickText(cdp, ".dock-right .mini-btn", "测试连接");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .test-result.ok").length === 1', { timeout: 20_000 });
+      const result = await textOf(".dock-right .test-result");
+      if (!result.includes("连接成功")) throw new Error("connection result: " + result);
+      await screenshotNamed(cdp, shotsDir, "agent-02-test-connection");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return result;
+    });
+
+    await rec.run(group, "agent.model-settings-template", "Liquid Glass template menu lists providers and fills the draft", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickSelector(cdp, ".dock-right .lg-menu-trigger");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .lg-morph-shell .lg-menu-item").length >= 9', { timeout: 8000 });
+      const options = await evaluate(cdp,
+        '[...document.querySelectorAll(".dock-right .lg-morph-shell .lg-menu-item")].map((item) => item.textContent.trim())');
+      if (!options.some((label) => label.includes("Qwen / Model Studio (Beijing)")) || !options.some((label) => label.includes("Mock"))) {
+        throw new Error("template menu missing providers: " + options.join(","));
+      }
+      await clickText(cdp, ".dock-right .lg-morph-shell .lg-menu-item", "Qwen / Model Studio (Beijing)");
+      await sleep(250);
+      await clickText(cdp, ".dock-right button", "添加配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await sleep(250);
+      const draft = await evaluate(cdp, `(() => {
+        const inputs = [...document.querySelectorAll(".dock-right .editor .glass-field-input")];
+        const values = inputs.map((input) => input.value);
+        const preview = document.querySelector(".dock-right .endpoint-preview")?.textContent ?? "";
+        return { values, preview };
+      })()`);
+      if (!draft.values.some((value) => value.includes("cn-beijing.maas.qianwenaiapi.com"))) {
+        throw new Error("qwen-beijing base URL not filled: " + JSON.stringify(draft));
+      }
+      if (!draft.values.some((value) => value.includes("qwen3.8-omni-flash"))) {
+        throw new Error("qwen-beijing model not filled: " + JSON.stringify(draft));
+      }
+      if (!draft.preview.includes("/compatible-mode/v1/chat/completions")) {
+        throw new Error("endpoint preview wrong: " + draft.preview);
+      }
+      await screenshotNamed(cdp, shotsDir, "agent-10-template");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return "template " + options.length + " options; qwen-beijing fills base/model and previews the exact URL";
+    });
+
+    await rec.run(group, "agent.reasoning-display", "Model reasoning is shown separately from the answer", async () => {
+      fake.state.scenario = "fast";
+      fake.state.delay = 120;
+      fake.state.reasoning = true;
+      await sendMessage("深度思考测试");
+      await waitText(".assistant-bubble.streaming .reasoning-text", "先分析", 15_000);
+      await waitAura(false, 15_000);
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn .reasoning-box").length >= 1', { timeout: 10_000 });
+      const reasoning = await textOf(".chat-turn .reasoning-box .reasoning-text");
+      const answer = await textOf(".chat-turn .assistant-bubble .assistant-text");
+      if (!(reasoning ?? "").includes("先分析") || !(reasoning ?? "").includes("再作答")) {
+        throw new Error("reasoning text missing: " + reasoning);
+      }
+      if ((answer ?? "").includes("先分析") || !(answer ?? "").includes("AGENT REAL STREAM OK")) {
+        throw new Error("answer mixed with reasoning: " + answer);
+      }
+      await screenshotNamed(cdp, shotsDir, "agent-11-reasoning");
+      fake.state.reasoning = false;
+      fake.state.delay = 8;
+      return "reasoning in its own collapsible block; answer stays clean";
+    });
+
+    await rec.run(group, "agent.model-settings-add", "Add profile opens the form inside the visible dock", async () => {
+      // Regression for "clicking Add did nothing": the form is inserted below
+      // the saved-profile list, so it must be scrolled into view.
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickText(cdp, ".dock-right button", "添加配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      const inView = await evaluate(cdp, `(() => {
+        const editor = document.querySelector(".dock-right .editor");
+        const dock = document.querySelector(".dock-right .model-scroll");
+        const e = editor.getBoundingClientRect();
+        const d = dock.getBoundingClientRect();
+        return { visible: e.top < d.bottom && e.bottom > d.top,
+                 top: Math.round(e.top), dockTop: Math.round(d.top), dockBottom: Math.round(d.bottom) };
+      })()`);
+      if (!inView.visible) throw new Error("form opened outside the visible dock: " + JSON.stringify(inView));
+      await screenshotNamed(cdp, shotsDir, "agent-09-add-profile");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return "form opened inside the visible dock (" + inView.top + " within " + inView.dockTop + "–" + inView.dockBottom + ")";
+    });
+
+    await rec.run(group, "agent.model-settings-save", "Saving a profile shows a confirmation", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickSelector(cdp, ".dock-right .profile-main");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await clickText(cdp, ".dock-right .mini-btn.primary", "保存配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .save-notice").length === 1', { timeout: 10_000 });
+      const notice = await textOf(".dock-right .save-notice");
+      if (!(notice ?? "").includes("保存")) throw new Error("save notice missing: " + notice);
+      return notice;
+    });
+
+    await rec.run(group, "agent.thinking-toggle", "Liquid Glass switch beside send sets the per-message thinking mode", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      const toggle = ".thinking-toggle";
+      const idle = await evaluate(cdp, `document.querySelector(${JSON.stringify(toggle)})?.getAttribute("aria-pressed") ?? null`);
+      if (idle !== "false") throw new Error("thinking toggle is not off by default: " + idle);
+      await clickSelector(cdp, toggle);
+      await sleep(250);
+      const enabled = await evaluate(cdp, `document.querySelector(${JSON.stringify(toggle)})?.getAttribute("aria-pressed") ?? null`);
+      if (enabled !== "true") throw new Error("thinking toggle did not turn on: " + enabled);
+      await sendMessage("开启深度思考");
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 20_000 });
+      await waitAura(false, 15_000);
+      const body = fake.lastChatBody();
+      if (body?.enable_thinking !== true) throw new Error("enable_thinking not sent: " + JSON.stringify(body));
+      await clickSelector(cdp, toggle);
+      await sleep(250);
+      const turnsBefore = await countOf(".chat-turn");
+      await sendMessage("关闭深度思考");
+      await waitFor(cdp, `document.querySelectorAll(".chat-turn").length > ${turnsBefore}`, { timeout: 20_000 });
+      await waitAura(false, 15_000);
+      const bodyOff = fake.lastChatBody();
+      if (bodyOff?.enable_thinking !== false) throw new Error("enable_thinking=false not sent: " + JSON.stringify(bodyOff));
+      await screenshotNamed(cdp, shotsDir, "agent-12-thinking-toggle");
+      return "liquid glass switch on/off reaches the provider request";
+    });
+
+    await rec.run(group, "agent.stream-reply", "Real HTTP streaming reply appears in the existing chat", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      await sendMessage("你好，请用测试短语回答");
+      await waitAura(true, 10_000);
+      await waitText(".chat-turn .assistant-bubble .assistant-text", "AGENT REAL STREAM OK", 20_000);
+      await waitAura(false, 15_000);
+      const reply = await textOf(".chat-turn .assistant-bubble .assistant-text");
+      if (!reply.includes("AGENT REAL STREAM OK")) throw new Error("reply body: " + reply);
+      const meta = await textOf(".chat-turn .assistant-meta");
+      if (!meta.includes("fake-chat")) throw new Error("reply metadata lacks model id: " + meta);
+      await screenshotNamed(cdp, shotsDir, "agent-03-streamed-reply");
+      return "reply streamed and rendered: " + reply;
+    });
+
+    await rec.run(group, "agent.stream-incremental", "Reply text grows incrementally while streaming", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第二问：慢速流式");
+      await waitFor(cdp,
+        'document.querySelectorAll(".assistant-bubble.streaming .assistant-text").length === 1', { timeout: 10_000 });
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      const first = await textOf(".assistant-bubble.streaming .assistant-text");
+      await sleep(250);
+      const second = await textOf(".assistant-bubble.streaming .assistant-text");
+      if (!(second.length > first.length && first.length > 0)) {
+        throw new Error("stream did not grow: first=" + JSON.stringify(first) + " second=" + JSON.stringify(second));
+      }
+      await waitAura(false, 20_000);
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "text grew " + first.length + " → " + second.length + " chars";
+    });
+
+    await rec.run(group, "agent.aura-lifecycle", "Running aura starts with the request and ends with the reply", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第三问：光效生命周期");
+      await waitAura(true, 10_000);
+      const during = await countOf(".canvas-viewport.agent-active");
+      await waitFor(cdp, 'document.querySelectorAll(".active-turn .stop-run").length >= 1', { timeout: 8000 });
+      if (await countOf(".active-turn .assistant-bubble") !== 1 || await countOf(".agent-chat-card") !== 0) {
+        throw new Error("Expected one streaming assistant bubble without an extra progress card");
+      }
+      await waitAura(false, 20_000);
+      await sleep(400);
+      const after = await countOf(".canvas-viewport.agent-active");
+      const card = await countOf(".active-turn .stop-run");
+      if (during !== 1 || after !== 0 || card !== 0) {
+        throw new Error("aura during=" + during + " after=" + after + " card=" + card);
+      }
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "aura on during request, off after completion";
+    });
+
+    await rec.run(group, "agent.multi-turn-context", "The second request carries the earlier conversation", async () => {
+      const body = fake.lastChatBody();
+      if (body === null || !Array.isArray(body.messages)) throw new Error("no chat body recorded");
+      const roles = body.messages.map((message) => message.role);
+      if (roles[0] !== "system") throw new Error("missing system prompt: " + roles.join(","));
+      const userMessages = body.messages.filter((message) => message.role === "user");
+      const assistantMessages = body.messages.filter((message) => message.role === "assistant");
+      if (userMessages.length < 3) throw new Error("history lost: users=" + userMessages.length);
+      if (assistantMessages.length < 2) throw new Error("assistant history lost: " + assistantMessages.length);
+      return "messages=" + roles.length + " users=" + userMessages.length
+        + " assistants=" + assistantMessages.length;
+    });
+
+    await rec.run(group, "agent.stop-generation", "Stop cancels the request and keeps the partial text", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第四问：请生成很长的回复");
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      await clickText(cdp, ".active-turn .stop-run", "停止");
+      await waitAura(false, 8000);
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn .assistant-bubble.turn-cancelled").length >= 1',
+        { timeout: 8000 });
+      await sleep(300);
+      const cancelled = await textOf(".chat-turn .assistant-bubble.turn-cancelled .assistant-text");
+      const card = await countOf(".active-turn .stop-run");
+      if (card !== 0) throw new Error("progress card still visible after stop");
+      if ((cancelled ?? "").length === 0) throw new Error("partial text was discarded");
+      await screenshotNamed(cdp, shotsDir, "agent-04-stopped");
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "cancelled, partial text kept (" + cancelled.length + " chars)";
+    });
+
+    await rec.run(group, "agent.duplicate-send", "A second send while running is ignored", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      const before = fake.chatRequests().length;
+      await sendMessage("第五问：防止重复发送");
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      await typeInto(cdp, ".capsule-input", "重复点击不应发送", { enter: true });
+      await sleep(400);
+      const after = fake.chatRequests().length;
+      if (after !== before + 1) throw new Error("duplicate request reached the provider: " + before + "→" + after);
+      const userTurns = await countOf(".chat-turn .user-bubble");
+      await clickText(cdp, ".active-turn .stop-run", "停止");
+      await waitAura(false, 8000);
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "one provider request for two submits; user turns=" + userTurns;
+    });
+
+    await rec.run(group, "agent.error-recovery", "Provider failure ends the run and the next message works", async () => {
+      fake.state.scenario = "error";
+      await sendMessage("第六问：服务端错误");
+      await waitText(".error-banner", "模型服务返回错误", 20_000);
+      await waitAura(false, 10_000);
+      const failedTurn = await countOf(".chat-turn .assistant-bubble.turn-failed");
+      if (failedTurn < 1) throw new Error("failed turn was not rendered");
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      await sendMessage("恢复后的第七问");
+      await waitFor(cdp, `(() => {
+        const replies = [...document.querySelectorAll(".chat-turn .assistant-bubble .assistant-text")];
+        return replies.some((element) => (element.textContent || "").includes("AGENT REAL STREAM OK"));
+      })()`, { timeout: 20_000 });
+      await waitAura(false, 10_000);
+      return "failure surfaced, next message completed";
+    });
+
+    await rec.run(group, "agent.no-project-mutation", "Agent chat never mutates the SoundGraph", async () => {
+      const revisionAfter = await evaluate(cdp, "window.__migrationState.revision");
+      const nodesAfter = await evaluate(cdp, "(window.__migrationState.nodeCount ?? 0)");
+      if (revisionAfter !== revisionBefore) {
+        throw new Error("graph revision changed from " + revisionBefore + " to " + revisionAfter);
+      }
+      if (nodesAfter !== nodesBefore) {
+        throw new Error("node count changed from " + nodesBefore + " to " + nodesAfter);
+      }
+      return "revision=" + revisionAfter + " nodes=" + nodesAfter + " unchanged across all agent runs";
+    });
+
+    await rec.run(group, "agent.refresh-restores-conversation", "Refreshing the page restores the conversation", async () => {
+      const turnsBefore = await countOf(".chat-turn");
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(1200);
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 15_000 });
+      const turnsAfter = await countOf(".chat-turn");
+      if (turnsAfter !== turnsBefore) {
+        throw new Error("turns before=" + turnsBefore + " after refresh=" + turnsAfter);
+      }
+      return turnsAfter + " turns survived a page reload";
+    });
+
+    await rec.run(group, "agent.new-conversation", "New conversation clears the panel and starts clean", async () => {
+      await clickSelector(cdp, ".new-chat-btn");
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length === 0', { timeout: 8000 });
+      const empty = await countOf(".agent-empty");
+      await typeInto(cdp, ".capsule-input", "新对话里的第一问", { enter: true });
+      await waitText(".chat-turn .assistant-bubble .assistant-text", "AGENT REAL STREAM OK", 20_000);
+      const turns = await countOf(".chat-turn");
+      if (turns !== 1) throw new Error("new conversation turns=" + turns);
+      return "cleared, empty state=" + empty + ", one new turn";
+    });
+
+    await rec.run(group, "agent.locale-en", "English locale renders the agent panel", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "en-US")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      await waitFor(cdp, 'document.querySelectorAll(".new-chat-btn").length === 1', { timeout: 10_000 });
+      const aria = await evaluate(cdp,
+        'document.querySelector(".new-chat-btn").getAttribute("aria-label")');
+      if (aria !== "New conversation") throw new Error("english aria-label: " + aria);
+      await screenshotNamed(cdp, shotsDir, "agent-05-english");
+      return "English agent panel: " + aria;
+    });
+
+    await rec.run(group, "agent.locale-ja", "Japanese locale renders the agent panel", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "ja-JP")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      await waitFor(cdp, 'document.querySelectorAll(".new-chat-btn").length === 1', { timeout: 10_000 });
+      const aria = await evaluate(cdp,
+        'document.querySelector(".new-chat-btn").getAttribute("aria-label")');
+      if (aria !== "新しい会話") throw new Error("japanese aria-label: " + aria);
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "zh-CN")');
+      await screenshotNamed(cdp, shotsDir, "agent-06-japanese");
+      return "Japanese agent panel: " + aria;
+    });
+
+    await rec.run(group, "agent.theme-dark", "Dark theme keeps the chat and settings usable", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "zh-CN")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      const theme = await evaluate(cdp, "document.documentElement.getAttribute('data-theme')");
+      if (theme !== "dark") await clickSelector(cdp, "#theme-toggle");
+      await waitUntil(cdp, "document.documentElement.getAttribute('data-theme') === 'dark'", { timeout: 5000 });
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .profile-row").length >= 1', { timeout: 10_000 });
+      await screenshotNamed(cdp, shotsDir, "agent-07-dark-model-settings");
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      await screenshotNamed(cdp, shotsDir, "agent-08-dark-chat");
+      await clickSelector(cdp, "#theme-toggle");
+      await waitUntil(cdp, "document.documentElement.getAttribute('data-theme') === 'light'", { timeout: 5000 });
+      return "chat and model settings render in dark and light";
+    });
+
+    await rec.run(group, "agent.canvas-still-editable", "Normal canvas editing still works after agent runs", async () => {
+      await clickSelector(cdp, '.dock-left .liquid-tab-hit[data-tab-id="modules"]');
+      const nodesBeforeAdd = await evaluate(cdp, "(window.__migrationState.nodeCount ?? 0)");
+      await addModule(cdp, "anae.gain");
+      await waitFor(cdp,
+        `(window.__migrationState.nodeCount ?? 0) === ${nodesBeforeAdd + 1}`, { timeout: 12_000 });
+      const revision = await evaluate(cdp, "window.__migrationState.revision");
+      return "added one module, nodes " + nodesBeforeAdd + "→" + (nodesBeforeAdd + 1) + " revision=" + revision;
+    });
+
+    await rec.run(group, "agent.metrics-report", "Call statistics exist for the runs", async () => {
+      const stats = await agentApi(base, "/stats");
+      const providers = stats.providers ?? {};
+      const entry = providers["openai-compatible:local"];
+      if (entry === undefined) throw new Error("no local provider statistics: " + Object.keys(providers).join(","));
+      if (!(entry.runs >= 3)) throw new Error("runs counted: " + entry.runs);
+      if (!(entry.usageReported >= 1)) throw new Error("usage not recorded: " + JSON.stringify(entry));
+      if (!(entry.totalTokens >= 19)) throw new Error("token totals not accumulated: " + JSON.stringify(entry));
+      if (!(entry.cancelled >= 1)) throw new Error("cancellations not counted: " + JSON.stringify(entry));
+      if (!(entry.failed >= 1)) throw new Error("failures not counted: " + JSON.stringify(entry));
+      return "runs=" + entry.runs + " cancelled=" + entry.cancelled + " failed=" + entry.failed
+        + " tokens=" + entry.totalTokens + " firstTokenSamples=" + entry.firstTokenSamples;
+    });
+  } finally {
+    await fake.close();
+  }
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -4231,6 +4784,7 @@ async function main() {
     "three-entry-ui": scenarioThreeEntryUi,
     "history-ui": scenarioHistoryUi,
     "recovery-ui": scenarioRecoveryUi,
+  agent: scenarioAgent,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {

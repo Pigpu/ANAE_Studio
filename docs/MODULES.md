@@ -14,7 +14,8 @@
 | 图校验、事务和执行计划 | [anae_core](../packages/anae-core/python/anae_core/) | tests/python-core |
 | DSP、宿主接口与构建 | [native-engine](../packages/native-engine/) 的 src、include、build.ps1、selfcheck.ps1 | 本机原生自检及 SDK 渲染 |
 | 公共协议和图表示 | [文档与 Schema](contracts/)、packages/contracts、packages/soundgraph、packages/plugin-sdk | tests/contracts、包内测试 |
-| Agent 原型 | packages/agent-client、packages/agent-tools、services/agent-runtime、services/api | tests/agent、服务内测试和 benchmarks/clap。M3 开始时先评估复用范围。 |
+| 模型 Provider、BYOK 与 Agent 对话（M3-01） | [后端](services/anae-api/anae_agent/)、[路由](services/anae-api/app.py)、[Studio 状态](apps/anae-editor/src/studio/agent/)、[聊天面板](apps/anae-editor/src/panels/AgentRightPanel.vue)、[模型设置](apps/anae-editor/src/panels/ModelSettingsPanel.vue)、[Client](packages/anae-api-client/src/) | tests/agent-provider、tests/anae-editor/agent-*.test.ts、`browser-verify.mjs --scenario agent`；合同见 docs/contracts/agent-model-provider.md 与 agent-execution-events.md |
+| Agent 历史原型（superseded） | packages/agent-client、packages/agent-tools、services/agent-runtime、services/api、apps/anae-editor/src/pilot-agent.ts | tests/agent、服务内测试和 benchmarks/clap。不再接产品入口，保留回归参考。 |
 | 旧 TypeScript 与浏览器参考 | packages/anae-core/src、packages/sdk、packages/renderer-webaudio、旧 App.vue | 对照和历史回归。当前首页使用 StudioShell。 |
 | 自动化、样例、交付 | [scripts](../scripts/)、[examples](../examples/)、[tests](../tests/)、.github/workflows | [开发指南](../CONTRIBUTING.md) |
 

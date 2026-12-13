@@ -22,6 +22,8 @@ export default defineConfig({
   cacheDir: fileURLToPath(new URL("./node_modules/.vite-editor", import.meta.url)),
   define: {
     __ANAE_VERSION__: JSON.stringify(releaseVersion),
+    // Shown in the model settings footer so a stale cached page is obvious.
+    __ANAE_BUILD__: JSON.stringify(new Date().toISOString()),
   },
   plugins: [
     vue({

@@ -1,11 +1,18 @@
 <script setup lang="ts">
+/**
+ * Running summary card shown while the host is waiting for a real model.
+ *
+ * M3-01 removed the simulated four-step choreography: the steps below mirror
+ * actual agent events (started → requested → streaming → finished), and the
+ * thought lines carry real figures such as the context size, first-token
+ * latency and reported usage. When the model does not report a value the card
+ * says "unknown" instead of inventing one.
+ */
 import { computed, ref, watch } from "vue";
 import type { MessageKey } from "../i18n/index.ts";
-import {
-  formatAttachmentSize,
-  type AgentAttachment,
-  type AgentThoughtItem,
-} from "../studio/agent/types.ts";
+import type { AgentTokenUsage } from "../../../../packages/anae-api-client/src/index.ts";
+import { formatAttachmentSize, type AgentAttachment, type AgentThoughtItem } from "../studio/agent/types.ts";
+import type { AgentPhase } from "../studio/agent/chat-model.ts";
 
 export type AgentStepStatus = "pending" | "in_progress" | "done";
 
@@ -15,23 +22,15 @@ export interface AgentProgressStep {
   readonly status: AgentStepStatus;
 }
 
-export type AgentRunSummaryState =
-  | "idle"
-  | "working"
-  | "draft-ready"
-  | "approved"
-  | "discarded"
-  | "cancelled";
-
 const props = withDefaults(
   defineProps<{
     prompt: string;
     attachments?: readonly AgentAttachment[];
     thoughts?: readonly AgentThoughtItem[];
     thinkingSeconds?: number;
-    hasAgentScript?: boolean;
-    runState: AgentRunSummaryState;
+    runState: AgentPhase;
     steps: readonly AgentProgressStep[];
+    usage?: AgentTokenUsage | null;
     compact?: boolean;
     t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
   }>(),
@@ -39,17 +38,15 @@ const props = withDefaults(
     attachments: () => [],
     thoughts: () => [],
     thinkingSeconds: 0,
-    hasAgentScript: false,
+    usage: null,
     compact: false,
   },
 );
 
 const emit = defineEmits<{
   (e: "stop"): void;
-  (e: "approve"): void;
-  (e: "discard"): void;
+  (e: "retry"): void;
   (e: "close"): void;
-  (e: "view-agent-script"): void;
 }>();
 
 const thinkingExpanded = ref(true);
@@ -57,15 +54,40 @@ const thinkingExpanded = ref(true);
 watch(
   () => props.runState,
   (next, prev) => {
-    if (next === "working" && prev !== "working") {
-      thinkingExpanded.value = true;
-    }
+    if (next === "starting" && prev !== "starting") thinkingExpanded.value = true;
   },
 );
 
 const elapsedLabel = computed(() =>
   props.t("agent.thinkingElapsed", { seconds: props.thinkingSeconds.toFixed(1) }),
 );
+
+const statusKey = computed<MessageKey>(() => {
+  switch (props.runState) {
+    case "starting":
+    case "requesting":
+    case "streaming":
+      return "agent.stateWorking";
+    case "completed":
+      return "agent.stateCompleted";
+    case "cancelled":
+      return "agent.stateCancelled";
+    case "failed":
+      return "agent.stateFailed";
+    default:
+      return "agent.stateIdle";
+  }
+});
+
+const working = computed(() =>
+  props.runState === "starting" || props.runState === "requesting" || props.runState === "streaming");
+
+const usageLabel = computed(() => {
+  const usage = props.usage;
+  if (usage === null || !usage.reported || usage.total_tokens === null) return null;
+  const label = props.t("agent.usageTotal", { total: usage.total_tokens });
+  return usage.synthetic ? `${label} · ${props.t("agent.usageSynthetic")}` : label;
+});
 </script>
 
 <template>
@@ -73,44 +95,18 @@ const elapsedLabel = computed(() =>
     <div class="chat-top">
       <div class="status-pill">
         <span class="status-orb" :class="`orb-${runState}`"></span>
-        <span class="status-text">
-          {{
-            runState === "working"
-              ? t("agent.stateWorking")
-              : runState === "draft-ready"
-                ? t("agent.stateDraftReady")
-                : runState === "approved"
-                  ? t("agent.stateApproved")
-                  : runState === "discarded"
-                    ? t("agent.stateDiscarded")
-                    : t("agent.stateCancelled")
-          }}
-        </span>
+        <span class="status-text">{{ t(statusKey) }}</span>
       </div>
 
       <div class="chat-top-actions">
-        <button
-          v-if="hasAgentScript"
-          type="button"
-          class="mini-btn script-jump"
-          @click="emit('view-agent-script')"
-        >
-          {{ t("agent.viewAgentScript") }} →
-        </button>
-        <button
-          v-if="runState === 'working'"
-          type="button"
-          class="mini-btn danger"
-          @click="emit('stop')"
-        >
+        <span v-if="usageLabel" class="usage-chip">{{ usageLabel }}</span>
+        <button v-if="working" type="button" class="mini-btn danger" @click="emit('stop')">
           ■ {{ t("agent.stop") }}
         </button>
-        <button
-          v-if="runState !== 'working'"
-          type="button"
-          class="mini-btn ghost"
-          @click="emit('close')"
-        >
+        <button v-else-if="runState === 'failed'" type="button" class="mini-btn" @click="emit('retry')">
+          ↻ {{ t("agent.retry") }}
+        </button>
+        <button v-else type="button" class="mini-btn ghost" @click="emit('close')">
           {{ t("agent.closeChat") }}
         </button>
       </div>
@@ -149,8 +145,7 @@ const elapsedLabel = computed(() =>
       </div>
     </div>
 
-    <!-- Collapsible Agent Thinking / Reasoning Stream -->
-    <section v-if="thoughts.length > 0" class="thinking-box" :class="{ active: runState === 'working' }">
+    <section v-if="thoughts.length > 0" class="thinking-box" :class="{ active: working }">
       <button
         type="button"
         class="thinking-header"
@@ -159,7 +154,7 @@ const elapsedLabel = computed(() =>
         @click="thinkingExpanded = !thinkingExpanded"
       >
         <span class="thinking-left">
-          <span class="thinking-spark" :class="{ pulsing: runState === 'working' }" aria-hidden="true">
+          <span class="thinking-spark" :class="{ pulsing: working }" aria-hidden="true">
             <svg viewBox="0 0 16 16" fill="none">
               <path
                 d="M8 1.8 9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4 8 1.8Z"
@@ -170,7 +165,7 @@ const elapsedLabel = computed(() =>
             </svg>
           </span>
           <span class="thinking-title">
-            {{ runState === "working" ? t("agent.thinkingTitleActive") : t("agent.thinkingTitleDone") }}
+            {{ working ? t("agent.thinkingTitleActive") : t("agent.thinkingTitleDone") }}
           </span>
           <span class="thinking-time">{{ elapsedLabel }}</span>
         </span>
@@ -188,7 +183,7 @@ const elapsedLabel = computed(() =>
           <div class="thought-copy">
             <strong class="thought-title">{{ item.title }}</strong>
             <p class="thought-detail">
-              {{ item.detail }}<span v-if="item.status === 'thinking' && runState === 'working'" class="think-cursor" aria-hidden="true"></span>
+              {{ item.detail }}<span v-if="item.status === 'thinking' && working" class="think-cursor" aria-hidden="true"></span>
             </p>
           </div>
         </div>
@@ -196,12 +191,7 @@ const elapsedLabel = computed(() =>
     </section>
 
     <ol class="step-list">
-      <li
-        v-for="step in steps"
-        :key="step.id"
-        class="step-row"
-        :class="`step-${step.status}`"
-      >
+      <li v-for="step in steps" :key="step.id" class="step-row" :class="`step-${step.status}`">
         <span class="step-icon" aria-hidden="true">
           <svg v-if="step.status === 'done'" viewBox="0 0 16 16" fill="none">
             <path
@@ -221,15 +211,6 @@ const elapsedLabel = computed(() =>
         <span class="step-label">{{ step.label }}</span>
       </li>
     </ol>
-
-    <div v-if="runState === 'draft-ready'" class="approval-bar">
-      <button type="button" class="approve-btn" @click="emit('approve')">
-        ✓ {{ t("agent.approve") }}
-      </button>
-      <button type="button" class="discard-btn" @click="emit('discard')">
-        {{ t("agent.discard") }}
-      </button>
-    </div>
   </div>
 </template>
 
@@ -283,19 +264,24 @@ const elapsedLabel = computed(() =>
   background: var(--anae-text-muted);
 }
 
-.status-orb.orb-working {
+.status-orb.orb-starting,
+.status-orb.orb-requesting,
+.status-orb.orb-streaming {
   background: conic-gradient(from 0deg, #60a5fa, #c084fc, #f472b6, #60a5fa);
   box-shadow: 0 0 12px rgba(168, 85, 247, 0.8);
   animation: orb-pulse 1.6s ease-in-out infinite;
 }
 
-.status-orb.orb-draft-ready {
-  background: var(--anae-accent-primary);
-  box-shadow: 0 0 10px rgba(50, 145, 255, 0.75);
+.status-orb.orb-completed {
+  background: var(--anae-accent-play);
 }
 
-.status-orb.orb-approved {
-  background: var(--anae-accent-play);
+.status-orb.orb-cancelled {
+  background: var(--anae-text-muted);
+}
+
+.status-orb.orb-failed {
+  background: var(--anae-accent-danger);
 }
 
 .status-text {
@@ -314,6 +300,16 @@ const elapsedLabel = computed(() =>
   flex-shrink: 0;
 }
 
+.usage-chip {
+  padding: 1px 7px;
+  border-radius: var(--anae-radius-pill);
+  background: var(--anae-bg-control);
+  color: var(--anae-text-muted);
+  font-family: var(--anae-font-mono);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
 .mini-btn {
   padding: 3px 9px;
   border-radius: var(--anae-radius-pill);
@@ -328,12 +324,6 @@ const elapsedLabel = computed(() =>
 .mini-btn:hover {
   color: var(--anae-text-primary);
   border-color: var(--anae-border-strong);
-}
-
-.mini-btn.script-jump {
-  border-color: color-mix(in srgb, var(--anae-accent-primary) 42%, transparent);
-  background: var(--anae-accent-primary-soft);
-  color: var(--anae-accent-primary);
 }
 
 .mini-btn.danger {
@@ -427,7 +417,6 @@ const elapsedLabel = computed(() =>
   flex-shrink: 0;
 }
 
-/* Thinking / Reasoning accordion */
 .thinking-box {
   border-radius: var(--anae-radius-sm);
   border: 1px solid var(--anae-border-subtle);
@@ -577,7 +566,6 @@ const elapsedLabel = computed(() =>
   animation: cursor-blink 0.9s steps(2, start) infinite;
 }
 
-/* Step checklist */
 .step-list {
   list-style: none;
   padding: 8px 10px;
@@ -638,39 +626,6 @@ const elapsedLabel = computed(() =>
   height: 6px;
   border-radius: 50%;
   border: 1.5px solid var(--anae-border-strong);
-}
-
-.approval-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 2px;
-}
-
-.approve-btn {
-  padding: 6px 14px;
-  border-radius: var(--anae-radius-pill);
-  border: 1px solid color-mix(in srgb, var(--anae-accent-play) 65%, transparent);
-  background: linear-gradient(180deg, var(--anae-accent-play-hover), var(--anae-accent-play));
-  color: var(--anae-text-inverse);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 14px rgba(48, 209, 88, 0.28);
-}
-
-.discard-btn {
-  padding: 6px 12px;
-  border-radius: var(--anae-radius-pill);
-  border: 1px solid var(--anae-border-default);
-  background: var(--anae-bg-control);
-  color: var(--anae-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.discard-btn:hover {
-  color: var(--anae-text-primary);
-  border-color: var(--anae-border-strong);
 }
 
 @keyframes orb-pulse {

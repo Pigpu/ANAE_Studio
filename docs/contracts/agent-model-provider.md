@@ -1,0 +1,294 @@
+# ANAE Agent Model Provider API · `anae-agent/1`
+
+Status: candidate contract submitted by M3-01 (mock integration verified,
+live providers pending). The sound-graph HTTP contract in
+[`anae-http-api.md`](anae-http-api.md) is unchanged; this document only adds the
+model-provider family under `/api/anae/v1/agent`.
+
+Base path: `/api/anae/v1/agent`. JSON responses reuse the service envelope
+`{"ok": true, "value": ...}` / `{"ok": false, "error": {...}}`. Every response is
+`Cache-Control: no-store`. Run events are delivered as Server-Sent Events
+(§6). Endpoints are served by `services/anae-api`; the provider implementation
+lives in `services/anae-api/anae_agent` and is the only code that ever holds a
+model credential.
+
+The contract is **provider-neutral**: the browser never parses a vendor
+response. One OpenAI-compatible adapter covers cloud services and local
+compatible services; a mock adapter exists for tests and is always labelled.
+
+## 1. Security and target rules
+
+- A profile's API key is stored by the backend only. No endpoint returns it.
+  Status carries `hasApiKey`, `maskedKey` (last four characters) and
+  `keyStorage` (`protected` = Windows DPAPI, `session` = memory only).
+- Windows uses DPAPI (`CryptProtectData`, current user). Other platforms and
+  environments without protection degrade to session-only keys and report
+  `keyStorage: "session"` plus a `notice`. Plaintext keys are never written.
+- The browser never stores a key. The retired prototype's `anae.agentSettings`
+  localStorage record is deleted on load; only the work mode survives.
+- Base URLs are normalised (`.../`, `/v1`, `/v1/chat/completions` and
+  `/v1/models` variants resolve to one canonical form) and validated:
+  - `local` profiles accept loopback (`127.0.0.0/8`, `::1`, `localhost`) and
+    private/mDNS hosts only;
+  - `cloud` profiles require `https` unless the host is loopback;
+  - URLs with userinfo, query strings or fragments are rejected.
+- Credentials are attached only to the normalised target. Redirects are
+  refused (`URL_NOT_ALLOWED`), so a key cannot be forwarded to another host.
+- Changing a profile's `baseUrl` clears its stored key unless the same request
+  also supplies a new `apiKey`. An existing key is never sent to a newly typed
+  endpoint.
+- No automatic retries on streaming responses (double billing). The
+  `retryable` flag only tells the UI it may offer a manual retry.
+
+## 2. Provider presets
+
+`GET /providers` returns the protocol presets the settings panel offers:
+
+```json
+{
+  "providers": [
+    { "id": "openai", "label": "OpenAI", "kind": "cloud",
+      "defaultBaseUrl": "https://api.openai.com/v1", "defaultModel": "",
+      "requiresApiKey": true, "verified": false,
+      "note": "OpenAI Chat Completions 兼容协议。本环境未用真实密钥验证；模型列表与能力以服务端返回为准。" }
+  ],
+  "capabilityNote": "本轮只接入真实模型的流式对话；模型不能修改 SoundGraph，也不能渲染音频。"
+}
+```
+
+`verified` stays `false` until a real authorised key has verified that service
+in this environment. The Studio displays the note; compatibility is not
+claimed. Presets: `openai`, `deepseek`, `qwen`, `openrouter`, `ollama`,
+`lmstudio`, `qwen-beijing` (Alibaba Cloud Model Studio Beijing, compatible
+mode), `custom` (cloud), `custom-local`, `mock`.
+
+Preset-specific request fields are sent only for the presets that document
+them, never guessed for arbitrary endpoints:
+
+| Preset | Extra request fields |
+| --- | --- |
+| `qwen`, `qwen-beijing` | model id containing `omni` → `modalities: ["text"]`; streaming → `stream_options: {include_usage: true}`; thinking option → `enable_thinking: true/false` |
+| `deepseek` | thinking option → `thinking: {type: "enabled"|"disabled"}` |
+| `openrouter` | thinking option → `reasoning: {enabled: true/false}` |
+| others | none |
+
+Reasoning text returned by a service (`reasoning_content`, `reasoning` or
+`reasoning_details`) is parsed into a separate channel and never concatenated
+into the assistant answer.
+
+## 3. Settings
+
+### Status — `GET /settings`
+
+```json
+{
+  "contractVersion": "anae-agent/1",
+  "activeProfileId": "profile-abc123",
+  "profiles": [
+    { "id": "profile-abc123", "name": "Cloud A", "kind": "cloud",
+      "preset": "openai", "baseUrl": "https://api.openai.com/v1",
+      "modelId": "gpt-test", "hasApiKey": true, "maskedKey": "…cdef",
+      "options": {"temperature": 0.4}, "readOnly": false,
+      "createdAt": "2026-12-13T10:00:00Z" }
+  ],
+  "configured": true,
+  "keyStorage": "protected",
+  "settingsPersistent": true,
+  "settingsPath": "C:\\Users\\<user>\\AppData\\Local\\ANAE\\agent-profiles-v1.json",
+  "loadFailed": false,
+  "notice": null
+}
+```
+
+An environment-provided profile (`ANAE_AGENT_BASE_URL`, `ANAE_AGENT_MODEL`,
+optional `ANAE_AGENT_API_KEY`, `ANAE_AGENT_TIMEOUT_MS`) appears with
+`readOnly: true` and is the default profile when no saved profile exists.
+
+### Create / update
+
+- `POST /settings/profiles` — create. A new profile becomes active.
+- `PATCH /settings/profiles/{id}` — update.
+- `DELETE /settings/profiles/{id}` — delete.
+- `POST /settings/active` — `{"profileId": "..."}` switches the current model.
+- `DELETE /settings/active/secret` — clears the stored key of the active
+  profile.
+
+Body (`AgentProfileInput`):
+
+```json
+{ "name": "Local Ollama", "kind": "local", "preset": "ollama",
+  "baseUrl": "http://127.0.0.1:11434/v1", "modelId": "qwen2.5:7b",
+  "apiKey": "sk-...",
+  "options": { "temperature": 0.4, "topP": 0.9, "maxOutputTokens": 512,
+               "timeoutMs": 120000, "thinking": false } }
+```
+
+`kind` ∈ `cloud | local | mock`. `apiKey` semantics on update: omitted = keep
+(only while `baseUrl` is unchanged), `""` = clear, non-empty = replace.
+`options` ranges: temperature 0–2, topP 0–1, maxOutputTokens 1–32768,
+timeoutMs 1000–600000; `thinking` is a boolean that asks the service to enable
+its thinking mode (§2 preset table).
+
+`mock` profiles are a test mode: `baseUrl` is ignored, the reply is generated
+locally and marked `synthetic`. The host never falls back to mock when a real
+profile is missing.
+
+### Connection test — `POST /settings/test`
+
+Body is either `{"profileId": "..."}` (test the saved profile) or unsaved
+candidate fields (`kind`, `baseUrl`, `modelId`, optional `apiKey`/`options`).
+The call is always user-triggered; the host performs no background probing.
+A failed test is still an HTTP 200 value:
+
+```json
+{ "ok": false, "message": "API Key 无效或没有调用权限…", "model": null,
+  "latencyMs": 120, "detail": "HTTP 401: …", "profileId": "profile-abc123",
+  "capabilities": { "streaming": true, "tools": false, "model_listing": true,
+                    "usage_reporting": true, "supported_parameters": ["temperature","top_p","max_tokens"] } }
+```
+
+Cloud candidates without a key are rejected with `API_KEY_MISSING` (422) before
+any network request.
+
+### Models and capabilities
+
+- `GET /models?profileId=` — `{"models": [{"id": "..."}], "supported": true}`.
+  When the service has no listing endpoint, `supported` is `false` and the UI
+  asks for a manual model ID (HTTP 200, not an error).
+- `POST /models` — list models for **unsaved** form fields:
+  `{"kind","preset","baseUrl","modelId","apiKey"?,"options"?,"profileId"?}`.
+  Nothing is written. When `profileId` is supplied, the endpoint/model are
+  unchanged and no `apiKey` is given, the stored key is reused for this one
+  explicit request.
+- `GET /capabilities?profileId=` — what the adapter will actually negotiate.
+  `tools` is `false` in M3-01 and the adapter refuses tool definitions instead
+  of silently ignoring them. `reasoning: true` means provider reasoning is
+  surfaced separately when the service returns it.
+
+## 4. Conversations
+
+- `POST /conversations` — create; `{"title": ""}` optional.
+- `GET /conversations` — `{"conversations": [{id,title,messageCount,lastStatus,...}]}`.
+- `GET /conversations/{id}` — full conversation:
+
+```json
+{ "id": "conv-…", "title": "第一句用户消息", "createdAt": "…", "updatedAt": "…",
+  "messages": [
+    { "id": "msg-…", "role": "user", "text": "你好", "createdAt": "…",
+      "runId": "run-…", "status": "sent", "model": null, "provider": null,
+      "usage": null, "error": null, "attachments": [{"kind":"image","name":"a.png"}] },
+    { "id": "msg-…", "role": "assistant", "text": "回复…", "createdAt": "…",
+      "runId": "run-…", "status": "completed", "model": "fake-chat",
+      "provider": "openai-compatible", "reasoning": "模型返回的思考内容",
+      "usage": {...}, "error": null, "attachments": [] }
+  ] }
+```
+
+Assistant `status` ∈ `completed | cancelled | failed`; `cancelled` keeps the
+partial text, `failed` carries `error`. Conversations live in the service
+process: a restart removes them and the Studio starts a new conversation after
+a `CONVERSATION_NOT_FOUND`. The browser remembers only the conversation id.
+`reasoning` is provider-supplied thinking text kept apart from `text`; UIs must
+show it in a separate, clearly labelled block, never as the answer.
+
+### Send — `POST /conversations/{id}/messages`
+
+```json
+{ "text": "请介绍当前能力", "attachments": [{"kind": "image", "name": "a.png"}],
+  "profileId": "optional-profile", "thinking": true }
+```
+
+Response: `{"runId": "...", "conversationId": "...", "userMessageId": "...",
+"providerId": "openai-compatible", "kind": "local", "model": "fake-chat"}`.
+
+- `text` length 1–8000; at most 4 attachments; only `kind` and `name` are
+  forwarded — never file content in M3-01.
+- `thinking` (optional boolean) overrides the profile's thinking option for this
+  one message. Omitted = use the profile setting. The Studio exposes it as a
+  toggle beside the send button.
+- One active run per conversation; a second send returns 409 `RUN_ACTIVE`
+  before any user message is stored.
+- Without a usable profile the call fails with `PROVIDER_NOT_CONFIGURED`
+  (422) and stores nothing. There is no mock fallback.
+
+Context: the host sends a truthful system prompt stating that this stage cannot
+edit the project, render audio or read attachments, then at most the latest 20
+messages and 24,000 characters of history (older turns are trimmed). The
+`model.requested` event reports the exact figures.
+
+## 5. Runs
+
+- `GET /runs/{runId}` — full snapshot: `runId, conversationId, status,
+  terminal, providerId, kind, profileId, model, createdAt, finishedAt, usage,
+  finishReason, firstTokenMs, latencyMs, error, events[]`.
+- `POST /runs/{runId}/cancel` — user cancellation. The endpoint appends
+  `agent.cancelled` and persists the partial answer immediately; a second call
+  is idempotent. The provider response is closed, so no further tokens are
+  generated.
+- `GET /stats` — counters since process start: total runs by status, per
+  `provider:kind` run/completion/cancellation/failure counts, reported token
+  totals, unknown-usage counts, first-token samples and latency totals. Values a
+  provider did not report are counted as unknown, never as zero usage.
+
+## 6. Event stream (SSE)
+
+`GET /runs/{runId}/events?after=<sequence>` returns
+`text/event-stream`. Frames:
+
+```
+id: 3
+data: {"eventId":"run-…:3","runId":"run-…","conversationId":"conv-…",
+       "sequence":3,"timestamp":"2026-12-13T10:00:00Z","type":"model.delta",
+       "payload":{"text":"Hel"}}
+
+```
+
+`: ping` comment frames keep proxies alive and are not agent events. The stream
+ends after a terminal event. `after` resumes from a sequence; events with a
+sequence ≤ `after` are not replayed. Clients must additionally ignore duplicate
+or out-of-order sequences and events whose `runId` differs from the run they
+are following.
+
+The event envelope, event types, payload definitions, terminal rules and the
+reserved future event set are frozen in
+[`agent-execution-events.md`](agent-execution-events.md).
+
+## 7. Errors
+
+`{"ok": false, "error": {"code", "message", "retryable", "detail"?}}`; messages
+are user-facing, `detail` is a short sanitised diagnostic that never contains a
+key. HTTP mapping:
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `INVALID_REQUEST` | 422 | Bad field, range or body shape |
+| `URL_NOT_ALLOWED` | 422 | Target violates the URL/scope rules (including redirects) |
+| `PROVIDER_NOT_CONFIGURED` | 422 | No usable profile; configure a model |
+| `API_KEY_MISSING` | 422 | Cloud profile has no key |
+| `API_KEY_INVALID` | 401 | Provider rejected the credential |
+| `MODEL_NOT_FOUND` | 404 | Unknown model or wrong endpoint path |
+| `PROFILE_NOT_FOUND` | 404 | Unknown profile id |
+| `CONVERSATION_NOT_FOUND` | 404 | Unknown/removed conversation |
+| `RUN_NOT_FOUND` | 404 | Unknown run id |
+| `RUN_ACTIVE` | 409 | A run is still generating in this conversation |
+| `CREDENTIAL_STORAGE_UNAVAILABLE` | 409 | Secure persistence unavailable |
+| `PROVIDER_UNREACHABLE` | 502 | Connection failed (service down, DNS, TLS) |
+| `CONNECT_TIMEOUT` | 504 | Connect timed out |
+| `READ_TIMEOUT` | 504 | Stream/read timed out; generation aborted |
+| `RATE_LIMITED` | 429 | Upstream 429 |
+| `PROVIDER_ERROR` | 502 | Upstream 5xx or in-band stream error |
+| `CONTEXT_LENGTH_EXCEEDED` | 422 | Context over the model limit |
+| `UNSUPPORTED_CAPABILITY` | 422 | Tools/list/parameter the target cannot do |
+| `INVALID_RESPONSE` | 502 | Malformed upstream JSON/SSE |
+| `STREAM_INTERRUPTED` | 502 | Stream ended without completion; not auto-retried |
+| `CANCELLED` | 408 | Cancelled |
+| `INTERNAL` | 500 | Unclassified host failure |
+
+## 8. Limits (M3-01)
+
+- No tool calling, no structured output request, no multimodal content upload.
+- No automatic retries; no background polling; no silent mock fallback.
+- Streaming is one HTTP response per run; no WebSocket/message broker.
+- Conversations, runs and statistics are in-memory (single-process service).
+- Provider-reported reasoning text (`reasoning_content`) is kept separate
+  from the answer and displayed in a collapsed disclosure when available.

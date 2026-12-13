@@ -14,6 +14,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
@@ -26,6 +27,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE_PYTHON = ROOT / "packages" / "anae-core" / "python"
+SERVICE_DIR = Path(__file__).resolve().parent
 SDK = None  # set lazily by create_app
 
 
@@ -149,6 +151,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
     if str(CORE_PYTHON) not in sys.path:
         sys.path.insert(0, str(CORE_PYTHON))
+    if str(SERVICE_DIR) not in sys.path:
+        sys.path.insert(0, str(SERVICE_DIR))
+    from anae_agent.routes import create_agent_router
+    from anae_agent.service import AgentService
     from anae_sdk import create_sdk
     from anae_sdk.module_catalog import DEFAULT_CATALOG, load_module_catalog
 
@@ -172,14 +178,52 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type"],
         expose_headers=["X-ANAE-Graph-Revision", "X-ANAE-Definition-Revision",
-                        "X-ANAE-Graph-Id", "X-ANAE-Wav-Sha256", "X-ANAE-Frames"],
+                        "X-ANAE-Graph-Id", "X-ANAE-Wav-Sha256", "X-ANAE-Frames",
+                        "X-ANAE-Run-Id"],
     )
     app.state.sdk = sdk
     app.state.catalog = catalog
     app.state.sessions = sessions
+    # M3-01: one model-provider service per process; settings live outside the
+    # project documents and the API key never reaches the browser.
+    agent_settings = os.environ.get("ANAE_AGENT_SETTINGS_FILE")
+    agent = AgentService(settings_file=Path(agent_settings).expanduser()
+                         if agent_settings else None)
+    app.state.agent = agent
+    app.include_router(create_agent_router(agent))
+
+    # Optional sanitised request log for the agent family. Only method, path,
+    # status code and duration are written; bodies, headers and keys never are.
+    audit_path = os.environ.get("ANAE_AGENT_AUDIT_LOG", "").strip()
+    if audit_path:
+        audit_lock = threading.Lock()
+
+        def write_audit(line: dict) -> None:
+            try:
+                with audit_lock, open(audit_path, "a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+
+        @app.middleware("http")
+        async def agent_audit(request, call_next):
+            if not request.url.path.startswith("/api/anae/v1/agent"):
+                return await call_next(request)
+            started = time.monotonic()
+            try:
+                response = await call_next(request)
+            except Exception:
+                write_audit({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": request.method,
+                             "path": request.url.path, "status": 500,
+                             "ms": int((time.monotonic() - started) * 1000)})
+                raise
+            write_audit({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": request.method,
+                         "path": request.url.path, "status": response.status_code,
+                         "ms": int((time.monotonic() - started) * 1000)})
+            return response
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _error):
@@ -203,8 +247,6 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "code": "INTERNAL",
             "message": f"{type(error).__name__}: {error}",
         }})
-
-    import threading
 
     lock = threading.RLock()
 
@@ -867,6 +909,14 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         @app.get("/migration.html", include_in_schema=False)
         def migration_alias():
             """Alias for the earlier 08 evidence page; same Python Studio app."""
+
+            return FileResponse(Path(ui_dir) / "index.html",
+                                headers={"Cache-Control": "no-store"})
+
+        @app.get("/", include_in_schema=False)
+        def studio_index():
+            """Always hand out the current build, so a stale tab cannot keep an
+            old bundle (and old error text) after a rebuild."""
 
             return FileResponse(Path(ui_dir) / "index.html",
                                 headers={"Cache-Control": "no-store"})

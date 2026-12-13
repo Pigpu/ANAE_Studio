@@ -43,6 +43,17 @@ Python SDK documentation page. It talks to the service through the typed client
 and applies returned revisions/events; playback is a user-gesture action in the
 browser, rendering is offline on the server.
 
+**Model provider** (`services/anae-api/anae_agent`, M3-01) is the only code that
+holds a model credential. It owns provider adapters (OpenAI-compatible cloud and
+local services, plus an explicit mock test mode), the BYOK profile store
+(Windows DPAPI; other platforms session-only), conversations and runs, the
+ordered execution event stream over SSE, cancellation and usage statistics. The
+Studio reaches it through `/api/anae/v1/agent/*`; contracts are
+[agent-model-provider](contracts/agent-model-provider.md) and
+[agent-execution-events](contracts/agent-execution-events.md). The retired
+TypeScript agent prototype (`services/agent-runtime`, `services/api`) stays as a
+historical reference and does not serve the product entry.
+
 **Native engine** (`packages/native-engine`) compiles a prepared
 `anae-native-plan/1` into a miniaudio node graph and renders PCM. The render path
 parses nothing, allocates nothing and takes no locks; plan swaps carry compatible

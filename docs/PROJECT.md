@@ -44,11 +44,15 @@ M3 开始验证可交互的运行时声音资产。M5 沿用 Vue 与 TypeScript�
 
 - 新前端的完整集成验收（本轮补齐浏览器端证据，等 Tech Leader 复验）。
 - PyPI 公开发行、平台原生 DLL 轮子、GitHub Release。
-- M3 Agent 隔离执行管线。
+- M3-01 Model Provider：真实模型调用、BYOK 与 Agent 对话已交付自测，等 Tech Leader 独立
+  验收；真实云端/本地模型待有授权环境后人工验证。
+- M3-02 起：SDK 编程、隔离脚本执行、SoundPlan、评价与优化尚未实施。
 
 ## 后续阶段
 
-M3 做 Agent 管线：隔离子进程执行生成的脚本、资源限制、draft → diff → 确认流程。M4 之后做发行：PyPI 包与平台轮子、发布流程、社区模块库。阶段划分见[路线图](ROADMAP.md)。
+M3 做 Agent 管线：M3-01 先统一模型 Provider、BYOK 与真实对话，之后做 SDK 编程、隔离子
+进程执行、draft → diff → 确认流程。M4 之后做发行：PyPI 包与平台轮子、发布流程、社区模块库。
+阶段划分见[路线图](ROADMAP.md)。
 
 ## 版本规则
 
