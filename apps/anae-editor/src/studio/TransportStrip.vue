@@ -110,7 +110,7 @@ defineExpose({ toggle, reset, playing });
   </div>
 </template>
 <style scoped>
-.transport-strip {display:flex;align-items:center;gap:5px;flex:1;min-width:0;max-width:940px;color:var(--anae-text-secondary);font:12px var(--anae-font-mono);font-variant-numeric:tabular-nums}
+.transport-strip {display:flex;align-items:center;gap:5px;flex:1;min-width:0;max-width:700px;color:var(--anae-text-secondary);font:12px var(--anae-font-mono);font-variant-numeric:tabular-nums}
 #seek {flex:1;min-width:36px;margin:0 12px}
 output {width:6ch;text-align:right;margin-left:9px;color:var(--anae-text-primary)}
 button,label {display:flex;align-items:center;justify-content:center;border-radius:var(--anae-radius-pill);height:30px;flex:none}

@@ -48,6 +48,7 @@ try {
   console.log("PASS transport and event log");
   await tap("[data-tab-id=script]");
   await until("ed.value.includes('frequency=220')");
+  await until("!!$('.script-tools [role=toolbar] #apply-script')");
   assert.ok(await run("(()=>{const box=$('.code-editor-card').getBoundingClientRect(), tools=$('.script-tools').getBoundingClientRect();return tools.top>=box.top && tools.top-box.top<20 && tools.right<=box.right && box.right-tools.right<24})()"));
   const change = value => run("ed.value=ed.value.replace(/frequency=\\d+/, 'frequency=" + value + "');ed.dispatchEvent(new Event('input'))");
   const frequency = value => until("(async()=> (await __migrationClient.graph(__migrationState.sessionId)).graph.nodes[0].parameters.frequency===" + value + ")()");
@@ -60,7 +61,7 @@ try {
   await frequency(220);
   await tap("[data-tab-id=script]");
   await until("ed.value.includes('frequency=220')");
-  await tap(".script-tools input");
+  await tap("#auto-script");
   await change(333);
   await frequency(333);
   await until("!ed.readOnly && !__migrationState.busy");

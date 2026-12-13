@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, watchEffect, inject, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import type { ModuleDefinition, SoundGraph } from "../../../../packages/anae-api-client/src/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
 import type { useStudio } from "../studio/store/useStudio.ts";
@@ -88,6 +88,25 @@ function guard(event: BeforeUnloadEvent) {
 window.addEventListener("beforeunload", guard);
 onBeforeUnmount(() => window.removeEventListener("beforeunload", guard));
 
+const toolbar = ref<HTMLElement | null>(null);
+watch([toolbar, mode], async ([target, view], _, cleanup) => {
+  if (!target || view !== 'script') return;
+  let cancelled = false;
+  let dispose: (() => void) | undefined;
+  cleanup(() => { cancelled = true; dispose?.(); });
+  const { mount } = await import('../../vendor-liquid-glass/mount.jsx');
+  if (cancelled) return;
+  const group = mount(target);
+  const stop = watchEffect(() => group.update({
+    label: props.t('canvas.mode.script'), autoLabel: props.t('edit.auto'),
+    reloadLabel: props.t('edit.reload'), applyLabel: props.t('edit.apply'),
+    auto: auto.value, saving: saving.value,
+    disabled: !editing.value || !dirty.value || stale.value || studio.snapshot.value.ephemeral.busy,
+    toggle: () => { auto.value = !auto.value; }, reload, apply,
+  }));
+  dispose = () => { stop(); group.dispose(); };
+});
+
 const lines = computed(() => codeText.value.split("\n"));
 
 const highlightedLines = computed(() =>
@@ -125,16 +144,7 @@ function onKeyDown(event: KeyboardEvent): void {
   <div class="script-stage">
     <div v-if="studio.snapshot.value.ephemeral.definitionEditor" class="script-tools readonly">{{ t("edit.rootOnly") }}</div>
     <div v-else-if="sourceMode === 'graph'" class="script-tools">
-      <label :title="t('edit.auto')">
-        <input v-model="auto" type="checkbox" :aria-label="t('edit.auto')" />
-        <svg viewBox="0 0 20 20"><path d="M11 2 4 11h5l-1 7 8-10h-6z"/></svg>
-      </label>
-      <button type="button" :aria-label="t('edit.reload')" :title="t('edit.reload')" :disabled="saving" @click="reload">
-        <svg viewBox="0 0 20 20"><path d="M4 8a6.5 6.5 0 1 1 .5 5M4 3v5h5"/></svg>
-      </button>
-      <button id="apply-script" type="button" :title="t('edit.apply') + ' · Ctrl + Enter'" :aria-label="t('edit.apply')" :disabled="!editing || !dirty || stale || studio.snapshot.value.ephemeral.busy" @click="apply">
-        <svg viewBox="0 0 20 20"><path d="m5 3 11 7-11 7z" fill="currentColor" stroke="none"/></svg>
-      </button>
+      <div ref="toolbar" class="script-buttons"></div>
       <span v-if="dirty && (stale || message)" role="status">{{ stale ? t("edit.stale") : message }}</span>
       <i v-else-if="dirty" :title="t('edit.dirty')"></i>
     </div>
@@ -174,24 +184,24 @@ function onKeyDown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
-.script-tools {
-  position:absolute;top:24px;right:32px;z-index:3;
-  display:flex;align-items:center;gap:2px;padding:3px;
-  font-size:11px;color:var(--anae-text-secondary);background:var(--anae-glass-bar-surface);
-  border:1px solid var(--anae-border-subtle);border-radius:var(--anae-radius-pill);
-  backdrop-filter:var(--anae-glass-blur);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
+.script-tools {position:absolute;top:24px;right:32px;z-index:3;color:var(--anae-text-secondary);font-size:11px}
+.script-tools.readonly {padding:6px 12px;background:var(--anae-bg-card);border-radius:18px}
+.script-buttons {height:34px;min-width:110px}
+.script-buttons :deep(.script-glass) {
+  display:inline-flex;align-items:center;position:relative;isolation:isolate;
+  border-radius:999px;padding:3px;background:var(--anae-bg-panel-alt);
+  color:var(--anae-text-secondary);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
 }
-.script-tools.readonly {padding:6px 12px}
-.script-tools button,.script-tools label {
-  position:relative;display:grid;place-items:center;width:27px;height:27px;
-  cursor:pointer;border-radius:50%;color:inherit;background:transparent;border:0;padding:0;
+.script-buttons :deep(button) {
+  width:32px;height:28px;display:inline-grid;place-items:center;cursor:pointer;
+  padding:0;border:0;background:transparent;color:inherit;border-radius:99px;
 }
-.script-tools svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
-.script-tools input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}
-.script-tools label:has(:focus-visible) {outline:2px solid var(--anae-accent-primary)}
-.script-tools button:hover,.script-tools label:hover,.script-tools label:has(:checked) {background:var(--anae-accent-primary-soft);color:var(--anae-accent-primary)}
-#apply-script:enabled {background:var(--anae-accent-primary);color:var(--anae-text-inverse)}
-.script-tools button:disabled {opacity:.45;cursor:default}
+.script-buttons :deep([role=separator]) {width:1px;height:14px;background:currentColor;opacity:.2;margin:0 2px}
+.script-buttons :deep(svg) {display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
+.script-buttons :deep(button[aria-pressed=true]),.script-buttons :deep(button:hover) {color:var(--anae-accent-primary);background:var(--anae-accent-primary-soft)}
+.script-buttons :deep(#apply-script svg) {fill:var(--anae-accent-primary);stroke:none}
+.script-buttons :deep(button[aria-disabled=true]),.script-buttons :deep(button:disabled) {opacity:.4;cursor:default}
+.script-buttons :deep(button:focus-visible) {outline:2px solid var(--anae-accent-primary)}
 .script-tools i {position:absolute;right:3px;top:2px;width:6px;height:6px;border-radius:50%;background:var(--anae-accent-primary)}
 .script-tools span {position:absolute;right:0;top:calc(100% + 6px);width:max-content;max-width:min(300px,45vw);overflow-wrap:anywhere;max-height:6em;overflow:auto;border:1px solid var(--anae-border-subtle);border-radius:var(--anae-radius-md);background:var(--anae-bg-card);box-shadow:var(--anae-shadow-card);padding:7px 10px}
 .script-stage {

@@ -14,3 +14,9 @@
 将控制条并入底部标签栏，按真实试听位置绘制动态波形。仅改 Studio、监测组件和对应浏览器验证。
 
 脚本应用、重新载入、自动应用悬浮于代码卡片右上角。播放、暂停、停止、循环和进度与底部标签同行。示波器按播放位置绘制最近 32 ms 的真实采样，暂停或停止显示中线。基于 d8cbf8a 单独构建并通过 verify-studio-controls.mjs，M3-01 集成由并行任务验证。
+
+## 进度与脚本工具组
+
+缩短进度条，使用上游 GlassButtonGroup 和局部 Vue 适配，验证工具行为与位置。
+
+已从 https://liquidglass.onemorethink.dev/r/liquid-glass.json 取 GlassButtonGroup 与四个直接或间接依赖，许可见 apps/anae-editor/vendor-liquid-glass/LICENSE。Vue 仅在脚本模式加载 React 适配层。1366 像素视口实测进度轨道 436 像素，工具组 112 像素。独立构建及浏览器操作通过。
