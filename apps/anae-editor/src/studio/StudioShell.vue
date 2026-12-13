@@ -1256,7 +1256,7 @@ function onBottomTabSelect(id: string): void {
         @dblclick="resetDockSize('bottom')"
       ></div>
 
-      <div class="bottom-dock-bar">
+      <div class="bottom-dock-bar" :style="mainGridStyle">
         <LiquidGlassTabs
           compact
           :model-value="bottomTab"
@@ -1646,19 +1646,19 @@ function onBottomTabSelect(id: string): void {
 }
 
 .bottom-dock-bar {
-  gap: clamp(10px, 2vw, 32px);
   position: relative;
   z-index: 4;
-  display: flex;
+  display: grid;
   align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
+  padding: 6px 0;
   border-bottom: 1px solid var(--anae-border-subtle);
   background: var(--anae-bg-panel-alt);
   flex: 0 0 auto;
   overflow: visible;
 }
 
+.bottom-dock-bar > :first-child { justify-self: start; margin-left: 12px; }
+.bottom-dock-bar > .btn-collapse { justify-self: end; margin-right: 12px; }
 .btn-collapse {
   padding: 4px 10px;
   border: 1px solid var(--anae-border-subtle);

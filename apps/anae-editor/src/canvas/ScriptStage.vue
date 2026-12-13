@@ -193,9 +193,14 @@ function onKeyDown(event: KeyboardEvent): void {
   color:var(--anae-text-secondary);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
 }
 .script-buttons :deep(button) {
-  width:32px;height:28px;display:inline-grid;place-items:center;cursor:pointer;
+  min-width:32px;width:auto;height:28px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:padding 250ms cubic-bezier(.2,.8,.2,1);font:inherit;font-weight:500;
   padding:0;border:0;background:transparent;color:inherit;border-radius:99px;
 }
+.script-buttons :deep(button > span) {display:inline-flex;align-items:center}
+.script-buttons :deep(button span[aria-hidden]) {display:block;overflow:hidden;transition:width 250ms cubic-bezier(.2,.8,.2,1),opacity 200ms}
+.script-buttons :deep(button span[aria-hidden] > span) {display:block;width:max-content;white-space:nowrap;padding-inline-start:var(--glass-gap,6px)}
+@media(prefers-reduced-motion:reduce){.script-buttons :deep(button),.script-buttons :deep(button span){transition:none}}
 .script-buttons :deep([role=separator]) {width:1px;height:14px;background:currentColor;opacity:.2;margin:0 2px}
 .script-buttons :deep(svg) {display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
 .script-buttons :deep(button[aria-pressed=true]),.script-buttons :deep(button:hover) {color:var(--anae-accent-primary);background:var(--anae-accent-primary-soft)}
@@ -211,7 +216,7 @@ function onKeyDown(event: KeyboardEvent): void {
   width: 100%;
   height: 100%;
   min-height: 0;
-  padding: 14px 16px 88px;
+  padding: 14px 16px;
   background-color: var(--anae-bg-canvas);
   background-image:
     radial-gradient(circle at 15% 18%, var(--anae-ambient-1), transparent 44%),

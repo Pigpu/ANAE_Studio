@@ -20,3 +20,5 @@
 缩短进度条，使用上游 GlassButtonGroup 和局部 Vue 适配，验证工具行为与位置。
 
 已从 https://liquidglass.onemorethink.dev/r/liquid-glass.json 取 GlassButtonGroup 与四个直接或间接依赖，许可见 apps/anae-editor/vendor-liquid-glass/LICENSE。Vue 仅在脚本模式加载 React 适配层。1366 像素视口实测进度轨道 436 像素，工具组 112 像素。独立构建及浏览器操作通过。
+
+脚本使用原版 reveal，播放栏按画布栏宽对齐，脚本模式收起对话框并保留输入。整合版类型、构建和 verify-studio-controls.mjs 通过。

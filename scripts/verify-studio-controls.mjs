@@ -50,6 +50,14 @@ try {
   await until("ed.value.includes('frequency=220')");
   await until("!!$('.script-tools [role=toolbar] #apply-script')");
   assert.ok(await run("(()=>{const box=$('.code-editor-card').getBoundingClientRect(), tools=$('.script-tools').getBoundingClientRect();return tools.top>=box.top && tools.top-box.top<20 && tools.right<=box.right && box.right-tools.right<24})()"));
+  await until("getComputedStyle($('.agent-capsule-wrap')).display === 'none'");
+  for (const id of ["auto-script", "reload-script", "apply-script"]) {
+    const rect = await run("$('#" + id + "').getBoundingClientRect().toJSON()");
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rect.left + 10, y: rect.top + 12 });
+    await until("$('#" + id + " span[aria-hidden=false]')?.offsetWidth > 20");
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 100 });
+    await until("$('#" + id + "').offsetWidth <= 33");
+  }
   const change = value => run("ed.value=ed.value.replace(/frequency=\\d+/, 'frequency=" + value + "');ed.dispatchEvent(new Event('input'))");
   const frequency = value => until("(async()=> (await __migrationClient.graph(__migrationState.sessionId)).graph.nodes[0].parameters.frequency===" + value + ")()");
   await change(555);
@@ -57,6 +65,8 @@ try {
   await frequency(555);
   await until("__migrationState.undoDepth===1 && !__migrationState.busy");
   await tap("[data-tab-id=draw]");
+  await until("!$('.agent-capsule-wrap').inert && !document.querySelector('.chat-rise-enter-active')");
+  assert.ok(await run("(()=>{ const a=$('.agent-dock-stack').getBoundingClientRect(), b=$('.transport-strip').getBoundingClientRect();return !a.width || (Math.abs(a.left-b.left)<1 && Math.abs(a.right-b.right)<1) })()"));
   await press(cdp, "z", { modifiers: 2 });
   await frequency(220);
   await tap("[data-tab-id=script]");

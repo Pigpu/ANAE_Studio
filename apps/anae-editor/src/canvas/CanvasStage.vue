@@ -1798,7 +1798,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 
       <!-- Floating Liquid Glass Agent Input Capsule (hidden automatically in Manual mode) -->
       <Transition name="chat-rise">
-        <div v-if="showAgentBar" class="agent-capsule-wrap" @wheel.stop>
+        <div v-show="showAgentBar && canvasMode === 'draw'" :inert="!showAgentBar || canvasMode !== 'draw'" class="agent-capsule-wrap" @wheel.stop>
           <div class="agent-dock-stack">
             <div
               ref="capsuleRef"
@@ -2687,6 +2687,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 /* Floating Liquid Glass Agent Command Capsule + Progress Stack (stays pinned inside Canvas) */
 .agent-capsule-wrap {
   position: absolute;
+  transform-origin: center bottom;
   bottom: 14px;
   left: 0;
   right: 0;
@@ -2717,7 +2718,10 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 .chat-rise-enter-from,
 .chat-rise-leave-to {
   opacity: 0;
-  transform: translateY(10px) scale(0.985);
+  transform: translateY(28px) scale(0.78, 0.36);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-rise-enter-active, .chat-rise-leave-active { transition: none; }
 }
 
 .agent-composer {

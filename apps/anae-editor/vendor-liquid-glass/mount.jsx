@@ -12,13 +12,13 @@ export function mount(target) {
     update(p) {
       root.render(
         <GlassButtonGroup size="sm" aria-label={p.label} className="script-glass bg-anae" tempo="quick">
-          <Item id="auto-script" title={p.autoLabel} aria-label={p.autoLabel} aria-pressed={p.auto}
+          <Item id="auto-script" reveal={p.autoLabel} aria-label={p.autoLabel} aria-pressed={p.auto}
                 onClick={p.toggle}><Icon d="M11 2 4 11h5l-1 7 8-10h-6z"/></Item>
           <Divider/>
-          <Item id="reload-script" title={p.reloadLabel} aria-label={p.reloadLabel} disabled={p.saving}
+          <Item id="reload-script" reveal={p.reloadLabel} aria-label={p.reloadLabel} disabled={p.saving}
                 onClick={p.reload}><Icon d="M4 8a6.5 6.5 0 1 1 .5 5M4 3v5h5"/></Item>
           <Divider/>
-          <Item id="apply-script" aria-label={p.applyLabel} title={p.applyLabel + ' · Ctrl + Enter'}
+          <Item id="apply-script" aria-label={p.applyLabel} reveal={p.applyLabel} aria-keyshortcuts="Control+Enter Meta+Enter"
                 disabled={p.disabled} onClick={p.apply}><Icon d="M5 3 16 10 5 17Z"/></Item>
         </GlassButtonGroup>
       )
