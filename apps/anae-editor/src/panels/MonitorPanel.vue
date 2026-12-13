@@ -22,6 +22,9 @@ const MIN_FREQUENCY_HZ = 20;
 const DB_FLOOR = -90;
 
 const props = defineProps<{
+  player: HTMLAudioElement | null;
+  playing: boolean;
+  dark: boolean;
   wav: Blob | null;
   sha256: string;
   frames: number;
@@ -45,6 +48,7 @@ const stereoMetrics = computed(() =>
 const decoding = ref(false);
 const decodeFailed = ref(false);
 
+let sampleRate = 48000;
 let channels: readonly Float32Array[] = [];
 let frameHandle: number | null = null;
 let decodeToken = 0;
@@ -165,35 +169,35 @@ function drawWaveform(): void {
   if (setup === null) return;
   const { context, width, height } = setup;
   const middle = height / 2;
-  context.strokeStyle = tokenColor("--anae-border-subtle", "rgba(255, 255, 255, 0.07)");
-  context.lineWidth = 1;
-  context.beginPath();
-  context.moveTo(0, middle + 0.5);
-  context.lineTo(width, middle + 0.5);
-  context.stroke();
-
-  const totalFrames = channels[0]?.length ?? 0;
-  if (totalFrames === 0) return;
-  const buckets = Math.max(1, Math.floor(width));
-  const step = totalFrames / buckets;
-  context.fillStyle = tokenColor("--anae-accent-primary", "#3291ff");
-  context.globalAlpha = 0.85;
-  for (let bucket = 0; bucket < buckets; bucket += 1) {
-    const start = Math.floor(bucket * step);
-    const end = Math.min(totalFrames, Math.max(start + 1, Math.floor((bucket + 1) * step)));
-    let minimum = 0;
-    let maximum = 0;
-    for (const channel of channels) {
-      const limit = Math.min(end, channel.length);
-      for (let index = start; index < limit; index += 1) {
-        const sample = channel[index] ?? 0;
-        if (sample < minimum) minimum = sample;
-        if (sample > maximum) maximum = sample;
-      }
+  const player = props.player;
+  const live = props.playing && player && !player.paused && !decoding.value && channels.length;
+  const accent = tokenColor("--anae-accent-primary", "#3291ff");
+  context.lineJoin = "round";
+  context.lineWidth = 1.6;
+  if (!live || !player) {
+    context.strokeStyle = accent;
+    context.globalAlpha = 0.56;
+    context.beginPath();
+    context.moveTo(0, middle);
+    context.lineTo(width, middle);
+    context.stroke();
+    context.globalAlpha = 1;
+    return;
+  }
+  // Display the last 32 ms of decoded PCM at the media clock, including after seeks.
+  const end = Math.floor(player.currentTime * sampleRate);
+  const span = Math.max(1, Math.round(sampleRate * 0.032));
+  for (const [index, samples] of channels.entries()) {
+    context.strokeStyle = index ? tokenColor("--anae-signal-audio", "#38bdf8") : accent;
+    context.globalAlpha = index ? 0.62 : 1;
+    context.beginPath();
+    for (let x = 0; x <= width; x++) {
+      const frame = end - span + Math.floor(x * (span - 1) / width);
+      const y = middle - Math.max(-1, Math.min(1, samples[frame] ?? 0)) * (middle - 3);
+      if (x === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
     }
-    const top = middle - maximum * middle;
-    const bottom = middle - minimum * middle;
-    context.fillRect(bucket, top, 1, Math.max(1, bottom - top));
+    context.stroke();
   }
   context.globalAlpha = 1;
 }
@@ -205,7 +209,14 @@ function drawSpectrum(): void {
   if (setup === null) return;
   const { context, width, height } = setup;
   const current = analysis.value;
-  if (current === null || current.bars.length === 0) return;
+  if (!current) {
+    context.fillStyle = tokenColor("--anae-signal-audio", "#38bdf8");
+    context.globalAlpha = 0.4;
+    for (let i = 0; i < SPECTRUM_BARS; i++) context.fillRect(i * width / SPECTRUM_BARS, height - 4, width / SPECTRUM_BARS * 0.65, 2);
+    context.globalAlpha = 1;
+    return;
+  }
+  if (current.bars.length === 0) return;
   const barWidth = width / current.bars.length;
   context.fillStyle = tokenColor("--anae-signal-audio", "#38bdf8");
   context.globalAlpha = 0.85;
@@ -218,18 +229,23 @@ function drawSpectrum(): void {
   context.globalAlpha = 1;
 }
 
+let redrawSpectrum = true;
+function redraw() { redrawSpectrum = true; scheduleDraw(); }
 function scheduleDraw(): void {
   if (frameHandle !== null) return;
   frameHandle = requestAnimationFrame(() => {
     frameHandle = null;
     drawWaveform();
-    drawSpectrum();
+    if (redrawSpectrum) { drawSpectrum(); redrawSpectrum = false; }
+    if (props.playing) scheduleDraw();
+
   });
 }
 
 async function analyzeWav(): Promise<void> {
   const token = (decodeToken += 1);
   const wav = props.wav;
+  redraw();
   if (wav === null) {
     channels = [];
     analysis.value = null;
@@ -250,6 +266,7 @@ async function analyzeWav(): Promise<void> {
     decodeFailed.value = true;
     return;
   }
+  sampleRate = decoded.sampleRate;
   channels = decoded.channels;
   const measured = measurePeakRms(decoded.channels);
   channelMetrics.value = measureChannels(decoded.channels);
@@ -258,7 +275,7 @@ async function analyzeWav(): Promise<void> {
     rms: measured.rms,
     bars: computeSpectrum(decoded.channels, decoded.sampleRate),
   };
-  scheduleDraw();
+  redraw();
 }
 
 watch(
@@ -270,15 +287,19 @@ watch(
 );
 
 // Redraw when the canvases remount (e.g. after a loading/empty state).
-watch([waveCanvas, spectrumCanvas], scheduleDraw, { flush: "post" });
+watch([waveCanvas, spectrumCanvas, () => props.playing, () => props.dark], redraw, { flush: "post" });
+let observer: ResizeObserver | undefined;
 
 onMounted(() => {
-  window.addEventListener("resize", scheduleDraw);
+  observer = new ResizeObserver(redraw);
+  if (waveCanvas.value) observer.observe(waveCanvas.value);
+  if (spectrumCanvas.value) observer.observe(spectrumCanvas.value);
+  redraw();
   if (props.wav !== null) void analyzeWav();
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", scheduleDraw);
+  observer?.disconnect();
   decodeToken += 1;
   if (frameHandle !== null) {
     cancelAnimationFrame(frameHandle);
@@ -290,17 +311,8 @@ onBeforeUnmount(() => {
 <template>
   <div class="monitor-panel">
     <div class="monitor-head">
-      <span class="monitor-label">{{ t("dock.bottom.monitor") }}</span>
-      <code v-if="sha256 !== ''" class="monitor-sha" :title="sha256">{{ sha256.slice(0, 10) }}</code>
-      <button type="button" class="monitor-analyze" :disabled="loading" @click="emitAnalyze">
-        {{ t("monitor.analyze") }}
-      </button>
-    </div>
-
-    <p v-if="loading || decoding" class="monitor-state">{{ t("monitor.loading") }}</p>
-    <p v-else-if="wav === null || decodeFailed" class="monitor-state">{{ t("monitor.empty") }}</p>
-
-    <template v-else>
+      <span v-if="loading || decoding" class="monitor-label">{{ t("monitor.loading") }}</span>
+      <span v-else-if="decodeFailed" class="monitor-label">{{ t("monitor.empty") }}</span>
       <div class="monitor-metrics">
         <span
           v-for="(metric, index) in stereoMetrics"
@@ -316,6 +328,11 @@ onBeforeUnmount(() => {
         <span class="monitor-metric"><span class="monitor-metric-label">{{ t("monitor.frames") }}</span><code class="monitor-metric-value">{{ frames.toLocaleString("en-US") }}</code></span>
       </div>
 
+      <code v-if="sha256" class="monitor-sha" :title="sha256">{{ sha256.slice(0, 10) }}</code>
+      <button type="button" class="monitor-analyze" :title="sha256" :disabled="loading || playing" @click="emitAnalyze">
+        {{ t("monitor.analyze") }}
+      </button>
+    </div>
       <div class="monitor-charts">
         <div class="monitor-chart monitor-chart--wave">
           <span class="monitor-chart-label">{{ t("monitor.waveform") }}</span>
@@ -326,7 +343,6 @@ onBeforeUnmount(() => {
           <canvas ref="spectrumCanvas" class="monitor-canvas" :aria-label="t('monitor.spectrum')"></canvas>
         </div>
       </div>
-    </template>
   </div>
 </template>
 
@@ -337,7 +353,7 @@ onBeforeUnmount(() => {
   font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--anae-text-secondary); white-space: nowrap;
 }
-.monitor-sha { font-family: var(--anae-font-mono); font-size: 10px; color: var(--anae-signal-audio); opacity: 0.8; }
+.monitor-sha { margin-left: 8px; font-family: var(--anae-font-mono); font-size: 10px; color: var(--anae-signal-audio); opacity: 0.8; }
 .monitor-analyze {
   margin-left: auto; padding: 3px 10px; border: 1px solid var(--anae-border-default);
   border-radius: var(--anae-radius-pill); background: var(--anae-bg-control); color: var(--anae-accent-primary);
@@ -361,11 +377,12 @@ onBeforeUnmount(() => {
 .monitor-metric--right .monitor-metric-value { color: var(--anae-accent-primary); }
 .monitor-charts { display: flex; flex-direction: row; gap: 8px; flex: 1 1 auto; min-height: 0; }
 .monitor-chart { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2px; min-height: 0; min-width: 0; }
-.monitor-chart--wave { flex: 1 1 0; }
+.monitor-chart--wave { flex: 1.5 1 0; }
 .monitor-chart--spectrum { flex: 1 1 0; }
 .monitor-chart-label { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--anae-text-muted); }
 .monitor-canvas {
   display: block; width: 100%; height: 100%; min-height: 0; border: 1px solid var(--anae-border-subtle);
-  border-radius: var(--anae-radius-xs); background: var(--anae-bg-well);
+  border-radius: var(--anae-radius-md); background: var(--anae-bg-well);
 }
+@media(max-width:1000px){.monitor-sha{display:none}.monitor-metrics{gap:8px}}
 </style>

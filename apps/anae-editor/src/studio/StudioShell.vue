@@ -61,7 +61,7 @@ const previewPlayer = ref<HTMLAudioElement | null>(null);
 const importAudioInputRef = ref<HTMLInputElement | null>(null);
 const leftTab = ref<LeftTab>("modules");
 const rightTab = ref<RightAgentTab>("thinking");
-const bottomTab = ref<BottomTab>("events");
+const bottomTab = ref<BottomTab>("monitor");
 const bottomExpanded = ref(true);
 const activeModal = ref<ActiveModalKind>(null);
 
@@ -983,15 +983,7 @@ function onBottomTabSelect(id: string): void {
         </nav>
       </div>
 
-      <div class="topbar-cluster transport-cluster">
-        <button id="preview" type="button" class="btn-play" @click="togglePreview">
-          <span class="play-icon" aria-hidden="true">{{ transport?.playing ? 'Ⅱ' : '▶' }}</span>
-          {{ transport?.playing ? t("edit.pause") : t("topbar.preview") }}
-        </button>
-        <button id="stop" type="button" @click="stopPlayback">
-          ■ {{ t("topbar.stop") }}
-        </button>
-        <span class="topbar-divider" aria-hidden="true"></span>
+      <div class="export-cluster">
         <LiquidGlassMenu
           variant="select"
           align="left"
@@ -1045,7 +1037,6 @@ function onBottomTabSelect(id: string): void {
         </LiquidGlassMenu>
       </div>
     </header>
-    <TransportStrip ref="transport" :seconds="seconds" :player="previewPlayer" :dark="theme === 'dark'" :t="t" @duration="changeDuration" />
 
     <!-- Hidden Audio File Input for File -> Import Audio -->
     <input
@@ -1276,6 +1267,7 @@ function onBottomTabSelect(id: string): void {
           @update:model-value="onBottomTabSelect"
         />
 
+        <TransportStrip ref="transport" :seconds="seconds" :player="previewPlayer" :dark="theme === 'dark'" :t="t" @toggle="togglePreview" @stop="stopPlayback" @duration="changeDuration" />
         <button type="button" class="btn-collapse" @click="bottomExpanded = !bottomExpanded">
           {{ bottomExpanded ? t("dock.bottom.collapse") : t("dock.bottom.expand") }}
         </button>
@@ -1290,6 +1282,7 @@ function onBottomTabSelect(id: string): void {
         />
         <MonitorPanel
           v-else-if="bottomTab === 'monitor'"
+          :player="previewPlayer" :playing="transport?.playing ?? false" :dark="theme === 'dark'"
           :wav="snapshot.monitor.wav"
           :sha256="snapshot.monitor.sha256"
           :frames="snapshot.monitor.frames"
@@ -1398,7 +1391,7 @@ function onBottomTabSelect(id: string): void {
   position: relative;
   z-index: 40;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   min-height: var(--anae-topbar-height);
@@ -1653,6 +1646,7 @@ function onBottomTabSelect(id: string): void {
 }
 
 .bottom-dock-bar {
+  gap: clamp(10px, 2vw, 32px);
   position: relative;
   z-index: 4;
   display: flex;

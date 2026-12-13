@@ -123,12 +123,20 @@ function onKeyDown(event: KeyboardEvent): void {
 
 <template>
   <div class="script-stage">
-    <div v-if="studio.snapshot.value.ephemeral.definitionEditor" class="script-tools">{{ t("edit.rootOnly") }}</div>
+    <div v-if="studio.snapshot.value.ephemeral.definitionEditor" class="script-tools readonly">{{ t("edit.rootOnly") }}</div>
     <div v-else-if="sourceMode === 'graph'" class="script-tools">
-      <button id="apply-script" type="button" :disabled="!editing || !dirty || stale || studio.snapshot.value.ephemeral.busy" @click="apply">{{ t("edit.apply") }} · Ctrl ↵</button>
-      <button type="button" :disabled="saving" @click="reload">{{ t("edit.reload") }}</button>
-      <label><input v-model="auto" type="checkbox" /> {{ t("edit.auto") }}</label>
-      <span role="status">{{ dirty && stale ? t("edit.stale") : message || (dirty ? t("edit.dirty") : "") }}</span>
+      <label :title="t('edit.auto')">
+        <input v-model="auto" type="checkbox" :aria-label="t('edit.auto')" />
+        <svg viewBox="0 0 20 20"><path d="M11 2 4 11h5l-1 7 8-10h-6z"/></svg>
+      </label>
+      <button type="button" :aria-label="t('edit.reload')" :title="t('edit.reload')" :disabled="saving" @click="reload">
+        <svg viewBox="0 0 20 20"><path d="M4 8a6.5 6.5 0 1 1 .5 5M4 3v5h5"/></svg>
+      </button>
+      <button id="apply-script" type="button" :title="t('edit.apply') + ' · Ctrl + Enter'" :aria-label="t('edit.apply')" :disabled="!editing || !dirty || stale || studio.snapshot.value.ephemeral.busy" @click="apply">
+        <svg viewBox="0 0 20 20"><path d="m5 3 11 7-11 7z" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <span v-if="dirty && (stale || message)" role="status">{{ stale ? t("edit.stale") : message }}</span>
+      <i v-else-if="dirty" :title="t('edit.dirty')"></i>
     </div>
     <div class="code-editor-card" data-script-view="editable-highlighted">
       <div class="editor-grid">
@@ -166,12 +174,28 @@ function onKeyDown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
-.script-tools {display:flex;align-items:center;gap:8px;margin-bottom:8px;color:var(--anae-text-secondary);font-size:12px}
-.script-tools span {overflow:auto;max-height:4em;overflow-wrap:anywhere}
-.script-tools button {flex:none;cursor:pointer;border-radius:var(--anae-radius-pill);padding:6px 12px;color:inherit;background:var(--anae-bg-control);border:1px solid var(--anae-border-subtle);box-shadow:var(--anae-glass-rim-top)}
-#apply-script {background:var(--anae-accent-primary);color:var(--anae-text-inverse)}
-.script-tools button:disabled {opacity:.5;cursor:default}
+.script-tools {
+  position:absolute;top:24px;right:32px;z-index:3;
+  display:flex;align-items:center;gap:2px;padding:3px;
+  font-size:11px;color:var(--anae-text-secondary);background:var(--anae-glass-bar-surface);
+  border:1px solid var(--anae-border-subtle);border-radius:var(--anae-radius-pill);
+  backdrop-filter:var(--anae-glass-blur);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
+}
+.script-tools.readonly {padding:6px 12px}
+.script-tools button,.script-tools label {
+  position:relative;display:grid;place-items:center;width:27px;height:27px;
+  cursor:pointer;border-radius:50%;color:inherit;background:transparent;border:0;padding:0;
+}
+.script-tools svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.script-tools input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}
+.script-tools label:has(:focus-visible) {outline:2px solid var(--anae-accent-primary)}
+.script-tools button:hover,.script-tools label:hover,.script-tools label:has(:checked) {background:var(--anae-accent-primary-soft);color:var(--anae-accent-primary)}
+#apply-script:enabled {background:var(--anae-accent-primary);color:var(--anae-text-inverse)}
+.script-tools button:disabled {opacity:.45;cursor:default}
+.script-tools i {position:absolute;right:3px;top:2px;width:6px;height:6px;border-radius:50%;background:var(--anae-accent-primary)}
+.script-tools span {position:absolute;right:0;top:calc(100% + 6px);width:max-content;max-width:min(300px,45vw);overflow-wrap:anywhere;max-height:6em;overflow:auto;border:1px solid var(--anae-border-subtle);border-radius:var(--anae-radius-md);background:var(--anae-bg-card);box-shadow:var(--anae-shadow-card);padding:7px 10px}
 .script-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;

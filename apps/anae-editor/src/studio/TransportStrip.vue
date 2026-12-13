@@ -7,7 +7,7 @@ const props = defineProps<{
   seconds: number; player: HTMLAudioElement | null; dark: boolean;
   t: (key: MessageKey) => string;
 }>();
-const emit = defineEmits<{ duration: [value: number] }>();
+const emit = defineEmits<{ duration: [value: number]; toggle: []; stop: [] }>();
 const position = ref(0);
 const loop = ref(false);
 const playing = ref(false);
@@ -89,7 +89,15 @@ defineExpose({ toggle, reset, playing });
 
 <template>
   <div class="transport-strip">
-    <button id="loop" type="button" :aria-label="t('edit.loop')" :title="t('edit.loop')" :aria-pressed="loop" @click="toggleLoop">↻</button>
+    <button id="preview" class="btn-play" type="button" :aria-label="playing ? t('edit.pause') : t('topbar.preview')" :title="playing ? t('edit.pause') : t('topbar.preview')" @click="emit('toggle')">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path :d="playing ? 'M5 4h4v12H5zM11 4h4v12h-4z' : 'M5 3 17 10 5 17Z'"/></svg>
+    </button>
+    <button id="stop" type="button" :aria-label="t('topbar.stop')" :title="t('topbar.stop')" @click="emit('stop')">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>
+    </button>
+    <button id="loop" type="button" :aria-label="t('edit.loop')" :title="t('edit.loop')" :aria-pressed="loop" @click="toggleLoop">
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V8a3 3 0 0 1 3-3h10m-3-3 3 3-3 3M17 10v2a3 3 0 0 1-3 3H4m3 3-3-3 3-3"/></svg>
+    </button>
     <output>{{ position.toFixed(3) }}</output>
     <div id="seek" @pointerdown.capture="scrubbing = true" @lostpointercapture="scrubbing = false" @pointercancel="scrubbing = false">
       <LiquidGlassSlider compact :dark="dark" :min="0" :max="seconds" :model-value="position"
@@ -102,11 +110,19 @@ defineExpose({ toggle, reset, playing });
   </div>
 </template>
 <style scoped>
-.transport-strip {display:flex;align-items:center;justify-content:center;gap:12px;flex:none;padding:3px 14px;background:var(--anae-bg-topbar);border-bottom:1px solid var(--anae-border-subtle);color:var(--anae-text-secondary);font:12px ui-monospace,monospace}
-#seek {flex:1;max-width:820px;min-width:60px}
-output {width:6ch;text-align:right}
-button,input {height:26px;border-radius:var(--anae-radius-pill);border:1px solid var(--anae-border-subtle);background:var(--anae-bg-well);box-shadow:var(--anae-glass-rim-top);color:inherit}
-input {width:86px;padding:0 7px;font:inherit;text-align:right}
-button {width:30px;font-size:17px;cursor:pointer}
-button[aria-pressed=true] {color:var(--anae-accent-primary);background:var(--anae-accent-primary-soft)}
+.transport-strip {display:flex;align-items:center;gap:5px;flex:1;min-width:0;max-width:940px;color:var(--anae-text-secondary);font:12px var(--anae-font-mono);font-variant-numeric:tabular-nums}
+#seek {flex:1;min-width:36px;margin:0 12px}
+output {width:6ch;text-align:right;margin-left:9px;color:var(--anae-text-primary)}
+button,label {display:flex;align-items:center;justify-content:center;border-radius:var(--anae-radius-pill);height:30px;flex:none}
+button {width:30px;cursor:pointer;background:transparent;color:inherit;border:1px solid transparent}
+button:hover,button[aria-pressed=true] {color:var(--anae-accent-primary);background:var(--anae-accent-primary-soft)}
+svg {width:17px;height:17px}
+#preview {background:var(--anae-accent-primary);color:var(--anae-text-inverse);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card)}
+#preview:hover {filter:brightness(1.12)}
+#preview svg,#stop svg {fill:currentColor}
+label {border:1px solid var(--anae-border-subtle);background:var(--anae-bg-well);padding:0 10px;gap:3px;height:26px}
+label:focus-within {border-color:var(--anae-accent-primary)}
+input {width:6ch;appearance:textfield;outline:none;border:0;background:transparent;font:inherit;color:var(--anae-text-primary);text-align:right;padding:0}
+input::-webkit-inner-spin-button {appearance:none}
+@media(max-width:900px){output {display:none} #seek {margin:0 4px}}
 </style>

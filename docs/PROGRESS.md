@@ -311,3 +311,5 @@ foreach ($suite in 'contracts','python-core','python-sdk','anae-api') {
 ## 2026-12-13 · Studio 前端并行补齐
 
 [播放、事件流与脚本编辑](development/studio-controls.md)通过 757 项前端测试、独立操作测试及八组三入口对照。M3-01 仍由 Programmer 实施。
+
+2026-12-13 · [监测区和脚本浮动操作](development/studio-controls.md)完成独立界面验证，未包含并行开发的模型接入。
