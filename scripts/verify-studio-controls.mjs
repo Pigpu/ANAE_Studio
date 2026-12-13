@@ -51,6 +51,12 @@ try {
   await until("!!$('.script-tools [role=toolbar] #apply-script')");
   assert.ok(await run("(()=>{const box=$('.code-editor-card').getBoundingClientRect(), tools=$('.script-tools').getBoundingClientRect();return tools.top>=box.top && tools.top-box.top<20 && tools.right<=box.right && box.right-tools.right<24})()"));
   await until("getComputedStyle($('.agent-capsule-wrap')).display === 'none'");
+  assert.ok(await run(`(() => {
+    const lens = id => $(id).closest('[data-glass-host]');
+    const left = lens('#reload-script'), right = lens('#apply-script');
+    return left === lens('#auto-script') && left !== right &&
+      right.getBoundingClientRect().left > left.getBoundingClientRect().right;
+  })()`), "apply has a separate glass lens");
   for (const id of ["auto-script", "reload-script", "apply-script"]) {
     const rect = await run("$('#" + id + "').getBoundingClientRect().toJSON()");
     const iconX = () => run("$('#" + id + " svg').getBoundingClientRect().x");

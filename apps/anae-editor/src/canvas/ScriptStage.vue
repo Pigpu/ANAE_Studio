@@ -192,10 +192,9 @@ function onKeyDown(event: KeyboardEvent): void {
   border-radius:999px;padding:4px;background:var(--anae-bg-panel-alt);
   color:var(--anae-text-secondary);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
 }
-/* Each icon sits 20px from the end, plus 37px per following item. */
-.script-buttons :deep(.script-glass) {transform-origin:calc(100% - 57px) center}
-.script-buttons :deep(.script-glass:has(#auto-script:is(:hover,:focus-visible))) {transform-origin:calc(100% - 94px) center}
-.script-buttons :deep(.script-glass:has(#apply-script:is(:hover,:focus-visible))) {transform-origin:calc(100% - 20px) center}
+.script-buttons :deep(.script-actions) {display:inline-flex;align-items:center;gap:10px}
+.script-buttons :deep(.script-glass) {transform-origin:calc(100% - 20px) center}
+.script-buttons :deep(.script-glass:has(#auto-script:is(:hover,:focus-visible))) {transform-origin:calc(100% - 57px) center}
 .script-buttons :deep(button) {
   min-width:32px;width:auto;height:32px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
   /* Keep the icon fixed against the right edge as the label opens to its left. */
