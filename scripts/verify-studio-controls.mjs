@@ -53,10 +53,16 @@ try {
   await until("getComputedStyle($('.agent-capsule-wrap')).display === 'none'");
   for (const id of ["auto-script", "reload-script", "apply-script"]) {
     const rect = await run("$('#" + id + "').getBoundingClientRect().toJSON()");
+    const iconX = () => run("$('#" + id + " svg').getBoundingClientRect().x");
+    const before = await iconX();
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rect.left + 10, y: rect.top + 12 });
     await until("$('#" + id + " span[aria-hidden=false]')?.offsetWidth > 20");
+    await sleep(360);
+    const shift = Math.abs((await iconX()) - before);
+    console.log(id, "icon shift", shift.toFixed(2), "px");
+    assert.ok(shift < 2, "hovered icon moved");
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 100 });
-    await until("$('#" + id + "').offsetWidth <= 33");
+    await until("$('#" + id + "').offsetWidth <= 32");
   }
   const change = value => run("ed.value=ed.value.replace(/frequency=\\d+/, 'frequency=" + value + "');ed.dispatchEvent(new Event('input'))");
   const frequency = value => until("(async()=> (await __migrationClient.graph(__migrationState.sessionId)).graph.nodes[0].parameters.frequency===" + value + ")()");

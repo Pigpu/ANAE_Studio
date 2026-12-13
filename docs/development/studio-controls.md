@@ -22,3 +22,9 @@
 已从 https://liquidglass.onemorethink.dev/r/liquid-glass.json 取 GlassButtonGroup 与四个直接或间接依赖，许可见 apps/anae-editor/vendor-liquid-glass/LICENSE。Vue 仅在脚本模式加载 React 适配层。1366 像素视口实测进度轨道 436 像素，工具组 112 像素。独立构建及浏览器操作通过。
 
 脚本使用原版 reveal，播放栏按画布栏宽对齐，脚本模式收起对话框并保留输入。整合版类型、构建和 verify-studio-controls.mjs 通过。
+
+## 脚本工具悬停校正
+
+仅改按钮组适配、局部样式及浏览器验证。检查右侧锚点、展开文字和悬停图标位置。
+
+使用 md 尺寸及 320ms 原版曲线，标签向左展开。浏览器逐项实测图标位移 1.68 / 1.67 / 1.73 px，连续悬停和脚本应用测试通过。

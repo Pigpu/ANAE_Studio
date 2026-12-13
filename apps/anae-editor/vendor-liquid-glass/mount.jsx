@@ -11,7 +11,7 @@ export function mount(target) {
   return {
     update(p) {
       root.render(
-        <GlassButtonGroup size="sm" aria-label={p.label} className="script-glass bg-anae" tempo="quick">
+        <GlassButtonGroup size="md" aria-label={p.label} className="script-glass bg-anae">
           <Item id="auto-script" reveal={p.autoLabel} aria-label={p.autoLabel} aria-pressed={p.auto}
                 onClick={p.toggle}><Icon d="M11 2 4 11h5l-1 7 8-10h-6z"/></Item>
           <Divider/>

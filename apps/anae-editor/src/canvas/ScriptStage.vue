@@ -186,24 +186,29 @@ function onKeyDown(event: KeyboardEvent): void {
 <style scoped>
 .script-tools {position:absolute;top:24px;right:32px;z-index:3;color:var(--anae-text-secondary);font-size:11px}
 .script-tools.readonly {padding:6px 12px;background:var(--anae-bg-card);border-radius:18px}
-.script-buttons {height:34px;min-width:110px}
+.script-buttons {height:40px;min-width:116px;white-space:nowrap;font-size:13px}
 .script-buttons :deep(.script-glass) {
   display:inline-flex;align-items:center;position:relative;isolation:isolate;
-  border-radius:999px;padding:3px;background:var(--anae-bg-panel-alt);
+  border-radius:999px;padding:4px;background:var(--anae-bg-panel-alt);
   color:var(--anae-text-secondary);box-shadow:var(--anae-glass-rim-top),var(--anae-shadow-card);
 }
+/* Each icon sits 20px from the end, plus 37px per following item. */
+.script-buttons :deep(.script-glass) {transform-origin:calc(100% - 57px) center}
+.script-buttons :deep(.script-glass:has(#auto-script:is(:hover,:focus-visible))) {transform-origin:calc(100% - 94px) center}
+.script-buttons :deep(.script-glass:has(#apply-script:is(:hover,:focus-visible))) {transform-origin:calc(100% - 20px) center}
 .script-buttons :deep(button) {
-  min-width:32px;width:auto;height:28px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
-  transition:padding 250ms cubic-bezier(.2,.8,.2,1);font:inherit;font-weight:500;
+  min-width:32px;width:auto;height:32px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  /* Keep the icon fixed against the right edge as the label opens to its left. */
+  padding-inline:8px !important;font:inherit;font-weight:500;
   padding:0;border:0;background:transparent;color:inherit;border-radius:99px;
 }
-.script-buttons :deep(button > span) {display:inline-flex;align-items:center}
-.script-buttons :deep(button span[aria-hidden]) {display:block;overflow:hidden;transition:width 250ms cubic-bezier(.2,.8,.2,1),opacity 200ms}
-.script-buttons :deep(button span[aria-hidden] > span) {display:block;width:max-content;white-space:nowrap;padding-inline-start:var(--glass-gap,6px)}
+.script-buttons :deep(button > span) {display:inline-flex;align-items:center;flex-direction:row-reverse}
+.script-buttons :deep(button span[aria-hidden]) {display:block;overflow:hidden;interpolate-size:numeric-only;transition:width 320ms cubic-bezier(.4,0,.6,1),opacity 320ms cubic-bezier(.4,0,.6,1)}
+.script-buttons :deep(button span[aria-hidden] > span) {display:block;width:max-content;white-space:nowrap;padding-inline-end:var(--glass-gap,8px)}
 @media(prefers-reduced-motion:reduce){.script-buttons :deep(button),.script-buttons :deep(button span){transition:none}}
-.script-buttons :deep([role=separator]) {width:1px;height:14px;background:currentColor;opacity:.2;margin:0 2px}
+.script-buttons :deep([role=separator]) {width:1px;height:16px;background:currentColor;opacity:.2;margin:0 2px}
 .script-buttons :deep(svg) {display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
-.script-buttons :deep(button[aria-pressed=true]),.script-buttons :deep(button:hover) {color:var(--anae-accent-primary);background:var(--anae-accent-primary-soft)}
+.script-buttons :deep(button[aria-pressed=true]),.script-buttons :deep(button:hover) {color:var(--anae-accent-primary)}
 .script-buttons :deep(#apply-script svg) {fill:var(--anae-accent-primary);stroke:none}
 .script-buttons :deep(button[aria-disabled=true]),.script-buttons :deep(button:disabled) {opacity:.4;cursor:default}
 .script-buttons :deep(button:focus-visible) {outline:2px solid var(--anae-accent-primary)}

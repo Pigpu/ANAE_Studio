@@ -315,3 +315,5 @@ foreach ($suite in 'contracts','python-core','python-sdk','anae-api') {
 2026-12-13 · [监测区和脚本浮动操作](development/studio-controls.md)完成独立界面验证，未包含并行开发的模型接入。
 
 2026-12-13 · Studio 缩短播放轨道，脚本右上角接入官方 GlassButtonGroup。基于 2d5aad9 独立构建验证，未包含并行的 Agent 开发。
+
+2026-12-13 · 脚本工具组悬停校正通过，详见 [Studio 控件](development/studio-controls.md)。
