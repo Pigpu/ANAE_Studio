@@ -392,15 +392,41 @@ class Project:
         return self._revision
 
     def undo(self) -> Revision:
-        """One Core undo step (monotonic revision, voided command ids)."""
+        """Undo one committed operation (monotonic revision, voided command ids).
+
+        The current revision is sent as the expectation, so a project changed by
+        another writer answers ``REVISION_CONFLICT`` instead of undoing their
+        work (M2.5-10h).
+        """
 
         self._ensure_open()
         if self._active_edit is not None:
             raise EditContextError("cannot undo inside project.edit()")
-        value = raise_for_result(self._session.undo())
+        value = raise_for_result(self._session.undo(
+            expected_graph_revision=self._revision.graph_revision,
+            expected_definition_revision=self._revision.definition_revision))
         del value
         self._load_document_state()
         return self._revision
+
+    def redo(self) -> Revision:
+        """Re-apply the last undone operation (M2.5-10f-02)."""
+
+        self._ensure_open()
+        if self._active_edit is not None:
+            raise EditContextError("cannot redo inside project.edit()")
+        value = raise_for_result(self._session.redo(
+            expected_graph_revision=self._revision.graph_revision,
+            expected_definition_revision=self._revision.definition_revision))
+        del value
+        self._load_document_state()
+        return self._revision
+
+    def history(self) -> dict:
+        """Usable undo/redo depth of this session (``undoDepth``/``redoDepth``)."""
+
+        self._ensure_open()
+        return raise_for_result(self._session.history())
 
     # -- project files ------------------------------------------------------
     def save(self, path: Optional[str | Path] = None) -> SaveInfo:

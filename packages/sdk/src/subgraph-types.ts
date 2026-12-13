@@ -277,6 +277,8 @@ export type SubgraphDocumentOperation =
     readonly layout?: Readonly<Record<Id, SubgraphLayoutPoint>>;
     readonly nodeNames?: Readonly<Record<Id, string>>;
     readonly sampleBindings?: Readonly<Record<Id, V4SampleBinding>>;
+    /** M2.5-10d: the approved v4 `definitionLayouts` field, written through the same edit. */
+    readonly definitionLayouts?: DefinitionLayouts;
   };
 
 /** One atomic, optimistic document commit. */
@@ -308,6 +310,8 @@ export interface SubgraphCommitResult {
   readonly receipt: SubgraphCommitReceipt;
   /** True when the edit id was replayed and nothing was committed twice. */
   readonly replayed: boolean;
+  /** Usable history depth after this commit (M2.5-10h). */
+  readonly history: SubgraphHistoryDepth;
 }
 
 export interface SubgraphPreflightResult {
@@ -347,13 +351,34 @@ export interface SubgraphWorkspace {
   assets(): readonly V4ProjectAsset[];
   metadata(): SubgraphProjectMetadata;
   modules(): readonly NodeDefinition[];
-  applyGraph(command: EngineCommand): import("../../contracts/src/index.ts").Result<SoundGraph>;
+  applyGraph(command: EngineCommand, options?: SubgraphWriteOptions): import("../../contracts/src/index.ts").Result<SoundGraph>;
   lastCommit(): Extract<EngineEvent, { type: "graph.committed" }> | undefined;
   preflight(edit: SubgraphDocumentEdit): import("../../contracts/src/index.ts").Result<SubgraphPreflightResult>;
-  commit(edit: SubgraphDocumentEdit): import("../../contracts/src/index.ts").Result<SubgraphCommitResult>;
+  commit(edit: SubgraphDocumentEdit, options?: SubgraphWriteOptions): import("../../contracts/src/index.ts").Result<SubgraphCommitResult>;
   snapshot(): SubgraphWorkspaceSnapshot;
-  undo(): import("../../contracts/src/index.ts").Result<SubgraphCommitResult>;
+  undo(options?: SubgraphHistoryExpectations): import("../../contracts/src/index.ts").Result<SubgraphCommitResult>;
+  /** Re-apply the last undone state (M2.5-10f-02). */
+  redo(options?: SubgraphHistoryExpectations): import("../../contracts/src/index.ts").Result<SubgraphCommitResult>;
+  /** How many undo and redo steps the caller can take right now. */
+  history(): import("../../contracts/src/index.ts").Result<SubgraphHistoryDepth>;
   lastDocumentCommit(): SubgraphCommitReceipt | undefined;
+}
+
+/** Usable undo/redo depth of one workspace session. */
+export interface SubgraphHistoryDepth {
+  readonly undoDepth: number;
+  readonly redoDepth: number;
+}
+
+/** Per-write options: session-initialisation writes can skip history. */
+export interface SubgraphWriteOptions {
+  readonly recordHistory?: boolean;
+}
+
+/** Revision expectations for a history move (M2.5-10h). */
+export interface SubgraphHistoryExpectations {
+  readonly expectedGraphRevision?: number;
+  readonly expectedDefinitionRevision?: number;
 }
 
 /** How a definition version change affects existing calls. */

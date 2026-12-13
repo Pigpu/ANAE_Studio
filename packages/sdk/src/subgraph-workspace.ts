@@ -31,8 +31,10 @@ import {
 import type {
   DefinitionLayouts, SubgraphCommitReceipt, SubgraphCommitResult, SubgraphDefinitionEdit,
   SubgraphDefinitionFormats, SubgraphDocument, SubgraphDocumentEdit, SubgraphDocumentOperation,
-  SubgraphPreflightResult, SubgraphProjectMetadata, SubgraphWorkspace, SubgraphWorkspaceOptions,
-  SubgraphWorkspaceRevision, SubgraphWorkspaceSnapshot, V4ProjectAsset, V4SampleBinding,
+  SubgraphHistoryDepth, SubgraphHistoryExpectations, SubgraphPreflightResult,
+  SubgraphProjectMetadata, SubgraphWorkspace, SubgraphWriteOptions,
+  SubgraphWorkspaceOptions, SubgraphWorkspaceRevision, SubgraphWorkspaceSnapshot, V4ProjectAsset,
+  V4SampleBinding,
 } from "./subgraph-types.ts";
 
 interface State {
@@ -105,6 +107,88 @@ function structuralForm(definition: SubgraphDefinition): string {
 
 function definitionKey(id: Id, version: Version): string {
   return `${id}@${version}`;
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isFinitePoint(value: unknown): boolean {
+  return isRecordValue(value)
+    && typeof value.x === "number" && Number.isFinite(value.x)
+    && typeof value.y === "number" && Number.isFinite(value.y);
+}
+
+/**
+ * M2.5-10d: validate a `definitionLayouts` map against the staged catalog.
+ *
+ * The v4 field is already public (M2-R-14c/10a). `metadata.set` ignored it, so a
+ * document transaction could not write an approved layout; this is the missing
+ * validation. An unknown definition or local node is rejected with a located
+ * path instead of being dropped silently, because the caller named that key.
+ */
+function definitionLayoutsProblem(
+  layouts: unknown, definitions: readonly SubgraphDefinition[],
+): Result<never> | null {
+  if (!isRecordValue(layouts)) {
+    return failure("INVALID_SCHEMA", "definitionLayouts is not an object.", "definitionLayouts");
+  }
+  const byKey = new Map(definitions.map((definition) => [definitionKey(definition.id, definition.version), definition]));
+  for (const [key, pointMap] of Object.entries(layouts)) {
+    const definition = byKey.get(key);
+    if (definition === undefined) {
+      return failure(
+        "INVALID_SCHEMA",
+        `definitionLayouts.${key} does not reference a definition in the catalog.`,
+        `definitionLayouts.${key}`,
+      );
+    }
+    if (!isRecordValue(pointMap)) {
+      return failure(
+        "INVALID_SCHEMA",
+        `definitionLayouts.${key} is not an object of points.`,
+        `definitionLayouts.${key}`,
+      );
+    }
+    const nodeIds = new Set(definition.nodes.map((node) => node.id));
+    for (const [nodeId, point] of Object.entries(pointMap)) {
+      if (!nodeIds.has(nodeId)) {
+        return failure(
+          "INVALID_SCHEMA",
+          `definitionLayouts.${key}.${nodeId} does not reference a node of that definition.`,
+          `definitionLayouts.${key}.${nodeId}`,
+        );
+      }
+      if (!isFinitePoint(point)) {
+        return failure(
+          "INVALID_SCHEMA",
+          `definitionLayouts.${key}.${nodeId} is not a finite point.`,
+          `definitionLayouts.${key}.${nodeId}`,
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/** Drop layout entries whose definition version or local node no longer exists. */
+function pruneDefinitionLayouts(
+  layouts: DefinitionLayouts, definitions: readonly SubgraphDefinition[],
+): DefinitionLayouts {
+  const byKey = new Map(definitions.map((definition) => [definitionKey(definition.id, definition.version), definition]));
+  const pruned: Record<string, Record<Id, { readonly x: number; readonly y: number }>> = {};
+  for (const [key, pointMap] of Object.entries(layouts)) {
+    const definition = byKey.get(key);
+    if (definition === undefined) continue;
+    const nodeIds = new Set(definition.nodes.map((node) => node.id));
+    const kept: Record<Id, { readonly x: number; readonly y: number }> = {};
+    for (const [nodeId, point] of Object.entries(pointMap)) {
+      if (!nodeIds.has(nodeId) || !isFinitePoint(point)) continue;
+      kept[nodeId] = { x: (point as { x: number }).x, y: (point as { y: number }).y };
+    }
+    if (Object.keys(kept).length > 0) pruned[key] = kept;
+  }
+  return pruned;
 }
 
 interface DefinitionUsage {
@@ -400,18 +484,15 @@ function stageEdit(
         const sampleBindings = operation.sampleBindings === undefined
           ? stage.metadata.sampleBindings
           : clone(operation.sampleBindings);
-        const candidateDocument: SubgraphDocument = {
-          ...documentOf(stage),
-          layout,
-          nodeNames,
-          sampleBindings,
-        };
-        const problems = documentMetadataDiagnostics(candidateDocument);
-        if (problems.length > 0) {
-          const first = problems[0]!;
-          return failure(first.code, first.message, first.path);
-        }
+        const definitionLayouts = operation.definitionLayouts === undefined
+          ? stage.definitionLayouts
+          : clone(operation.definitionLayouts);
+        const layoutProblem = definitionLayoutsProblem(definitionLayouts, stage.definitions);
+        if (layoutProblem !== null) return layoutProblem;
+        // Validated after the graph command below: a layout may name a node the
+        // same transaction adds.
         stage.metadata = { layout, nodeNames, sampleBindings };
+        stage.definitionLayouts = definitionLayouts;
         stage.definitionChanges.push("metadata");
         break;
       }
@@ -480,7 +561,17 @@ function stageEdit(
     graphCommit = core.value.lastCommit();
   }
 
-  const combined = validateSubgraphDocument(documentOf(stage), modules);
+  // Definition removal/replacement leaves its internal layout behind; prune
+  // before the document is validated and published so a save cannot write
+  // layout entries for definitions or nodes that no longer exist.
+  stage.definitionLayouts = pruneDefinitionLayouts(stage.definitionLayouts, stage.definitions);
+  const document = documentOf(stage);
+  const metadataProblems = documentMetadataDiagnostics(document);
+  if (metadataProblems.length > 0) {
+    const first = metadataProblems[0]!;
+    return failure(first.code, first.message, first.path);
+  }
+  const combined = validateSubgraphDocument(document, modules);
   if (!combined.ok) return combined;
   return { ok: true, value: { stage, graphCommit } };
 }
@@ -514,7 +605,80 @@ export function createSubgraphWorkspace(
     ...(document.definitionFormats === undefined ? {} : { definitionFormats: clone(document.definitionFormats) }),
     definitionRevision: 0,
   };
-  let previous: State | null = null;
+  // M2.5-10f-02: one ordered history for graph and document operations. The
+  // stack holds whole pre-commit states (documents are small JSON), capped like
+  // the Studio history so a long session cannot grow without bound.
+  const undoHistory: State[] = [];
+  const redoHistory: State[] = [];
+  const MAX_HISTORY_DEPTH = 50;
+  /**
+   * Validate the `recordHistory` write flag (M2.5-10j-02).
+   *
+   * `recordHistory: false` marks a baseline write that must not occupy a user
+   * undo step. It is only meaningful while the session has no history at all:
+   * once an undo or redo branch exists, a non-history write would either be
+   * lost from the branch or let a stale redo restore an older edit over it.
+   */
+  const recordHistoryProblem = (writeOptions?: SubgraphWriteOptions): Result<never> | null => {
+    const record = writeOptions?.recordHistory;
+    if (record === undefined) return null;
+    if (typeof record !== "boolean") {
+      return failure("INVALID_SCHEMA", "recordHistory must be a boolean.", "recordHistory");
+    }
+    if (!record && (undoHistory.length > 0 || redoHistory.length > 0)) {
+      return failure("INVALID_SCHEMA",
+        "recordHistory=false is only allowed for an initialisation write: this session already has undo or redo history.",
+        "recordHistory");
+    }
+    return null;
+  };
+  const recordHistory = (state: State): void => {
+    undoHistory.push(state);
+    if (undoHistory.length > MAX_HISTORY_DEPTH) undoHistory.shift();
+    redoHistory.length = 0;
+  };
+  const historyDepth = (): SubgraphHistoryDepth => ({
+    undoDepth: undoHistory.length,
+    redoDepth: redoHistory.length,
+  });
+  // Restoring content and moving the revision backwards are different
+  // questions: the content is the old one, the revision keeps growing so a
+  // request written before the history move can neither commit nor replay.
+  const restoredState = (restored: State, movedFrom: SubgraphWorkspaceRevision): State => {
+    const nextGraphRevision = Math.max(movedFrom.graphRevision, restored.graph.revision) + 1;
+    const nextDefinitionRevision = Math.max(movedFrom.definitionRevision, restored.definitionRevision) + 1;
+    return {
+      ...restored,
+      graph: { ...restored.graph, revision: nextGraphRevision },
+      definitionRevision: nextDefinitionRevision,
+    };
+  };
+  /** Reject a history move whose caller saw another revision (M2.5-10h). */
+  const expectedRevisionProblem = (options?: SubgraphHistoryExpectations): Result<never> | null => {
+    const current = currentRevision(state);
+    if (options?.expectedGraphRevision !== undefined
+        && options.expectedGraphRevision !== current.graphRevision) {
+      return failure("REVISION_CONFLICT",
+        `The history move expects graph revision ${options.expectedGraphRevision}, but the workspace is at ${current.graphRevision}.`,
+        "expectedGraphRevision");
+    }
+    if (options?.expectedDefinitionRevision !== undefined
+        && options.expectedDefinitionRevision !== current.definitionRevision) {
+      return failure("REVISION_CONFLICT",
+        `The history move expects definition revision ${options.expectedDefinitionRevision}, but the workspace is at ${current.definitionRevision}.`,
+        "expectedDefinitionRevision");
+    }
+    return null;
+  };
+  // After a history move the old revisions and request ids must never write again.
+  const voidRequestIds = (): void => {
+    for (const id of receipts.keys()) voidedEditIds.add(id);
+    for (const id of graphReceipts.keys()) voidedCommandIds.add(id);
+    for (const id of documentCommandIds) voidedCommandIds.add(id);
+    documentCommandIds.clear();
+    graphReceipts.clear();
+    receipts.clear();
+  };
   const receipts = new Map<string, StoredCommit>();
   const graphReceipts = new Map<string, { signature: string; snapshot: SoundGraph }>();
   // M2-R-14b: after undo the old revisions and request ids must never write
@@ -556,7 +720,9 @@ export function createSubgraphWorkspace(
     modules() {
       return snapshot(modulesWithDefinitions(modules, state.definitions));
     },
-    applyGraph(command) {
+    applyGraph(command, writeOptions) {
+      const historyProblem = recordHistoryProblem(writeOptions);
+      if (historyProblem !== null) return historyProblem;
       if (isRecord(command)) {
         if (typeof command.commandId !== "string" || command.commandId.length === 0) {
           return failure("INVALID_SCHEMA", "A graph command needs a commandId.");
@@ -578,7 +744,7 @@ export function createSubgraphWorkspace(
         if (!core.ok) return core;
         const applied = core.value.apply(command);
         if (!applied.ok) return applied;
-        previous = state;
+        if (writeOptions?.recordHistory !== false) recordHistory(state);
         state = { ...state, graph: applied.value as SoundGraph };
         const commit = core.value.lastCommit();
         if (commit !== undefined) lastGraphCommit = commit;
@@ -621,7 +787,7 @@ export function createSubgraphWorkspace(
         definitions: stage.definitions,
         assets: stage.assets,
         metadata: stage.metadata,
-        definitionLayouts: state.definitionLayouts,
+        definitionLayouts: stage.definitionLayouts,
         ...(state.definitionFormats === undefined ? {} : { definitionFormats: state.definitionFormats }),
         definitionRevision: stage.definitionChanges.length > 0 ? stage.definitionRevision + 1 : stage.definitionRevision,
       };
@@ -641,7 +807,9 @@ export function createSubgraphWorkspace(
       };
       return { ok: true, value: result };
     },
-    commit(edit) {
+    commit(edit, writeOptions) {
+      const historyProblem = recordHistoryProblem(writeOptions);
+      if (historyProblem !== null) return historyProblem;
       if (!isRecord(edit)) return failure("INVALID_SCHEMA", "A document edit must be an object.");
       if (hasVoidedCommand(edit)) return failure("INVALID_GRAPH", "This command ID was undone and cannot be replayed; submit a new command.");
       const editId = typeof edit.editId === "string" ? edit.editId : "";
@@ -664,7 +832,7 @@ export function createSubgraphWorkspace(
         definitions: stage.definitions,
         assets: stage.assets,
         metadata: stage.metadata,
-        definitionLayouts: state.definitionLayouts,
+        definitionLayouts: stage.definitionLayouts,
         ...(state.definitionFormats === undefined ? {} : { definitionFormats: state.definitionFormats }),
         definitionRevision: stage.definitionChanges.length > 0 ? stage.definitionRevision + 1 : stage.definitionRevision,
       };
@@ -675,15 +843,17 @@ export function createSubgraphWorkspace(
         definitionChanges: stage.definitionChanges,
         commandId: graphCommit?.payload.commandId ?? null,
       };
-      const commit: SubgraphCommitResult = {
+      let commit: SubgraphCommitResult = {
         graph: snapshot(nextState.graph),
         definitions: snapshot(nextState.definitions),
         revision: currentRevision(nextState),
         receipt: snapshot(receiptValue),
         replayed: false,
+        history: historyDepth(),
       };
-      previous = state;
+      if (writeOptions?.recordHistory !== false) recordHistory(state);
       state = nextState;
+      commit = { ...commit, history: historyDepth() };
       if (graphCommit !== undefined) lastGraphCommit = graphCommit;
       lastReceipt = receiptValue;
       receipts.set(editId, { signature, state: nextState, receipt: receiptValue, commit });
@@ -702,26 +872,17 @@ export function createSubgraphWorkspace(
       };
       return value;
     },
-    undo() {
-      if (previous === null) return failure("NOT_FOUND", "There is no earlier workspace state to undo.");
+    undo(historyOptions) {
+      const conflict = expectedRevisionProblem(historyOptions);
+      if (conflict !== null) return conflict;
+      if (undoHistory.length === 0) {
+        return failure("NOT_FOUND", "There is no earlier workspace state to undo.");
+      }
       const undoneFrom = currentRevision(state);
-      const restored = clone(previous) as State;
-      // Revisions are monotonic across undo: the restored content is a new
-      // revision, so requests written before the undo cannot commit or replay.
-      const nextGraphRevision = Math.max(undoneFrom.graphRevision, restored.graph.revision) + 1;
-      const nextDefinitionRevision = Math.max(undoneFrom.definitionRevision, restored.definitionRevision) + 1;
-      state = {
-        ...restored,
-        graph: { ...restored.graph, revision: nextGraphRevision },
-        definitionRevision: nextDefinitionRevision,
-      };
-      previous = null;
-      for (const id of receipts.keys()) voidedEditIds.add(id);
-      for (const id of graphReceipts.keys()) voidedCommandIds.add(id);
-      for (const id of documentCommandIds) voidedCommandIds.add(id);
-      documentCommandIds.clear();
-      graphReceipts.clear();
-      receipts.clear();
+      const restored = clone(undoHistory.pop() as State) as State;
+      redoHistory.push(state);
+      state = restoredState(restored, undoneFrom);
+      voidRequestIds();
       undoSerial += 1;
       lastGraphCommit = undefined;
       const commit: SubgraphCommitResult = {
@@ -736,9 +897,47 @@ export function createSubgraphWorkspace(
           commandId: null,
         }),
         replayed: false,
+        history: historyDepth(),
       };
       lastReceipt = commit.receipt;
       return { ok: true, value: commit };
+    },
+    redo(historyOptions) {
+      const conflict = expectedRevisionProblem(historyOptions);
+      if (conflict !== null) return conflict;
+      // M2.5-10f-02: the mirror of undo. Content and revisions behave exactly as
+      // in undo, and every request id from the original operation stays voided
+      // so a stale retry cannot write a second time.
+      if (redoHistory.length === 0) {
+        return failure("NOT_FOUND", "There is no undone workspace state to redo.");
+      }
+      const redoneFrom = currentRevision(state);
+      const restored = clone(redoHistory.pop() as State) as State;
+      undoHistory.push(state);
+      if (undoHistory.length > MAX_HISTORY_DEPTH) undoHistory.shift();
+      state = restoredState(restored, redoneFrom);
+      voidRequestIds();
+      undoSerial += 1;
+      lastGraphCommit = undefined;
+      const commit: SubgraphCommitResult = {
+        graph: snapshot(state.graph),
+        definitions: snapshot(state.definitions),
+        revision: currentRevision(state),
+        receipt: snapshot({
+          editId: `redo-${undoSerial}-${redoneFrom.graphRevision}-${redoneFrom.definitionRevision}`,
+          revision: currentRevision(state),
+          graphOperations: [],
+          definitionChanges: [],
+          commandId: null,
+        }),
+        replayed: false,
+        history: historyDepth(),
+      };
+      lastReceipt = commit.receipt;
+      return { ok: true, value: commit };
+    },
+    history() {
+      return { ok: true, value: historyDepth() };
     },
     lastDocumentCommit() {
       return lastReceipt === undefined ? undefined : snapshot(lastReceipt);

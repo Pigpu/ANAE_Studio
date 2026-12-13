@@ -535,6 +535,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         operations = body.get("operations")
         if not isinstance(operations, list) or not operations:
             return _bad_request("commands needs a non-empty operations array.")
+        record_history = body.get("recordHistory", True)
+        if not isinstance(record_history, bool):
+            return _bad_request("recordHistory must be a boolean.")
         session = entry["session"]
         identifier, digest = mutation_id(body, "commandId", operations)
         with session_lock(entry):
@@ -545,6 +548,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 operations,
                 command_id=body.get("commandId"),
                 expected_revision=body.get("expectedRevision"),
+                record_history=record_history,
             )
             if not applied.get("ok"):
                 return result_response(applied)
@@ -552,6 +556,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "revision": session.revision(),
                 "graph": applied["value"],
                 "replayed": False,
+                "history": session.history().get("value"),
             }
             remember_mutation(entry, identifier, digest, value)
         return value_response(value, revision_headers(session.revision()))
@@ -564,6 +569,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         operations = body.get("operations")
         if not isinstance(operations, list) or not operations:
             return _bad_request("edits needs a non-empty operations array.")
+        record_history = body.get("recordHistory", True)
+        if not isinstance(record_history, bool):
+            return _bad_request("recordHistory must be a boolean.")
         session = entry["session"]
         identifier, digest = mutation_id(body, "editId", operations)
         with session_lock(entry):
@@ -575,6 +583,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 edit_id=body.get("editId"),
                 expected_graph_revision=body.get("expectedGraphRevision"),
                 expected_definition_revision=body.get("expectedDefinitionRevision"),
+                record_history=record_history,
             )
             if not committed.get("ok"):
                 return result_response(committed)
@@ -585,25 +594,64 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "definitions": value["definitions"],
                 "receipt": value.get("receipt"),
                 "replayed": value.get("replayed", False),
+                "history": value.get("history"),
             }
             remember_mutation(entry, identifier, digest, result)
         return value_response(result, revision_headers(value["revision"]))
 
     @app.post("/api/anae/v1/projects/{session_id}/undo")
-    def undo(session_id: str) -> JSONResponse:
+    def undo(session_id: str, body: dict = Body(default={})) -> JSONResponse:
         entry = session_for(session_id)
         if entry is None:
             return _not_found(f"session {session_id} is not open.")
         session = entry["session"]
         with session_lock(entry):
             entry["mutations"].clear()
-            undone = session.undo()
+            undone = session.undo(
+                expected_graph_revision=body.get("expectedGraphRevision"),
+                expected_definition_revision=body.get("expectedDefinitionRevision"),
+            )
             if not undone.get("ok"):
                 return result_response(undone)
             value = undone["value"]
             return value_response({"revision": value["revision"], "graph": value["graph"],
-                                   "receipt": value.get("receipt")},
+                                   "receipt": value.get("receipt"),
+                                   "history": value.get("history")},
                                   revision_headers(value["revision"]))
+
+    @app.post("/api/anae/v1/projects/{session_id}/redo")
+    def redo(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        """Re-apply the last undone operation (M2.5-10f-02)."""
+
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        with session_lock(entry):
+            entry["mutations"].clear()
+            redone = session.redo(
+                expected_graph_revision=body.get("expectedGraphRevision"),
+                expected_definition_revision=body.get("expectedDefinitionRevision"),
+            )
+            if not redone.get("ok"):
+                return result_response(redone)
+            value = redone["value"]
+            return value_response({"revision": value["revision"], "graph": value["graph"],
+                                   "receipt": value.get("receipt"),
+                                   "history": value.get("history")},
+                                  revision_headers(value["revision"]))
+
+    @app.get("/api/anae/v1/projects/{session_id}/history")
+    def history(session_id: str) -> JSONResponse:
+        """How many undo and redo steps this session can take right now."""
+
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        with session_lock(entry):
+            result = session.history()
+        return result_response(result, revision_headers(session.revision()))
 
     @app.post("/api/anae/v1/projects/{session_id}/save")
     def save_project(session_id: str, body: dict = Body(default={})) -> JSONResponse:

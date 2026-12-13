@@ -114,6 +114,8 @@ const {
   toggleLayerVisibility,
   toggleSoloLayer,
   deleteNodes,
+  selectConnection,
+  deleteConnection,
   setNodesLocked,
   toggleNodeLock,
   copySelectedNodes,
@@ -226,6 +228,26 @@ const fileMenuItems = computed<readonly LiquidMenuItem[]>(() => {
   );
   return items;
 });
+
+/* Undo/redo live in one menu so the same history covers graph and document
+   operations (M2.5-10f-02). */
+const editMenuItems = computed<readonly LiquidMenuItem[]>(() => [
+  {
+    id: "undo",
+    label: t("menu.edit.undo"),
+    disabled: snapshot.value.ephemeral.undoDepth === 0,
+  },
+  {
+    id: "redo",
+    label: t("menu.edit.redo"),
+    disabled: snapshot.value.ephemeral.redoDepth === 0,
+  },
+]);
+
+function onEditMenuSelect(itemId: string): void {
+  if (itemId === "undo") void undoLastCommand();
+  if (itemId === "redo") void redoLastCommand();
+}
 
 async function openProjectEntry(): Promise<void> {
   const handled = await openProjectViaDialog();
@@ -886,6 +908,15 @@ function onBottomTabSelect(id: string): void {
             :disabled="snapshot.ephemeral.busy"
             @select="onFileMenuSelect"
           />
+          <LiquidGlassMenu
+            variant="dropdown"
+            align="left"
+            :min-width="216"
+            :label="t('menu.edit')"
+            :items="editMenuItems"
+            :disabled="snapshot.ephemeral.busy"
+            @select="onEditMenuSelect"
+          />
           <button id="menu-settings" type="button" class="menu-btn" @click="activeModal = 'settings'">
             {{ t("menu.settings") }}
           </button>
@@ -1066,7 +1097,9 @@ function onBottomTabSelect(id: string): void {
           :modules="snapshot.authoritative.modules"
           :selected-node-id="snapshot.ephemeral.selectedNodeId"
           :selected-node-ids="snapshot.ephemeral.selectedNodeIds"
+          :selected-connection-id="snapshot.ephemeral.selectedConnectionId"
           :local-positions="canvasPositions"
+          :pinned-node-ids="snapshot.ephemeral.pinnedNodeIds"
           :local-locked-ids="snapshot.ephemeral.localLockedIds"
           :hidden-layer-ids="snapshot.ephemeral.hiddenLayerIds"
           :solo-layer-id="snapshot.ephemeral.soloLayerId"
@@ -1092,6 +1125,8 @@ function onBottomTabSelect(id: string): void {
           @update-positions="updateLocalPositions"
           @commit-parameter="commitNodeParameter"
           @delete-nodes="deleteNodes"
+          @select-connection="selectConnection"
+          @delete-connection="deleteConnection"
           @set-nodes-locked="setNodesLocked"
           @toggle-node-lock="toggleNodeLock"
           @copy-selection="copySelectedNodes"
@@ -1252,6 +1287,15 @@ function onBottomTabSelect(id: string): void {
         <span class="status-label">{{ t("status.label.sha") }}</span>
         <code id="wav-sha">{{ snapshot.ephemeral.lastWavSha === "" ? "–" : snapshot.ephemeral.lastWavSha }}</code>
       </span>
+      <button
+        v-if="snapshot.ephemeral.syncState === 'outOfSync'"
+        id="resync"
+        class="status-resync"
+        type="button"
+        @click="studio.resyncProject()"
+      >
+        {{ t("action.resync") }}
+      </button>
       <span v-if="snapshot.ephemeral.error" id="error" class="status-error">
         {{ snapshot.ephemeral.error }}
       </span>
@@ -1662,6 +1706,23 @@ function onBottomTabSelect(id: string): void {
 
 .status-error-empty {
   display: none;
+}
+
+.status-resync {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--anae-accent-danger);
+  border-radius: var(--anae-radius-pill);
+  background: var(--anae-accent-danger-bg);
+  color: var(--anae-accent-danger);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-resync:hover {
+  background: var(--anae-accent-danger);
+  color: var(--anae-text-inverse);
 }
 
 @media (max-width: 1280px) {

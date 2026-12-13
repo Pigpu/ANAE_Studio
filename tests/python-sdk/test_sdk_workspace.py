@@ -9,8 +9,9 @@ pins the contract behaviours an Agent/Studio host depends on:
 * command/edit replay with the same id and content publishes nothing, while the
   same id with different content is ``INVALID_GRAPH``;
 * a failed transaction leaves graph/definitions/revision/events unchanged;
-* one-step undo restores content and audio, advances both revisions, voids the
-  old request ids and then reports ``NOT_FOUND``;
+* one ordered undo/redo history: a history move restores content and audio,
+  advances both revisions, voids the old request ids, and walks back until the
+  document the session opened with (M2.5-10f-02);
 * read-only queries are detached copies, and independent sessions/Sdk values do
   not share state.
 
@@ -275,21 +276,192 @@ class UndoTests(unittest.TestCase):
                            "undo advances the definition revision monotonically")
         self.assertEqual(_content(session.read_graph()), _content(baseline_graph),
                          "undo restores the content before the last mutation")
-        second = session.undo()
-        support.assert_public_error(self, second, "NOT_FOUND")
+        # M2.5-10f-02: the history now walks back through every operation. The
+        # build command was the first operation of this session, so the second
+        # undo returns to the empty document the project was created with.
+        second = support.assert_ok(self, session.undo(), "second undo")
+        self.assertEqual(second["graph"]["nodes"], [],
+                         "the second undo reaches the document before the build command")
+        support.assert_public_error(self, session.undo(), "NOT_FOUND")
+        support.assert_ok(self, session.redo(), "redo the build")
+        support.assert_ok(self, session.redo(), "redo the change")
+        self.assertEqual(_content(session.read_graph()), _content(changed_graph),
+                         "redo replays the undone operations in order")
         # The undone command id is voided and can never write again.
         replay = session.apply(copy.deepcopy(command))
         support.assert_public_error(self, replay, "INVALID_GRAPH")
-        self.assertEqual(session.revision(), restored,
+        self.assertEqual(session.revision()["graphId"], restored["graphId"],
                          "a voided replay publishes nothing")
-        self.assertEqual(undone["revision"], restored)
-        self.assertEqual(len(support.events_of_type(session, "graph.undone")), 1)
+        self.assertEqual(undone["revision"]["graphId"], restored["graphId"])
+        self.assertEqual(len(support.events_of_type(session, "graph.undone")), 2)
+        self.assertEqual(len(support.events_of_type(session, "graph.redone")), 2)
 
         if support.HAS_LIBRARY:
-            restored_audio = support.assert_ok(
-                self, session.render(duration_seconds=0.1), "restored audio")
-            self.assertEqual(restored_audio["wav"], baseline_audio["wav"],
-                             "undo restores the audio of the restored content")
+            redone_audio = support.assert_ok(
+                self, session.render(duration_seconds=0.1), "redone audio")
+            self.assertEqual(redone_audio["wav"], changed_audio["wav"],
+                             "redo restores the audio of the replayed content")
+
+
+class RecordHistorySemanticsTests(unittest.TestCase):
+    """M2.5-10j-02: recordHistory=false is only an initialisation baseline."""
+
+    def test_sdk_passes_the_baseline_flag_and_rejects_it_after_history(self):
+        sdk = support.new_sdk()
+        self.addCleanup(sdk.close)
+        session = unwrap(sdk.create_project("sdk-baseline", seed=42))
+        baseline = session.commit_operations(
+            [{"type": "metadata.set", "nodeNames": {}}],
+            edit_id="sdk-baseline", record_history=False)
+        self.assertTrue(baseline["ok"], baseline.get("error"))
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 0})
+
+        recorded = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-recorded",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"])
+        self.assertTrue(recorded["ok"], recorded.get("error"))
+        rejected = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-late-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history=False)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(rejected["error"]["path"].lstrip("/"), "recordHistory")
+        self.assertEqual(session.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+        # The redo branch is protected the same way through the SDK.
+        self.assertTrue(session.undo()["ok"])
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        branch_rejected = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-branch-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history=False)
+        self.assertFalse(branch_rejected["ok"])
+        self.assertEqual(session.history()["value"], {"undoDepth": 0, "redoDepth": 1})
+        self.assertTrue(session.redo()["ok"])
+
+        # An illegal flag type is rejected before any state changes.
+        typed = session.commit_operations(
+            [{"type": "metadata.set", "layout": {}}],
+            edit_id="sdk-typed-baseline",
+            expected_graph_revision=session.revision()["graphRevision"],
+            expected_definition_revision=session.revision()["definitionRevision"],
+            record_history="false")
+        self.assertFalse(typed["ok"])
+        self.assertEqual(typed["error"]["code"], "INVALID_SCHEMA")
+        self.assertEqual(session.history()["value"], {"undoDepth": 1, "redoDepth": 0})
+
+
+class MultiStepHistoryTests(unittest.TestCase):
+    """M2.5-10f-02: one ordered undo/redo history for every operation kind."""
+
+    definition = {
+        "schemaVersion": "0.2.0",
+        "id": "anae.subgraph.sdk-history",
+        "version": "0.1.0",
+        "description": "History fixture",
+        "inputs": [],
+        "outputs": [{"id": "audioOut", "kind": "audio",
+                     "source": {"nodeId": "osc", "portId": "audioOut"}}],
+        "parameters": [],
+        "nodes": [{"id": "osc", "moduleId": "anae.sine", "moduleVersion": "0.1.0",
+                   "parameters": {"frequency": 330}}],
+        "connections": [],
+    }
+
+    def _session(self):
+        sdk = support.new_sdk()
+        self.addCleanup(sdk.close)
+        session = _plain_session(sdk)
+        support.assert_ok(self, session.commit_operations(
+            [{"type": "definition.put", "definition": self.definition}],
+            edit_id="history-definition"), "definition")
+        return session
+
+    def _gain(self, session, value: float, command_id: str):
+        revision = session.revision()
+        command = support.parameter_command(
+            value, command_id, revision["graphRevision"], graph_id="sdk-workspace")
+        return support.assert_ok(self, session.apply(command), f"gain {value}")
+
+    def test_undo_walks_back_through_several_steps_and_redo_replays_them(self):
+        session = self._session()
+        self._gain(session, 0.4, "history-gain-1")
+        self._gain(session, 0.6, "history-gain-2")
+        support.assert_ok(self, session.commit_operations(
+            [{"type": "metadata.set", "nodeNames": {"amp": "Main amp"}}],
+            edit_id="history-name"), "name")
+        # build command, definition.put, two gains, one metadata edit
+        self.assertEqual(unwrap(session.history()), {"undoDepth": 5, "redoDepth": 0})
+
+        names = []
+        for _ in range(3):
+            support.assert_ok(self, session.undo(), "undo")
+            names.append(session.metadata()["nodeNames"])
+        self.assertNotIn("Main amp", names[0])
+        self.assertFalse(names[2])
+        self.assertEqual(unwrap(session.history()), {"undoDepth": 2, "redoDepth": 3})
+
+        for _ in range(3):
+            support.assert_ok(self, session.redo(), "redo")
+        self.assertEqual(session.metadata()["nodeNames"], {"amp": "Main amp"})
+        self.assertEqual(unwrap(session.history()), {"undoDepth": 5, "redoDepth": 0})
+        support.assert_public_error(self, session.redo(), "NOT_FOUND")
+
+    def test_undo_restores_a_removed_definition(self):
+        session = self._session()
+        baseline = _content(session.read_graph())
+        support.assert_ok(self, session.commit_operations(
+            [{"type": "definition.remove", "id": self.definition["id"],
+              "version": self.definition["version"]}],
+            edit_id="history-remove"), "remove")
+        self.assertEqual(session.definitions(), [])
+
+        support.assert_ok(self, session.undo(), "undo remove")
+        self.assertEqual(len(session.definitions()), 1)
+        self.assertEqual(_content(session.read_graph()), baseline)
+
+        support.assert_ok(self, session.redo(), "redo remove")
+        self.assertEqual(session.definitions(), [])
+        revision = session.revision()
+        self.assertGreaterEqual(revision["definitionRevision"], 2)
+
+    def test_new_edit_after_undo_discards_redo(self):
+        session = self._session()
+        self._gain(session, 0.4, "history-gain")
+        support.assert_ok(self, session.undo(), "undo")
+        self.assertEqual(unwrap(session.history())["redoDepth"], 1)
+        self._gain(session, 0.8, "history-gain-new")
+        self.assertEqual(unwrap(session.history()), {"undoDepth": 3, "redoDepth": 0})
+        support.assert_public_error(self, session.redo(), "NOT_FOUND")
+
+    def test_history_is_published_as_events(self):
+        session = self._session()
+        cursor = session.last_sequence()
+        self._gain(session, 0.4, "history-gain")
+        support.assert_ok(self, session.undo(), "undo")
+        support.assert_ok(self, session.redo(), "redo")
+        events = unwrap(session.events(cursor))["events"]
+        types = [event["type"] for event in events]
+        self.assertEqual(types.count("graph.undone"), 1)
+        self.assertEqual(types.count("graph.redone"), 1)
+
+    def test_sessions_keep_independent_histories(self):
+        sdk = support.new_sdk()
+        self.addCleanup(sdk.close)
+        first = _plain_session(sdk)
+        second = _plain_session(sdk)
+        self._gain(first, 0.4, "history-first")
+        self.assertEqual(unwrap(first.history())["undoDepth"], 2)
+        self.assertEqual(unwrap(second.history())["undoDepth"], 1)
+        support.assert_ok(self, first.undo(), "first undo")
+        self.assertEqual(unwrap(second.history())["undoDepth"], 1)
 
 
 class ReadOnlyQueryTests(unittest.TestCase):

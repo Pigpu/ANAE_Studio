@@ -18,13 +18,13 @@
 
 ### 子图控制与公开参数查询（候选，2026-12-06）
 
-M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, definitions, { subgraphCatalog? })`（第三参数可选，缺省行为与 M2-R-04c 一致）；`controlSources()/controlTargets()` 的跨子图链路返回真实内部来源与目标参数，并新增可选 `sourceThrough/targetThrough` 路径；`publicParameters()` 返回每个调用实例的公开参数值、可自动化标记和每个目标的有效内部值。公开参数的值映射与宿主自动化映射是 `internal = offset + scale × public`，执行顺序为“定义默认值 → 实例公开值 → 实例自动化 → 外部控制调制 → 重新准备式实时改参”。M2-R-08a 补 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回局部节点、局部端口和该端口实际调制的参数 ID，`targetThrough` 保留为第一个目标的兼容字段。M2-R-09a 给 `GraphQueryConditions` 增加可选 `path`，行为查询与目录按执行路径归属证据，`limited` 必须带证据、测量范围和限制。相关类型在 [query.ts](../../packages/contracts/src/query.ts) 中按候选导出，评审前不改现有字段语义。提案见 [控制与公开参数](../../work/m2-r-07-09/proposals/control-and-public-parameters.md)。
+M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, definitions, { subgraphCatalog? })`（第三参数可选，缺省行为与 M2-R-04c 一致）；`controlSources()/controlTargets()` 的跨子图链路返回真实内部来源与目标参数，并新增可选 `sourceThrough/targetThrough` 路径；`publicParameters()` 返回每个调用实例的公开参数值、可自动化标记和每个目标的有效内部值。公开参数的值映射与宿主自动化映射是 `internal = offset + scale × public`，执行顺序为“定义默认值 → 实例公开值 → 实例自动化 → 外部控制调制 → 重新准备式实时改参”。M2-R-08a 补 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回局部节点、局部端口和该端口实际调制的参数 ID，`targetThrough` 保留为第一个目标的兼容字段。M2-R-09a 给 `GraphQueryConditions` 增加可选 `path`，行为查询与目录按执行路径归属证据，`limited` 必须带证据、测量范围和限制。相关类型在 [query.ts](../../packages/contracts/src/query.ts) 中按候选导出，评审前不改现有字段语义。提案见 控制与公开参数（历史文档，未随当前仓库保留）。
 
-接口实现须用一个不依赖应用私有代码的消费者做完整参考图重建，另测锁、冲突、重放、子图依赖、保存重开和实际 WAV。当前 Renderer 对调度、控制、资源和生命周期的限制须能查询。M3 后续工具承接已经独立验证的能力。 [验收卡](../development/tasks/plan/m2-r-soundgraph.md) · [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md)
+接口实现须用一个不依赖应用私有代码的消费者做完整参考图重建，另测锁、冲突、重放、子图依赖、保存重开和实际 WAV。当前 Renderer 对调度、控制、资源和生命周期的限制须能查询。M3 后续工具承接已经独立验证的能力。 验收卡（历史文档，未随当前仓库保留） · ADR 0007（历史文档，未随当前仓库保留）
 
 子图公共操作覆盖创建与封装、创建和修改端口与映射、公开参数与自动化、定义和实例编辑与复制、版本与依赖、导入与导出、跨节点及子图连线、校验、试听和渲染。查询按公开能力、端口与参数、内部结构、指定控制与依赖、实际展开关系分层，调用方可按需读取。定义与实例各自有明确的修改、影响、版本升级和回退语义。
 
-编辑从现有 Core 事务入口提交，按同一修订和权限同时检查与提交受影响的定义、实例和外部连线。接口测试核对锁、草稿应用、幂等、撤销、非法批次回滚和修订冲突。正式函数、命令、版本和迁移在契约评审定稿。 [子图 SDK 任务](../development/tasks/plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录)
+编辑从现有 Core 事务入口提交，按同一修订和权限同时检查与提交受影响的定义、实例和外部连线。接口测试核对锁、草稿应用、幂等、撤销、非法批次回滚和修订冲突。正式函数、命令、版本和迁移在契约评审定稿。 子图 SDK 任务（历史文档，未随当前仓库保留）
 
 ## 第二批候选：事件能力与嵌套展开来源（M1-06／M2-R-12）
 
@@ -54,7 +54,7 @@ M2-R-14 在 `packages/sdk` 新增加性公共入口，全部经 `packages/*` 公
 - v4：`serializeV4Project`/`parseV4Project` 在 packages 内实现批准 v4 的公共读写（未知字段与旧格式边界给出定位诊断），
   `resolveV4ProjectSamples` 公开 13d 批准的素材解析形态，供外部宿主提供帧数据并注入会话 handle。
 - 兼容：既有类型、错误码、工程格式与 `apps/anae-editor` 未改；新增导出全部为候选，待评审后进入公共契约。
-  提案、A–L 证据与回归读数见 [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md)。
+  提案、A–L 证据与回归读数见 M2-R-14 提案（历史文档，未随当前仓库保留）。
 
 **M2-R-10 Studio 接线（候选）**：普通画布只经 `apps/anae-editor/src/subgraph-adapter.ts` 使用公共 SDK；封装/导入/v4 读写/内部编辑保存均走该边界。画布内部编辑默认“同 id 新版本 + 显式升级选中实例”，不静默改变已有实例；图与目录撤销在同一历史条目；带定义或素材的工程统一写 v4，v1/v2 旧保存路径保留，v3 打开迁移为内存 v4。
 
@@ -68,10 +68,49 @@ M2-R-14 在 `packages/sdk` 新增加性公共入口，全部经 `packages/*` 公
 
 - `parseV4Project` 保持归一运行时视图；未迁移定义的原 schemaVersion/形状保存在 in-memory provenance `definitionFormats`（可 JSON 克隆、不写进文件、workspace state/snapshot/undo/readDocument 透传）。默认 `documentToV4Project`/`serializeV4Project` 对未修改定义按原形状写出（0.1.0 顶层 `output`、0.2.0/0.3.0 原样），只有显式 `migrateDocumentDefinitions(document)` 才归一为 0.2.0；显式迁移的触发与 provenance 公共形态待评审。
 - v4 顶层新增可选 `definitionLayouts: Record<"id@version", Record<localNodeId,{x,y}>>` 保存子图内部节点布局；reader 严格校验并保留，writer 仅非空时写出；不含字段的文件默认写回不新增；其它未知字段仍拒绝。固定旧读取器接受含该字段文件但自身另存会丢弃该字段（additive“可读不可保留”），当前 SDK/画布完整往返；兼容提案见 `work/batch3-20261206/proposals/m2-r-10a-definition-layouts.md`。
+- 文档事务的 `metadata.set` 接受同一个可选的 `definitionLayouts` 字段（M2.5-10d，2026-12-12；Tech Leader 评审通过，见 M2.5-10de 复验）：省略时保持现值；提供时整体替换，并校验键为目录中的 `id@version`、局部节点属于该定义、坐标为有限 `{x,y}`，失败返回 `INVALID_SCHEMA` 且整笔事务不生效；只推进 `definitionRevision`；删除或替换定义时在同一事务内清理失效键。Python 与 TypeScript 两个实现行为一致。提案见 [m2-5-10d-definition-layouts.md](../development/proposals/m2-5-10d-definition-layouts.md)。
+
+## 原子用户操作与历史深度（M2.5-10h，2026-12-13）
+
+Tech Leader 复验发现 Studio 的一个用户操作可能包含两次写入（节点 + 布局），而服务端历史按写入计数，
+达到 50 条上限时会截断半个操作组。修复后的语义：
+
+- **一个用户操作 = 一个文档事务**。Studio 把同一操作的图命令与布局/采样绑定等元数据放进同一次
+  `commit`（复合事务）；事务内先执行 `graph.apply`，再按最终文档校验 `metadata.set`（布局可以引用
+  同一事务新增的节点）。事务失败时文档、修订与历史都不变。
+- 因此 **历史深度按事务计数**：一次 Ctrl+Z 对应一次服务端 `undo`，不再由前端连续调用多次；上限
+  50 条也按事务截断，丢弃的是完整事务，不会留下半组。
+- 每次成功提交（命令、编辑、撤销、重做）的结果携带 `history: {undoDepth, redoDepth}`，客户端镜像
+  该值而不是自行推算；打开工程、冲突重同步时用 `history()` 重新读取。
+- `commit`/`apply_graph` 增加可选的 `recordHistory`（默认 `true`）。Studio 初始化默认工程时置
+  `false`：起始工程是会话基线，不占撤销步。
+- `undo()`/`redo()` 增加可选期望修订 `expectedGraphRevision`、`expectedDefinitionRevision`；与当前
+  修订不符返回 `REVISION_CONFLICT` 且不移动历史。`anae.Project.undo()/redo()` 自动携带当前修订，
+  另一个写入方先提交时旧客户端得到冲突而不是覆盖别人的结果。
+- 修订规则不变：每次提交与每次历史移动都让 `graphRevision`/`definitionRevision` 单调增长；被撤销
+  的请求 ID 永久作废；新提交清空重做栈；历史仍只存内存、不写入工程文件。
+
+## 初始化基线写入（M2.5-10j-02，2026-12-13）
+
+`apply_graph`/`commit` 的 `recordHistory` 参数（默认 `true`）只允许在会话没有任何历史时传
+`false`：这是初始化基线写入，不占撤销步，也不清空重做栈。类型必须是布尔；历史非空时传 `false`
+返回 `INVALID_SCHEMA`，路径 `recordHistory`。该规则在 Core、TypeScript Workspace、Python SDK 与
+HTTP 入口一致，重放请求、失败事务和无变化写入都遵循同一判定。
+
+## 有界历史：多步撤销与重做（M2.5-10f-02，2026-12-12）
+
+Tech Leader 批准在现有 Workspace 会话内补齐撤销/重做接入，不改变公共工程格式、Schema、错误码或原生执行语义。语义如下：
+
+- 会话持有**一个有序历史**，覆盖图命令与文档事务，每成功提交一次命令或编辑记一步；复合编辑（一次 `commit` 内的 `definition.put` + `metadata.set`）记一步。
+- `undo()` 恢复上一步之前的状态并把它放进重做栈；`redo()` 重新应用最近一次撤销的状态。两者都推进 `graphRevision` 与 `definitionRevision` 单调增长，历史移动后的内容是新修订，因此历史移动前写下的请求既不能提交也不能重放。
+- 撤销后，被撤销操作涉及的 `editId`/`commandId` 永久作废（重放 `INVALID_GRAPH`），旧修订请求 `REVISION_CONFLICT`；重做不会让这些 ID 复活。任何新的成功命令/编辑清空重做栈。
+- 历史深度上限 50 步（整份文档快照，不含音频缓冲）；仅在内存中，不写入工程文件，关闭或重开工程从零开始。`history()` 返回 `{undoDepth, redoDepth}`。
+- 空栈时 `undo()`/`redo()` 返回 `NOT_FOUND`；失败事务、只读查询和冲突重试都不改变历史。
+- Python `anae.Project.undo()/redo()/history()`、`anae_sdk` 会话与 TypeScript Workspace（`subgraphs-workspace` 的 `undo/redo/history`）行为一致。
 
 ## 第三批评审结论
 
-Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 [评审记录](../development/m2-r-third-batch-closeout-review.md)
+Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 评审记录（历史文档，未随当前仓库保留）
 
 ## Python SDK（M2.5-07，Developer A 已评审）
 

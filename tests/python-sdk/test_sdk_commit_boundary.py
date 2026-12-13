@@ -36,8 +36,8 @@ class CommitBoundaryTests(unittest.TestCase):
         release = threading.Event()
         holder: dict = {}
 
-        def paused(applied_command):
-            holder["result"] = original(applied_command)
+        def paused(applied_command, **kwargs):
+            holder["result"] = original(applied_command, **kwargs)
             entered.set()
             release.wait(10)
             return holder["result"]
@@ -117,7 +117,7 @@ class CommitBoundaryTests(unittest.TestCase):
         release = threading.Event()
         holder: dict = {}
 
-        def failing_apply(_command):
+        def failing_apply(_command, **kwargs):
             entered.set()
             release.wait(10)
             return sdk_failure("INVALID_GRAPH", "simulated Core rejection")
@@ -164,11 +164,11 @@ class CommitBoundaryTests(unittest.TestCase):
         original_apply = self.session._workspace.apply_graph
         original_publish = self.session._publish_graph_commit
 
-        def apply_wrapper(command):
+        def apply_wrapper(command, **kwargs):
             if threading.current_thread() is a_owner.get("thread"):
                 a_entered.set()
                 a_release.wait(10)
-            return original_apply(command)
+            return original_apply(command, **kwargs)
 
         def publish_wrapper(target, command, before):
             if threading.current_thread() is c_owner.get("thread"):
@@ -236,11 +236,11 @@ class CommitBoundaryTests(unittest.TestCase):
                   "parameterId": "gain", "value": gain}],
                 command_id=name, expected_revision=expected)
 
-        def gate(applied_command):
+        def gate(applied_command, **kwargs):
             if applied_command["commandId"] == "losing":
                 losing_reserved.set()
                 assert release_losing.wait(10), "losing command did not resume"
-            result = original(applied_command)
+            result = original(applied_command, **kwargs)
             if applied_command["commandId"] == "winner":
                 assert result["ok"], result
                 winner_committed.set()

@@ -3,6 +3,7 @@ import {
   type AneApiClient,
   type CanvasPoint,
   type CreateProjectRequest,
+  type DocumentEditOperation,
   type Endpoint,
   type EventRecord,
   type GraphOperation,
@@ -11,11 +12,24 @@ import {
   type ModuleDefinition,
   type NodeInstance,
   type ParameterDefinition,
+  type ProjectInfo,
   type ProjectSummary,
+  type CommandResult,
+  type CommitEditResult,
+  type HistoryExpectations,
   type Revision,
+  type SaveResult,
   type SoundGraph,
+  type UndoResult,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
+import { connectionRemoveOperation } from "../../canvas-interaction.ts";
+import {
+  layoutAfterSave,
+  layoutForDefinition,
+  sanitizeDefinitionLayouts,
+  type DefinitionLayouts,
+} from "../../definition-layouts.ts";
 import {
   definitionToGraph,
   gridLayout,
@@ -96,6 +110,8 @@ export interface AuthoritativeState {
   readonly samples: readonly ProjectSample[];
   readonly sampleBindings: Readonly<Record<string, ProjectSampleBinding>>;
   readonly subgraphDefinitions: readonly SubgraphDefinitionSummary[];
+  /** Approved v4 `definitionLayouts`: internal node positions per definition version. */
+  readonly definitionLayouts: DefinitionLayouts;
   readonly definitionEditor: DefinitionEditorState | null;
 }
 
@@ -103,9 +119,13 @@ export interface AuthoritativeState {
 export interface EphemeralState {
   readonly selectedNodeId: string;
   readonly selectedNodeIds: readonly string[];
+  /** A wire can be selected instead of nodes (M2.5-10d); the two never mix. */
+  readonly selectedConnectionId: string;
   readonly selectedParameterId: string;
   readonly paramInput: string;
   readonly localPositions: Readonly<Record<string, CanvasPoint>>;
+  /** Node ids the user placed explicitly this session; auto-layout must not move them. */
+  readonly pinnedNodeIds: readonly string[];
   readonly localLockedIds: readonly string[];
   readonly layoutDirty: boolean;
   readonly hasClipboard: boolean;
@@ -117,6 +137,16 @@ export interface EphemeralState {
   readonly hiddenLayerIds: readonly string[];
   readonly soloLayerId: string | null;
   readonly definitionEditor: DefinitionEditorState | null;
+  /** Undo steps the user can take right now (menu and button state). */
+  readonly undoDepth: number;
+  /** Redo steps the user can take right now. */
+  readonly redoDepth: number;
+  /**
+   * Whether the local snapshot is confirmed by the server. `recovering` while a
+   * consistency read runs, `outOfSync` when that read failed: writes stay
+   * blocked until a successful resync (M2.5-10j-01).
+   */
+  readonly syncState: "synced" | "recovering" | "outOfSync";
 }
 
 /** Layer 3: Non-blocking visual animation / feedback state. */
@@ -163,6 +193,9 @@ export interface StudioController {
   toggleNodeSelection(nodeId: string): void;
   selectAllNodes(): void;
   clearSelection(): void;
+  /** M2.5-10d-02: select one wire (clears node selection) or delete it. */
+  selectConnection(connectionId: string): void;
+  deleteConnection(connectionId: string): Promise<void>;
   selectParameter(parameterId: string): void;
   setParamInput(value: string): void;
   updateLocalPositions(updates: Readonly<Record<string, CanvasPoint>>): void;
@@ -173,6 +206,8 @@ export interface StudioController {
   saveProjectAs(path?: string): Promise<void>;
   openProjectViaDialog(): Promise<boolean>;
   reopenProject(): Promise<void>;
+  /** Retry the authoritative resync after a failed recovery (M2.5-10j-01). */
+  resyncProject(): Promise<void>;
   addModule(moduleId: string): Promise<void>;
   addModuleAt(moduleId: string, position: CanvasPoint): Promise<void>;
   connectPorts(from: Endpoint, to: Endpoint): Promise<void>;
@@ -212,6 +247,42 @@ export interface StudioController {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A write whose outcome the client cannot know: the server may have committed
+ * it even though the response never arrived (timeout, connection loss, lost or
+ * unreadable body). It is never interpreted as "nothing changed"
+ * (M2.5-10j-01).
+ */
+class UnknownWriteOutcomeError extends Error {
+  readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(errorMessage(cause));
+    this.name = "UnknownWriteOutcomeError";
+    this.cause = cause;
+  }
+}
+
+/** A response from a session the user already left; it must not be applied. */
+class StaleSessionResponseError extends Error {
+  constructor() {
+    super("stale session response");
+    this.name = "StaleSessionResponseError";
+  }
+}
+
+/**
+ * 4xx answers are authoritative rejections: the transaction did not commit.
+ * 408/429 and every transport-level failure leave the outcome unknown.
+ */
+function isDefiniteWriteRejection(error: unknown): boolean {
+  return error instanceof AneApiError
+    && error.status >= 400
+    && error.status < 500
+    && error.status !== 408
+    && error.status !== 429;
 }
 
 function nextNodeId(moduleId: string, current: SoundGraph, extraReserved?: ReadonlySet<string>): string {
@@ -315,21 +386,50 @@ export function createStudioController(options: StudioControllerOptions): Studio
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
   let clipboard: ClipboardSnapshot | null = null;
-  // Client-side multi-level history: Core undo is a single step, so every
-  // accepted graph is kept and replayed through `diffGraphOperations`.
-  let undoStack: SoundGraph[] = [];
-  let redoStack: SoundGraph[] = [];
+  // M2.5-10h: one user operation is one atomic document transaction, so the
+  // server history counts the same units as the user. The store never guesses
+  // the depth: every mutation response echoes the authoritative
+  // {undoDepth, redoDepth}, and a resync re-reads it from the session.
+  let historyDepth: { undoDepth: number; redoDepth: number } = { undoDepth: 0, redoDepth: 0 };
+  // M2.5-10j-01: writes may overlap only when a project switch supersedes them,
+  // so the busy flag counts actions instead of being a single boolean.
+  let busyDepth = 0;
+  let recoveryToken = 0;
+  const sleep = (milliseconds: number): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds));
   const decodedFactsByAsset = new Map<
     string,
     { sampleRate: number; channels: number; durationSeconds: number }
   >();
-  let historyOperation = false;
-  const MAX_HISTORY = 50;
 
-  function resetHistory(graph: SoundGraph | null): void {
-    undoStack = [];
-    redoStack = [];
-    if (graph !== null) undoStack.push(graph);
+  function resetHistory(_graph: SoundGraph | null): void {
+    historyDepth = { undoDepth: 0, redoDepth: 0 };
+    ephemeral = { ...ephemeral, undoDepth: 0, redoDepth: 0 };
+  }
+
+  /** Mirror the authoritative history depth from a mutation response. */
+  function applyHistoryDepth(
+    value: { readonly undoDepth?: number; readonly redoDepth?: number } | null | undefined,
+  ): void {
+    if (value === undefined || value === null) return;
+    if (typeof value.undoDepth !== "number" || typeof value.redoDepth !== "number") return;
+    historyDepth = { undoDepth: value.undoDepth, redoDepth: value.redoDepth };
+    ephemeral = {
+      ...ephemeral,
+      undoDepth: historyDepth.undoDepth,
+      redoDepth: historyDepth.redoDepth,
+    };
+  }
+
+  /** Re-read the authoritative depth (open, conflict, failed history move). */
+  async function refreshHistoryDepth(): Promise<void> {
+    const session = authoritative.sessionId;
+    if (session === null) return;
+    try {
+      applyHistoryDepth(await client.history(session));
+    } catch {
+      // Keep the last known depth; the next mutation echoes it again.
+    }
   }
   let consecutivePasteCount = 0;
 
@@ -344,6 +444,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     samples: [],
     sampleBindings: {},
     subgraphDefinitions: [],
+    definitionLayouts: {},
     definitionEditor: null,
   };
 
@@ -358,9 +459,11 @@ export function createStudioController(options: StudioControllerOptions): Studio
   let ephemeral: EphemeralState = {
     selectedNodeId: "",
     selectedNodeIds: [],
+    selectedConnectionId: "",
     selectedParameterId: "",
     paramInput: "",
     localPositions: {},
+    pinnedNodeIds: [],
     localLockedIds: [],
     layoutDirty: false,
     hasClipboard: false,
@@ -372,6 +475,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
     hiddenLayerIds: [],
     soloLayerId: null,
     definitionEditor: null,
+    undoDepth: 0,
+    redoDepth: 0,
+    syncState: "synced",
   };
 
   let animation: AnimationState = {
@@ -380,6 +486,49 @@ export function createStudioController(options: StudioControllerOptions): Studio
     highlightedNodeIds: [],
     highlightedEdgeIds: [],
     agentPhase: "idle",
+  };
+
+  /**
+   * Mutation transport wrapper (M2.5-10j-01). A write that the server may have
+   * committed but whose response never arrived is reported as
+   * `UnknownWriteOutcomeError`, never as a plain failure; a response that
+   * belongs to a session the user already left is dropped.
+   */
+  async function mutation<T>(session: string, run: () => Promise<T>): Promise<T> {
+    try {
+      const result = await run();
+      if (authoritative.sessionId !== session) throw new StaleSessionResponseError();
+      return result;
+    } catch (error) {
+      if (error instanceof StaleSessionResponseError) throw error;
+      if (authoritative.sessionId !== session) throw new StaleSessionResponseError();
+      if (isDefiniteWriteRejection(error)) throw error;
+      throw new UnknownWriteOutcomeError(error);
+    }
+  }
+
+  const mutations = {
+    async applyCommand(
+      session: string,
+      request: Parameters<AneApiClient["applyCommand"]>[1],
+    ): Promise<CommandResult> {
+      return mutation(session, () => client.applyCommand(session, request));
+    },
+    async commitEdit(
+      session: string,
+      request: Parameters<AneApiClient["commitEdit"]>[1],
+    ): Promise<CommitEditResult> {
+      return mutation(session, () => client.commitEdit(session, request));
+    },
+    async undo(session: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      return mutation(session, () => client.undo(session, expectations));
+    },
+    async redo(session: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      return mutation(session, () => client.redo(session, expectations));
+    },
+    async save(session: string, request: { readonly path: string }): Promise<SaveResult> {
+      return mutation(session, () => client.save(session, request));
+    },
   };
 
   let events: readonly EventRecord[] = [];
@@ -439,6 +588,35 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   function expectedRevisionBody(): { expectedRevision?: number } {
     return authoritative.revision === null ? {} : { expectedRevision: authoritative.revision.graphRevision };
+  }
+
+  /** One `graph.apply` operation for a composite document transaction. */
+  function graphApplyOperation(
+    operations: readonly GraphOperation[],
+    revision: Revision,
+    commandId: string,
+  ): DocumentEditOperation {
+    return {
+      type: "graph.apply",
+      command: {
+        schemaVersion: "0.2.0",
+        type: "graph.apply",
+        graphId: revision.graphId,
+        commandId,
+        expectedRevision: revision.graphRevision,
+        operations: [...operations],
+      },
+    } as DocumentEditOperation;
+  }
+
+  /** The layout map for a document whose nodes are exactly `nodeIds`. */
+  function layoutForNodeIds(nodeIds: readonly string[]): Record<string, CanvasPoint> {
+    const ids = new Set(nodeIds);
+    const result: Record<string, CanvasPoint> = {};
+    for (const [nodeId, point] of Object.entries(ephemeral.localPositions)) {
+      if (ids.has(nodeId)) result[nodeId] = point;
+    }
+    return result;
   }
 
   function moduleDefinitionFor(node: NodeInstance): ModuleDefinition | undefined {
@@ -515,28 +693,36 @@ export function createStudioController(options: StudioControllerOptions): Studio
     emit();
   }
 
-  function applyCommandResult(result: { revision: Revision; graph: SoundGraph }): void {
-    if (!historyOperation) {
-      const previous = authoritative.graph;
-      if (previous !== null) {
-        undoStack.push(previous);
-        if (undoStack.length > MAX_HISTORY) undoStack.shift();
-      }
-      redoStack = [];
-    }
+  function applyCommandResult(
+    result: { revision: Revision; graph: SoundGraph; history?: { undoDepth: number; redoDepth: number } | undefined },
+  ): void {
     authoritative = {
       ...authoritative,
       graph: result.graph,
       revision: result.revision,
     };
+    applyHistoryDepth(result.history);
     syncSelectionAndParameter();
     emit();
+  }
+
+  /** Same adoption for a document transaction result. */
+  function applyEditResult(
+    result: { revision: Revision; graph: SoundGraph; history?: { undoDepth: number; redoDepth: number } | undefined },
+  ): void {
+    applyCommandResult(result);
   }
 
   function setLocalNodePosition(nodeId: string, position: CanvasPoint): void {
     ephemeral = {
       ...ephemeral,
       localPositions: { ...ephemeral.localPositions, [nodeId]: position },
+      // An explicit placement (palette drop, paste, sample drop) is the user's
+      // intent: the untouched-layout auto-separation must not move it again
+      // (M2.5-10d-05).
+      pinnedNodeIds: ephemeral.pinnedNodeIds.includes(nodeId)
+        ? ephemeral.pinnedNodeIds
+        : [...ephemeral.pinnedNodeIds, nodeId],
       layoutDirty: true,
     };
   }
@@ -571,16 +757,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
       return;
     }
     try {
-      const committed = await client.commitEdit(session, {
+      const committed = await mutations.commitEdit(session, {
         operations: [{ type: "metadata.set", layout }],
         editId: nextCommandId("layout"),
         expectedGraphRevision: revision.graphRevision,
         expectedDefinitionRevision: revision.definitionRevision,
       });
-      authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+      applyEditResult({ revision: committed.revision, graph: committed.graph, history: committed.history });
       ephemeral = { ...ephemeral, layoutDirty: false };
       emit();
-    } catch {
+    } catch (error) {
+      // An unknown layout outcome must not be written to disk as if nothing
+      // happened; other layout failures stay best-effort.
+      if (error instanceof UnknownWriteOutcomeError) throw error;
       // Layout metadata is optional; keep the dirty flag so a later save persists it.
     }
   }
@@ -608,13 +797,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
     const merged = liveLayout({ ...serverLayout, ...ephemeral.localPositions }, graph);
     const bindings = prunedSampleBindings(graph);
     try {
-      const committed = await client.commitEdit(session, {
+      const committed = await mutations.commitEdit(session, {
         operations: [{ type: "metadata.set", layout: merged, sampleBindings: bindings }],
         editId: nextCommandId("metadata-repair"),
         expectedGraphRevision: revision.graphRevision,
         expectedDefinitionRevision: revision.definitionRevision,
       });
-      authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+      applyEditResult({ revision: committed.revision, graph: committed.graph, history: committed.history });
       ephemeral = { ...ephemeral, localPositions: merged, layoutDirty: false };
       emit();
     } catch {
@@ -624,8 +813,10 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   function resetSessionState(): void {
+    recoveryToken += 1;
     previewController.invalidate();
     eventSubscriber.reset();
+    historyDepth = { undoDepth: 0, redoDepth: 0 };
     authoritative = {
       ...authoritative,
       sessionId: null,
@@ -644,6 +835,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       localLockedIds: [],
       layoutDirty: false,
       lastWavSha: "",
+      undoDepth: 0,
+      redoDepth: 0,
+      syncState: "synced",
     };
     animation = {
       ...animation,
@@ -664,23 +858,185 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
-  async function resyncAfterConflict(): Promise<void> {
+  /** True when two revisions describe the same project state. */
+  function sameRevision(a: Revision | null | undefined, b: Revision | null | undefined): boolean {
+    return a !== null && a !== undefined && b !== null && b !== undefined
+      && a.graphId === b.graphId
+      && a.graphRevision === b.graphRevision
+      && a.definitionRevision === b.definitionRevision;
+  }
+
+  interface ConsistentSnapshot {
+    readonly graphPayload: GraphPayload;
+    readonly info: ProjectInfo;
+    readonly depth: { readonly undoDepth: number; readonly redoDepth: number };
+  }
+
+  /**
+   * Read one authoritative snapshot that is internally consistent (M2.5-10j-01).
+   *
+   * The graph, the document and the history depth come from separate reads. If
+   * another writer commits between them the revisions differ and the caller
+   * retries; a snapshot stitched from two revisions is never adopted.
+   */
+  async function readConsistentSnapshot(session: string): Promise<ConsistentSnapshot> {
+    const first = await client.graph(session);
+    const info = await client.project(session);
+    const second = await client.graph(session);
+    const depth = await client.history(session);
+    const third = await client.graph(session);
+    const snapshotGraph = (info.snapshot as {
+      readonly graph?: { readonly revision?: unknown };
+    } | undefined)?.graph;
+    const consistent = sameRevision(first.revision, info.revision)
+      && sameRevision(first.revision, second.revision)
+      && sameRevision(first.revision, third.revision)
+      && typeof snapshotGraph?.revision === "number"
+      && snapshotGraph.revision === first.revision.graphRevision;
+    if (!consistent) throw new Error(t("error.inconsistentSnapshot"));
+    const eventsOutcome = await eventSubscriber.pollOnce();
+    if (eventsOutcome.stale) throw new Error(t("error.inconsistentSnapshot"));
+    if (eventsOutcome.error !== undefined) throw eventsOutcome.error;
+    return { graphPayload: third, info, depth };
+  }
+
+  /**
+   * Apply one fully-read snapshot in a single step: graph, revision, document,
+   * history depth and the local canvas layout. Local positions of nodes that
+   * still exist are kept so unsaved dragging is not thrown away.
+   */
+  function adoptConsistentSnapshot(snapshot: ConsistentSnapshot): void {
+    const serverLayout = extractLayoutFromSnapshot(snapshot.info.snapshot);
+    const nodeIds = new Set(snapshot.graphPayload.graph.nodes.map((node) => node.id));
+    const merged: Record<string, CanvasPoint> = { ...serverLayout };
+    for (const [nodeId, point] of Object.entries(ephemeral.localPositions)) {
+      if (nodeIds.has(nodeId)) merged[nodeId] = point;
+    }
+    const layoutDirty = Object.entries(merged).some(([nodeId, point]) => {
+      const server = serverLayout[nodeId];
+      return server === undefined || server.x !== point.x || server.y !== point.y;
+    });
+    authoritative = {
+      ...authoritative,
+      sessionId: snapshot.info.sessionId,
+      revision: snapshot.graphPayload.revision,
+      graph: snapshot.graphPayload.graph,
+      modules: snapshot.graphPayload.modules.length > 0
+        ? snapshot.graphPayload.modules
+        : authoritative.modules,
+      projectPath: snapshot.info.path,
+    };
+    applyDocumentInfo(snapshot.info);
+    applyHistoryDepth(snapshot.depth);
+    ephemeral = {
+      ...ephemeral,
+      localPositions: merged,
+      pinnedNodeIds: ephemeral.pinnedNodeIds.filter((nodeId) => nodeIds.has(nodeId)),
+      localLockedIds: ephemeral.localLockedIds.filter((nodeId) => nodeIds.has(nodeId)),
+      layoutDirty,
+      definitionEditor: null,
+    };
+    syncSelectionAndParameter();
+    emit();
+  }
+
+  /**
+   * Adopt the authoritative state once, retrying when the reads race a writer.
+   * Returns false and records `outOfSync` when no consistent snapshot is
+   * available; callers decide the user-facing message.
+   */
+  async function resyncConfirmed(maxAttempts = 3): Promise<boolean> {
     const session = authoritative.sessionId;
-    if (session === null) return;
-    try {
-      const payload = await client.graph(session);
-      applyGraphPayload(payload);
-      await refreshEvents();
-      void refreshSamplesInternal();
-      ephemeral = { ...ephemeral, status: t("status.action.resynced") };
-    } catch (error) {
+    if (session === null) return false;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const snapshot = await readConsistentSnapshot(session);
+        if (authoritative.sessionId !== session) return false;
+        adoptConsistentSnapshot(snapshot);
+        return true;
+      } catch (error) {
+        if (authoritative.sessionId !== session) return false;
+        if (attempt === maxAttempts - 1) {
+          ephemeral = {
+            ...ephemeral,
+            error: t("error.outOfSyncDetail", { message: errorMessage(error) }),
+            status: t("status.action.outOfSync"),
+          };
+          emit();
+          return false;
+        }
+        await sleep(150 * (attempt + 1));
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Recover after a write whose outcome is unknown (M2.5-10j-01). The original
+   * write is never resent: the server state is read back and adopted, and the
+   * user is told that the operation result could not be confirmed. If the read
+   * fails, the controller enters `outOfSync`, keeps the local data and blocks
+   * further writes until a resync succeeds.
+   */
+  async function recoverUnknownWrite(): Promise<boolean> {
+    const session = authoritative.sessionId;
+    if (session === null) return false;
+    const token = ++recoveryToken;
+    ephemeral = {
+      ...ephemeral,
+      syncState: "recovering",
+      error: null,
+      status: t("status.action.confirming"),
+    };
+    emit();
+    const recovered = await resyncConfirmed();
+    if (token !== recoveryToken || authoritative.sessionId !== session) return false;
+    ephemeral = {
+      ...ephemeral,
+      syncState: recovered ? "synced" : "outOfSync",
+      error: recovered ? null : ephemeral.error,
+      status: recovered ? t("status.action.outcomeSynced") : t("status.action.outOfSync"),
+    };
+    emit();
+    return recovered;
+  }
+
+  /**
+   * Manual resync exposed to the UI ("重新同步"): re-read the authoritative
+   * state and clear `outOfSync` on success (M2.5-10j-01).
+   */
+  async function resyncProject(): Promise<void> {
+    if (busyDepth > 0) return;
+    await runAction(t("status.action.confirming"), async () => {
+      const recovered = await resyncConfirmed();
       ephemeral = {
         ...ephemeral,
-        error: t("error.resyncFailed", { message: errorMessage(error) }),
-        status: t("status.action.resyncFailed"),
+        syncState: recovered ? "synced" : "outOfSync",
+        error: recovered ? null : ephemeral.error,
+        status: recovered ? t("status.action.resynced") : t("status.action.outOfSync"),
       };
-    }
+      emit();
+    }, { write: false });
+  }
+
+  /**
+   * Adopt the server state after an explicit rejection (409, empty history).
+   * The write itself did not commit; the local snapshot may still be stale.
+   */
+  async function resyncAfterRejection(): Promise<boolean> {
+    const session = authoritative.sessionId;
+    if (session === null) return false;
+    const token = ++recoveryToken;
+    ephemeral = { ...ephemeral, syncState: "recovering" };
     emit();
+    const recovered = await resyncConfirmed();
+    if (token !== recoveryToken || authoritative.sessionId !== session) return false;
+    ephemeral = {
+      ...ephemeral,
+      syncState: recovered ? "synced" : "outOfSync",
+    };
+    emit();
+    return recovered;
   }
 
   async function refreshSamplesInternal(): Promise<void> {
@@ -688,6 +1044,21 @@ export function createStudioController(options: StudioControllerOptions): Studio
     if (session === null) return;
     try {
       const info = await client.project(session);
+      applyDocumentInfo(info);
+      emit();
+    } catch {
+      // Sample listing is best-effort; the editor keeps working without it.
+    }
+  }
+
+  /**
+   * Publish the document half of a project snapshot: definitions, definition
+   * layouts, sample bindings, assets. Used by the ordinary refresh and by the
+   * undo/redo path, so a history move restores the same document the server
+   * published (M2.5-10f-02).
+   */
+  function applyDocumentInfo(info: ProjectInfo): void {
+    {
       const rawSamples = info.samples as unknown;
       const container = (
         rawSamples !== null && typeof rawSamples === "object" && !Array.isArray(rawSamples)
@@ -724,7 +1095,11 @@ export function createStudioController(options: StudioControllerOptions): Studio
       }
       const rawDefinitions = ((info.snapshot as unknown as {
         readonly subgraphDefinitions?: readonly Record<string, unknown>[];
+        readonly definitionLayouts?: unknown;
       } | undefined)?.subgraphDefinitions ?? []);
+      const definitionLayouts = sanitizeDefinitionLayouts(
+        (info.snapshot as unknown as { readonly definitionLayouts?: unknown } | undefined)?.definitionLayouts,
+      );
       const definitions: SubgraphDefinitionSummary[] = rawDefinitions.map((definition) => ({
         id: String(definition["id"] ?? ""),
         version: String(definition["version"] ?? ""),
@@ -742,6 +1117,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       authoritative = {
         ...authoritative,
         subgraphDefinitions: definitions,
+        definitionLayouts,
         sampleBindings: bindings,
         samples: assets.map((sample) => ({
           assetId: String(sample["assetId"] ?? ""),
@@ -752,10 +1128,42 @@ export function createStudioController(options: StudioControllerOptions): Studio
           channels: typeof sample["channels"] === "number" ? sample["channels"] : null,
         })),
       };
-      emit();
-    } catch {
-      // Sample listing is best-effort; the editor keeps working without it.
     }
+  }
+
+  /**
+   * Adopt one undo/redo response: the graph and revision come from the server,
+   * the document half is re-read from the same session. Local canvas positions
+   * follow the restored project metadata so the canvas shows the restored layout.
+   */
+  async function adoptHistoryResult(result: { revision: Revision; graph: SoundGraph }): Promise<void> {
+    const session = authoritative.sessionId;
+    authoritative = { ...authoritative, revision: result.revision, graph: result.graph };
+    syncSelectionAndParameter();
+    if (session !== null) {
+      try {
+        const info = await client.project(session);
+        if (authoritative.sessionId !== session) return;
+        applyDocumentInfo(info);
+        ephemeral = {
+          ...ephemeral,
+          localPositions: extractLayoutFromSnapshot(info.snapshot as unknown),
+          layoutDirty: false,
+        };
+        emit();
+        return;
+      } catch {
+        // The graph half is restored but the document half is not confirmed.
+        // Read the whole state again instead of showing a half-restored project.
+        const recovered = await resyncConfirmed();
+        if (!recovered) {
+          ephemeral = { ...ephemeral, syncState: "outOfSync" };
+          emit();
+        }
+        return;
+      }
+    }
+    emit();
   }
 
   /** Read PCM16 WAV header facts without a decoder (works when AudioContext cannot decode). */
@@ -920,7 +1328,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       if (session === null) throw new Error(t("error.noSession"));
       // Flush custom dragged canvas layout into project metadata before writing to disk.
       await persistLayoutMetadata();
-      const saved = await client.save(session, { path: targetPath });
+      const saved = await mutations.save(session, { path: targetPath });
       authoritative = {
         ...authoritative,
         revision: saved.revision,
@@ -1018,6 +1426,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ...ephemeral,
       selectedNodeId: nodeId,
       selectedNodeIds: [nodeId],
+      selectedConnectionId: "",
       definitionEditor: pushEditorHistory(editor, {
         ...editor.graph,
         nodes: [...editor.graph.nodes, node],
@@ -1055,8 +1464,24 @@ export function createStudioController(options: StudioControllerOptions): Studio
     }
   }
 
-  function connectEditorPorts(from: Endpoint, to: Endpoint): void {
+  function deleteEditorConnection(connectionId: string): void {
     const editor = ephemeral.definitionEditor;
+    if (editor === null) return;
+    const graph = editor.graph;
+    if (!graph.connections.some((connection) => connection.id === connectionId)) return;
+    setEditorGraph({
+      ...graph,
+      connections: graph.connections.filter((connection) => connection.id !== connectionId),
+    });
+    ephemeral = {
+      ...ephemeral,
+      selectedConnectionId: "",
+      status: t("status.action.wireDeletedLocal"),
+    };
+    emit();
+  }
+
+  function connectEditorPorts(from: Endpoint, to: Endpoint): void {    const editor = ephemeral.definitionEditor;
     if (editor === null) return;
     const graph = editor.graph;
     const duplicate = graph.connections.some(
@@ -1149,6 +1574,13 @@ export function createStudioController(options: StudioControllerOptions): Studio
   }
 
   async function reportError(error: unknown): Promise<void> {
+    if (error instanceof StaleSessionResponseError) return;
+    if (error instanceof UnknownWriteOutcomeError) {
+      // The server may have committed the write: read the authoritative state
+      // back instead of showing a failure against a stale snapshot.
+      await recoverUnknownWrite();
+      return;
+    }
     if (error instanceof AneApiError) {
       if (error.status === 409 || error.code === "REVISION_CONFLICT") {
         ephemeral = {
@@ -1157,7 +1589,17 @@ export function createStudioController(options: StudioControllerOptions): Studio
           status: t("status.action.conflict"),
         };
         emit();
-        await resyncAfterConflict();
+        const recovered = await resyncAfterRejection();
+        if (recovered) {
+          ephemeral = { ...ephemeral, status: t("status.action.resynced") };
+        } else {
+          ephemeral = {
+            ...ephemeral,
+            error: t("error.outOfSyncDetail", { message: error.message }),
+            status: t("status.action.outOfSync"),
+          };
+        }
+        emit();
         return;
       }
       const pathSuffix = error.path === undefined ? "" : ` (${error.path})`;
@@ -1176,18 +1618,66 @@ export function createStudioController(options: StudioControllerOptions): Studio
     emit();
   }
 
-  async function runAction(label: string, action: () => Promise<void>): Promise<void> {
-    if (ephemeral.busy) return;
+  interface RunActionOptions {
+    /** Read-only actions keep working while the project is out of sync. */
+    readonly write?: boolean;
+    /** A project switch supersedes an in-flight action (M2.5-10j-01). */
+    readonly force?: boolean;
+  }
+
+  async function runAction(
+    label: string,
+    action: () => Promise<void>,
+    options: RunActionOptions = {},
+  ): Promise<void> {
+    const write = options.write !== false;
+    if (busyDepth > 0 && options.force !== true) return;
+    // A write built on a snapshot that is not confirmed by the server must not
+    // run: confirm the authoritative state first (M2.5-10j-01).
+    if (write && ephemeral.syncState !== "synced") {
+      ephemeral = { ...ephemeral, status: t("status.action.confirming") };
+      emit();
+      const recovered = ephemeral.syncState === "outOfSync"
+        ? await recoverUnknownWrite()
+        : await resyncConfirmed();
+      if (!recovered) {
+        ephemeral = {
+          ...ephemeral,
+          syncState: "outOfSync",
+          error: t("error.outOfSyncBlocked"),
+          status: t("status.action.outOfSync"),
+        };
+        emit();
+        return;
+      }
+      ephemeral = { ...ephemeral, syncState: "synced", status: label };
+      emit();
+    }
+    busyDepth += 1;
     ephemeral = { ...ephemeral, busy: true, error: null, status: label };
     emit();
     try {
       await action();
     } catch (error) {
-      await reportError(error);
+      if (error instanceof StaleSessionResponseError) {
+        // The user moved to another session; the old result is irrelevant.
+      } else {
+        await reportError(error);
+      }
     } finally {
-      ephemeral = { ...ephemeral, busy: false };
+      busyDepth = Math.max(0, busyDepth - 1);
+      ephemeral = { ...ephemeral, busy: busyDepth > 0 };
       emit();
     }
+  }
+
+  /** Open/create/reopen: supersede any in-flight write or recovery. */
+  async function runProjectSwitch(
+    label: string,
+    action: () => Promise<void>,
+  ): Promise<void> {
+    recoveryToken += 1;
+    await runAction(label, action, { force: true, write: false });
   }
 
   async function closeCurrentSession(): Promise<void> {
@@ -1202,6 +1692,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
   /** Opens a brand-new server project and mirrors the `createPlainProject` session wiring. */
   async function createProjectSession(request: CreateProjectRequest): Promise<ProjectSummary> {
+    recoveryToken += 1;
     previewController.invalidate();
     await closeCurrentSession();
     resetSessionState();
@@ -1251,32 +1742,45 @@ export function createStudioController(options: StudioControllerOptions): Studio
     await runAction(t("status.action.addingModule", { moduleId }), async () => {
       const session = authoritative.sessionId;
       const current = authoritative.graph;
+      const revision = authoritative.revision;
       if (session === null) throw new Error(t("error.noSession"));
-      if (current === null) throw new Error(t("error.noGraph"));
+      if (current === null || revision === null) throw new Error(t("error.noGraph"));
       const definition = moduleDefinitionById(moduleId);
       if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId }));
 
       const planned = planModuleAdd(definition, current);
       const layerId = targetLayerId();
-      const applied = await client.applyCommand(session, {
-        operations: withLayer(planned.operations, layerId),
-        commandId: nextCommandId("node-add"),
-        ...expectedRevisionBody(),
-      });
-      // Place the node before publishing the new graph so it renders at the drop point immediately.
       if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
-      applyCommandResult(applied);
-      if (position !== undefined) await persistLayoutMetadata();
+      // The node and its placement are one user action, so they travel in one
+      // document transaction: either both land or neither does (M2.5-10h).
+      const operations: DocumentEditOperation[] = [
+        graphApplyOperation(withLayer(planned.operations, layerId), revision, nextCommandId("node-add")),
+      ];
+      if (position !== undefined) {
+        operations.push({
+          type: "metadata.set",
+          layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]),
+        });
+      }
+      const committed = await mutations.commitEdit(session, {
+        operations,
+        editId: nextCommandId("node-add-edit"),
+        expectedGraphRevision: revision.graphRevision,
+        expectedDefinitionRevision: revision.definitionRevision,
+      });
+      applyEditResult(committed);
+      if (position !== undefined) ephemeral = { ...ephemeral, layoutDirty: false };
       animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
       await refreshEvents();
       ephemeral = {
         ...ephemeral,
         selectedNodeId: planned.nodeId,
         selectedNodeIds: [planned.nodeId],
+        selectedConnectionId: "",
         status: t("status.action.addedModule", {
           nodeId: planned.nodeId,
           note: planned.note,
-          rev: applied.revision.graphRevision,
+          rev: committed.revision.graphRevision,
         }),
       };
       syncSelectionAndParameter(false);
@@ -1374,6 +1878,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ...ephemeral,
         selectedNodeId: nodeId,
         selectedNodeIds: [nodeId],
+        selectedConnectionId: "",
         selectedParameterId: "",
       };
       syncSelectionAndParameter(false);
@@ -1391,6 +1896,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ...ephemeral,
         selectedNodeId: primary,
         selectedNodeIds: deduped,
+        selectedConnectionId: "",
         selectedParameterId: primary === ephemeral.selectedNodeId ? ephemeral.selectedParameterId : "",
       };
       syncSelectionAndParameter(false);
@@ -1407,6 +1913,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ...ephemeral,
         selectedNodeId: primary,
         selectedNodeIds: next,
+        selectedConnectionId: "",
         selectedParameterId: primary === ephemeral.selectedNodeId ? ephemeral.selectedParameterId : "",
       };
       syncSelectionAndParameter(false);
@@ -1419,20 +1926,69 @@ export function createStudioController(options: StudioControllerOptions): Studio
         ...ephemeral,
         selectedNodeId: primary,
         selectedNodeIds: ids,
+        selectedConnectionId: "",
       };
       syncSelectionAndParameter(false);
       emit();
     },
     clearSelection(): void {
-      if (ephemeral.selectedNodeIds.length === 0 && ephemeral.selectedNodeId === "") return;
+      if (ephemeral.selectedNodeIds.length === 0 && ephemeral.selectedNodeId === ""
+          && ephemeral.selectedConnectionId === "") return;
       ephemeral = {
         ...ephemeral,
+        selectedNodeId: "",
+        selectedNodeIds: [],
+        selectedConnectionId: "",
+        selectedParameterId: "",
+        paramInput: "",
+      };
+      emit();
+    },
+    selectConnection(connectionId: string): void {
+      if (connectionId === "") return;
+      if (ephemeral.selectedConnectionId === connectionId
+          && ephemeral.selectedNodeIds.length === 0) return;
+      ephemeral = {
+        ...ephemeral,
+        selectedConnectionId: connectionId,
         selectedNodeId: "",
         selectedNodeIds: [],
         selectedParameterId: "",
         paramInput: "",
       };
       emit();
+    },
+    async deleteConnection(connectionId: string): Promise<void> {
+      const target = connectionId !== "" ? connectionId : ephemeral.selectedConnectionId;
+      if (target === "") return;
+      if (editorState() !== null) {
+        deleteEditorConnection(target);
+        return;
+      }
+      await runAction(t("status.action.deletingWire"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+        const connection = current.connections.find((item) => item.id === target);
+        if (connection === undefined) {
+          ephemeral = { ...ephemeral, selectedConnectionId: "" };
+          emit();
+          return;
+        }
+        const applied = await mutations.applyCommand(session, {
+          operations: [connectionRemoveOperation(target)],
+          commandId: nextCommandId("connection-remove"),
+          ...expectedRevisionBody(),
+        });
+        applyCommandResult(applied);
+        ephemeral = {
+          ...ephemeral,
+          selectedConnectionId: "",
+          status: t("status.action.wireDeleted", { rev: applied.revision.graphRevision }),
+        };
+        emit();
+      });
     },
     selectParameter(parameterId: string): void {
       ephemeral = { ...ephemeral, selectedParameterId: parameterId };
@@ -1487,7 +2043,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (!autoStartProject) return;
         if (authoritative.sessionId !== null) return;
         const created = await createProjectSession({ graphId: "untitled", seed: 42 });
-        const operations: GraphOperation[] = [
+        const startupOperations: GraphOperation[] = [
           {
             type: "node.add",
             node: {
@@ -1500,27 +2056,33 @@ export function createStudioController(options: StudioControllerOptions): Studio
           },
           { type: "output.set", output: { nodeId: "sine-1", portId: "audioOut" } },
         ];
-        const applied = await client.applyCommand(created.sessionId, {
-          operations,
-          commandId: nextCommandId("startup"),
-          expectedRevision: created.revision.graphRevision,
+        // The starter project is the session baseline, not a user operation:
+        // recordHistory:false keeps both sides at depth 0 (M2.5-10h).
+        const committed = await mutations.commitEdit(created.sessionId, {
+          operations: [
+            graphApplyOperation(startupOperations, created.revision, nextCommandId("startup")),
+            { type: "metadata.set", layout: { "sine-1": { x: 280, y: 240 } } },
+          ],
+          editId: nextCommandId("startup-edit"),
+          expectedGraphRevision: created.revision.graphRevision,
+          expectedDefinitionRevision: created.revision.definitionRevision,
+          recordHistory: false,
         });
         setLocalNodePosition("sine-1", { x: 280, y: 240 });
-        applyCommandResult(applied);
-        await persistLayoutMetadata();
+        applyEditResult(committed);
+        ephemeral = { ...ephemeral, layoutDirty: false };
         await refreshEvents();
         await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
-          status: t("status.action.createdPlain", { rev: applied.revision.graphRevision }),
+          status: t("status.action.createdPlain", { rev: committed.revision.graphRevision }),
         };
         emit();
       });
     },
     async createPlainProject(): Promise<void> {
-      await runAction(t("status.action.creatingPlain"), async () => {
+      await runProjectSwitch(t("status.action.creatingPlain"), async () => {
         const created = await createProjectSession({ graphId: "migration-plain", seed: 42 });
-
         const operations: GraphOperation[] = [
           {
             type: "node.add",
@@ -1552,26 +2114,27 @@ export function createStudioController(options: StudioControllerOptions): Studio
           },
           { type: "output.set", output: { nodeId: "amp", portId: "audioOut" } },
         ];
-
-        const applied = await client.applyCommand(created.sessionId, {
-          operations,
-          commandId: nextCommandId("new-plain"),
-          expectedRevision: created.revision.graphRevision,
+        const committed = await mutations.commitEdit(created.sessionId, {
+          operations: [graphApplyOperation(operations, created.revision, nextCommandId("new-plain"))],
+          editId: nextCommandId("new-plain-edit"),
+          expectedGraphRevision: created.revision.graphRevision,
+          expectedDefinitionRevision: created.revision.definitionRevision,
+          recordHistory: false,
         });
-        applyCommandResult(applied);
+        applyEditResult(committed);
         const payload = await client.graph(created.sessionId);
         applyGraphPayload(payload);
         resetHistory(payload.graph);
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
-          status: t("status.action.createdPlain", { rev: applied.revision.graphRevision }),
+          status: t("status.action.createdPlain", { rev: committed.revision.graphRevision }),
         };
         emit();
       });
     },
     async openProjectPath(path: string, reopened = false): Promise<void> {
-      await runAction(t("status.action.opening", { path }), () => openPathInternal(path, reopened));
+      await runProjectSwitch(t("status.action.opening", { path }), () => openPathInternal(path, reopened));
     },
     async saveProject(pathOverride?: string): Promise<void> {
       const target = pathOverride ?? authoritative.projectPath;
@@ -1617,8 +2180,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
         return true;
       }
     },
+    resyncProject,
     async reopenProject(): Promise<void> {
-      await runAction(t("status.action.reopening"), async () => {
+      await runProjectSwitch(t("status.action.reopening"), async () => {
         if (authoritative.sessionId === null) throw new Error(t("error.needSaveBeforeReopen"));
         const targetPath = authoritative.projectPath ?? PLAIN_PROJECT_PATH;
         await openPathInternal(targetPath, true);
@@ -1683,7 +2247,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("note.autoConnectTarget", { nodeId: to.nodeId, portId: to.portId }), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations,
           commandId: nextCommandId("connection-add"),
           expectedRevision: current.revision,
@@ -1731,7 +2295,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }
       }
       await runAction(t("note.autoSetOutput"), async () => {
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "output.set", output: source }],
           commandId: nextCommandId("output-set"),
           expectedRevision: current.revision,
@@ -1757,8 +2321,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.deleting"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
+        if (current === null || revision === null) throw new Error(t("error.noGraph"));
 
         const unlockedIds = targetIds.filter((id) => {
           const node = current.nodes.find((item) => item.id === id);
@@ -1770,34 +2335,44 @@ export function createStudioController(options: StudioControllerOptions): Studio
           return;
         }
 
-        const operations: GraphOperation[] = unlockedIds.map((nodeId) => ({
-          type: "node.remove",
-          nodeId,
-        }));
-        const applied = await client.applyCommand(session, {
+        const removed = new Set(unlockedIds);
+        const remainingNodes = current.nodes.filter((node) => !removed.has(node.id));
+        const remainingGraph = { ...current, nodes: remainingNodes } as SoundGraph;
+        const operations: DocumentEditOperation[] = [
+          graphApplyOperation(
+            unlockedIds.map((nodeId) => ({ type: "node.remove", nodeId }) as GraphOperation),
+            revision,
+            nextCommandId("node-remove"),
+          ),
+          {
+            type: "metadata.set",
+            layout: layoutForNodeIds(remainingNodes.map((node) => node.id)),
+            sampleBindings: prunedSampleBindings(remainingGraph),
+          },
+        ];
+        const committed = await mutations.commitEdit(session, {
           operations,
-          commandId: nextCommandId("node-remove"),
-          ...expectedRevisionBody(),
+          editId: nextCommandId("node-remove-edit"),
+          expectedGraphRevision: revision.graphRevision,
+          expectedDefinitionRevision: revision.definitionRevision,
         });
 
         const nextPositions = { ...ephemeral.localPositions };
-        for (const id of unlockedIds) {
-          delete nextPositions[id];
-        }
+        for (const id of unlockedIds) delete nextPositions[id];
         ephemeral = {
           ...ephemeral,
           localPositions: nextPositions,
-          selectedNodeIds: ephemeral.selectedNodeIds.filter((id) => !unlockedIds.includes(id)),
-          selectedNodeId: unlockedIds.includes(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
+          layoutDirty: false,
+          selectedNodeIds: ephemeral.selectedNodeIds.filter((id) => !removed.has(id)),
+          selectedNodeId: removed.has(ephemeral.selectedNodeId) ? "" : ephemeral.selectedNodeId,
         };
-        applyCommandResult(applied);
-        await repairLayoutMetadata();
+        applyEditResult(committed);
         await refreshEvents();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.deleted", {
             count: unlockedIds.length,
-            rev: applied.revision.graphRevision,
+            rev: committed.revision.graphRevision,
           }),
         };
         emit();
@@ -1836,7 +2411,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           locked,
         }));
         try {
-          const applied = await client.applyCommand(session, {
+          const applied = await mutations.applyCommand(session, {
             operations,
             commandId: nextCommandId("node-lock"),
             ...expectedRevisionBody(),
@@ -1934,7 +2509,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         );
         if (plan === null) return;
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: plan.operations as unknown as readonly GraphOperation[],
           commandId: nextCommandId("paste"),
           ...expectedRevisionBody(),
@@ -1991,7 +2566,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           );
         }
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value }],
           commandId: nextCommandId("parameter-set"),
           ...expectedRevisionBody(),
@@ -2043,7 +2618,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           paramInput: String(value),
         };
 
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value }],
           commandId: nextCommandId("parameter-set"),
           ...expectedRevisionBody(),
@@ -2088,37 +2663,39 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
         return;
       }
-      const previous = undoStack[undoStack.length - 1];
-      if (previous === undefined) {
+      if (historyDepth.undoDepth === 0) {
         ephemeral = { ...ephemeral, error: null, status: t("status.nothingToUndo") };
         emit();
         return;
       }
       await runAction(t("status.action.undoing"), async () => {
         const session = authoritative.sessionId;
-        const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
-        const operations = diffGraphOperations(current, previous);
-        historyOperation = true;
         try {
-          if (operations.length > 0) {
-            const applied = await client.applyCommand(session, {
-              operations,
-              commandId: nextCommandId("undo"),
-              ...expectedRevisionBody(),
-            });
-            applyCommandResult(applied);
+          const undone = await mutations.undo(session, revision === null ? undefined : {
+            expectedGraphRevision: revision.graphRevision,
+            expectedDefinitionRevision: revision.definitionRevision,
+          });
+          applyHistoryDepth(undone.history);
+          await adoptHistoryResult(undone);
+        } catch (error) {
+          if (error instanceof AneApiError
+              && (error.code === "NOT_FOUND" || error.code === "REVISION_CONFLICT")) {
+            await resyncAfterRejection();
+            ephemeral = {
+              ...ephemeral,
+              error: null,
+              status: error.code === "NOT_FOUND"
+                ? t("status.nothingToUndo")
+                : t("status.action.historyConflict"),
+            };
+            emit();
+            return;
           }
-          undoStack.pop();
-          redoStack.push(current);
-          if (redoStack.length > MAX_HISTORY) redoStack.shift();
-        } finally {
-          historyOperation = false;
+          throw error;
         }
-        await repairLayoutMetadata();
         await refreshEvents();
-        await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.undone", { rev: authoritative.revision?.graphRevision ?? 0 }),
@@ -2150,37 +2727,39 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
         return;
       }
-      const target = redoStack[redoStack.length - 1];
-      if (target === undefined) {
+      if (historyDepth.redoDepth === 0) {
         ephemeral = { ...ephemeral, error: null, status: t("status.nothingToRedo") };
         emit();
         return;
       }
       await runAction(t("status.action.redoing"), async () => {
         const session = authoritative.sessionId;
-        const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
-        const operations = diffGraphOperations(current, target);
-        historyOperation = true;
         try {
-          if (operations.length > 0) {
-            const applied = await client.applyCommand(session, {
-              operations,
-              commandId: nextCommandId("redo"),
-              ...expectedRevisionBody(),
-            });
-            applyCommandResult(applied);
+          const redone = await mutations.redo(session, revision === null ? undefined : {
+            expectedGraphRevision: revision.graphRevision,
+            expectedDefinitionRevision: revision.definitionRevision,
+          });
+          applyHistoryDepth(redone.history);
+          await adoptHistoryResult(redone);
+        } catch (error) {
+          if (error instanceof AneApiError
+              && (error.code === "NOT_FOUND" || error.code === "REVISION_CONFLICT")) {
+            await resyncAfterRejection();
+            ephemeral = {
+              ...ephemeral,
+              error: null,
+              status: error.code === "NOT_FOUND"
+                ? t("status.nothingToRedo")
+                : t("status.action.historyConflict"),
+            };
+            emit();
+            return;
           }
-          redoStack.pop();
-          undoStack.push(current);
-          if (undoStack.length > MAX_HISTORY) undoStack.shift();
-        } finally {
-          historyOperation = false;
+          throw error;
         }
-        await repairLayoutMetadata();
         await refreshEvents();
-        await refreshSamplesInternal();
         ephemeral = {
           ...ephemeral,
           status: t("status.action.redone", { rev: authoritative.revision?.graphRevision ?? 0 }),
@@ -2217,7 +2796,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           return;
         }
         try {
-          const committed = await client.commitEdit(session, {
+          const committed = await mutations.commitEdit(session, {
             operations: [{
               type: "asset.put",
               asset: { assetId, bytes: base64Bytes, name: file.name, mimeType: "audio/wav" },
@@ -2226,7 +2805,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
             expectedGraphRevision: rev.graphRevision,
             expectedDefinitionRevision: rev.definitionRevision,
           });
-          authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+          applyEditResult({ revision: committed.revision, graph: committed.graph, history: committed.history });
         } catch (error) {
           await reportError(error);
           return;
@@ -2255,8 +2834,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("samples.addedAsNode"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
+        if (current === null || revision === null) throw new Error(t("error.noGraph"));
         const sampleDef = moduleDefinitionById("anae.sample-player");
         const sample = authoritative.samples.find((item) => item.assetId === assetId);
         if (sampleDef === undefined) {
@@ -2266,14 +2846,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
 
         const planned = planModuleAdd(sampleDef, current);
         const layerId = targetLayerId();
-        const applied = await client.applyCommand(session, {
-          operations: withLayer(planned.operations, layerId),
-          commandId: nextCommandId("sample-player-node"),
-          ...expectedRevisionBody(),
-        });
         if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
-        applyCommandResult(applied);
-
         const decoded = decodedFactsByAsset.get(assetId);
         const binding: ProjectSampleBinding = decoded !== undefined
           ? {
@@ -2290,45 +2863,32 @@ export function createStudioController(options: StudioControllerOptions): Studio
               durationSeconds: sample.durationSeconds ?? 1,
               channels: sample.channels ?? 1,
             };
-        const rev = authoritative.revision;
-        if (rev !== null) {
-          try {
-            const committed = await client.commitEdit(session, {
-              operations: [
-                {
-                  type: "metadata.set",
-                  sampleBindings: {
-                    ...prunedSampleBindings(authoritative.graph),
-                    [planned.nodeId]: binding,
-                  },
-                },
-              ],
-              editId: nextCommandId("sample-binding"),
-              expectedGraphRevision: rev.graphRevision,
-              expectedDefinitionRevision: rev.definitionRevision,
-            });
-            authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-          } catch (error) {
-            try {
-              const rolled = await client.applyCommand(session, {
-                operations: [{ type: "node.remove", nodeId: planned.nodeId }],
-                commandId: nextCommandId("sample-binding-rollback"),
-                ...expectedRevisionBody(),
-              });
-              applyCommandResult(rolled);
-            } catch {
-              // Rollback is best-effort.
-            }
-            throw error;
-          }
-        }
-
-        if (position !== undefined) await persistLayoutMetadata();
+        // Node, sample binding and placement are one atomic transaction, so a
+        // rejected binding cannot leave a half-created sample player behind.
+        const operations: DocumentEditOperation[] = [
+          graphApplyOperation(withLayer(planned.operations, layerId), revision, nextCommandId("sample-player-node")),
+          {
+            type: "metadata.set",
+            sampleBindings: { ...prunedSampleBindings(current), [planned.nodeId]: binding },
+            ...(position === undefined
+              ? {}
+              : { layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]) }),
+          },
+        ];
+        const committed = await mutations.commitEdit(session, {
+          operations,
+          editId: nextCommandId("sample-player-edit"),
+          expectedGraphRevision: revision.graphRevision,
+          expectedDefinitionRevision: revision.definitionRevision,
+        });
+        applyEditResult(committed);
+        if (position !== undefined) ephemeral = { ...ephemeral, layoutDirty: false };
         animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
         ephemeral = {
           ...ephemeral,
           selectedNodeId: planned.nodeId,
           selectedNodeIds: [planned.nodeId],
+          selectedConnectionId: "",
           status: t("samples.addedAsNode"),
         };
         emit();
@@ -2379,7 +2939,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           counter += 1;
           eventId = `${base}-${counter}`;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [
             { type: "timeline.add", event: {
               id: eventId,
@@ -2401,7 +2961,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.deleting"), async () => {
         const session = authoritative.sessionId;
         if (session === null) throw new Error(t("error.noSession"));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "timeline.remove", eventId }],
           commandId: nextCommandId("timeline-remove"),
           ...expectedRevisionBody(),
@@ -2427,7 +2987,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           counter += 1;
           layerId = `${slug}-${counter}`;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "layer.add", layer: { id: layerId, name: label, locked: false } }],
           commandId: nextCommandId("layer-add"),
           ...expectedRevisionBody(),
@@ -2460,7 +3020,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           emit();
           return;
         }
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations,
           commandId: nextCommandId("node-layer"),
           ...expectedRevisionBody(),
@@ -2484,7 +3044,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (session === null) throw new Error(t("error.noSession"));
         const layer = authoritative.graph?.layers.find((item) => item.id === layerId);
         if (layer === undefined) throw new Error(t("error.notFound", { name: layerId }));
-        const applied = await client.applyCommand(session, {
+        const applied = await mutations.applyCommand(session, {
           operations: [{ type: "layer.lock.set", layerId, locked }],
           commandId: nextCommandId("layer-lock"),
           ...expectedRevisionBody(),
@@ -2516,8 +3076,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.creatingSubgraph"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
+        if (current === null || revision === null) throw new Error(t("error.noGraph"));
         const selectedIds = ephemeral.selectedNodeIds;
         if (selectedIds.length === 0) throw new Error(t("error.noSelection"));
         const label = name.trim();
@@ -2560,28 +3121,31 @@ export function createStudioController(options: StudioControllerOptions): Studio
           throw new Error(wrapped.error.message);
         }
         const { definition, operations, callNodeId } = wrapped.value;
-        const rev = authoritative.revision;
-        if (rev === null) throw new Error(t("error.noGraph"));
-
-        const committed = await client.commitEdit(session, {
-          operations: [{ type: "definition.put", definition } as never],
-          editId: nextCommandId("subgraph-put"),
-          expectedGraphRevision: rev.graphRevision,
-          expectedDefinitionRevision: rev.definitionRevision,
-        });
-        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-
-        // Replace the selection with the wrapped call node.
         const graphOps = operations as unknown as GraphOperation[];
+        const removed = new Set(selectedIds);
+        const remainingNodes = current.nodes.filter((node) => !removed.has(node.id));
+        const remainingGraph = { ...current, nodes: remainingNodes } as SoundGraph;
+        const transaction: DocumentEditOperation[] = [
+          { type: "definition.put", definition } as unknown as DocumentEditOperation,
+        ];
         if (graphOps.length > 0) {
-          const applied = await client.applyCommand(session, {
-            operations: graphOps,
-            commandId: nextCommandId("subgraph-wrap"),
-            ...expectedRevisionBody(),
-          });
-          applyCommandResult(applied);
+          transaction.push(graphApplyOperation(graphOps, revision, nextCommandId("subgraph-wrap")));
         }
-        await repairLayoutMetadata();
+        transaction.push({
+          type: "metadata.set",
+          layout: layoutForNodeIds([...remainingNodes.map((node) => node.id), callNodeId]),
+          sampleBindings: prunedSampleBindings(remainingGraph),
+        });
+        const committed = await mutations.commitEdit(session, {
+          operations: transaction,
+          editId: nextCommandId("subgraph-wrap-edit"),
+          expectedGraphRevision: revision.graphRevision,
+          expectedDefinitionRevision: revision.definitionRevision,
+        });
+        const nextPositions = { ...ephemeral.localPositions };
+        for (const removedId of selectedIds) delete nextPositions[removedId];
+        ephemeral = { ...ephemeral, localPositions: nextPositions, layoutDirty: false };
+        applyEditResult(committed);
         await refreshModules();
         await refreshEvents();
         await refreshSamplesInternal();
@@ -2598,25 +3162,37 @@ export function createStudioController(options: StudioControllerOptions): Studio
       await runAction(t("status.action.insertingSubgraph"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
+        const revision = authoritative.revision;
         if (session === null) throw new Error(t("error.noSession"));
-        if (current === null) throw new Error(t("error.noGraph"));
+        if (current === null || revision === null) throw new Error(t("error.noGraph"));
         const definition = moduleDefinitionById(id, version);
         if (definition === undefined) throw new Error(t("error.moduleMissing", { moduleId: id }));
         const planned = planModuleAdd(definition, current);
         const layerId = targetLayerId();
-        const applied = await client.applyCommand(session, {
-          operations: withLayer(planned.operations, layerId),
-          commandId: nextCommandId("subgraph-call"),
-          ...expectedRevisionBody(),
-        });
         if (position !== undefined) setLocalNodePosition(planned.nodeId, position);
-        applyCommandResult(applied);
-        if (position !== undefined) await persistLayoutMetadata();
+        const operations: DocumentEditOperation[] = [
+          graphApplyOperation(withLayer(planned.operations, layerId), revision, nextCommandId("subgraph-call")),
+        ];
+        if (position !== undefined) {
+          operations.push({
+            type: "metadata.set",
+            layout: layoutForNodeIds([...current.nodes.map((node) => node.id), planned.nodeId]),
+          });
+        }
+        const committed = await mutations.commitEdit(session, {
+          operations,
+          editId: nextCommandId("subgraph-call-edit"),
+          expectedGraphRevision: revision.graphRevision,
+          expectedDefinitionRevision: revision.definitionRevision,
+        });
+        applyEditResult(committed);
+        if (position !== undefined) ephemeral = { ...ephemeral, layoutDirty: false };
         animation = { ...animation, highlightedNodeIds: [planned.nodeId] };
         ephemeral = {
           ...ephemeral,
           selectedNodeId: planned.nodeId,
           selectedNodeIds: [planned.nodeId],
+          selectedConnectionId: "",
           status: t("status.action.subgraphInserted", { nodeId: planned.nodeId }),
         };
         emit();
@@ -2633,7 +3209,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (rev === null) throw new Error(t("error.noGraph"));
         let committed;
         try {
-          committed = await client.commitEdit(session, {
+          committed = await mutations.commitEdit(session, {
             operations: [{ type: "definition.remove", id, version }],
             editId: nextCommandId("subgraph-remove"),
             expectedGraphRevision: rev.graphRevision,
@@ -2651,7 +3227,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }
           throw error;
         }
-        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
+        applyEditResult({ revision: committed.revision, graph: committed.graph, history: committed.history });
         await refreshModules();
         await refreshEvents();
         await refreshSamplesInternal();
@@ -2754,7 +3330,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           }),
         };
         emit();
-      });
+      }, { write: false });
     },
     async openDefinitionEditor(id: string, version: string): Promise<void> {
       await runAction(t("status.action.openingDefinition"), async () => {
@@ -2769,8 +3345,14 @@ export function createStudioController(options: StudioControllerOptions): Studio
         );
         if (found === undefined) throw new Error(t("error.definitionNotFound", { id, version }));
         const graph = definitionToGraph(found as never) as unknown as SoundGraph;
-        // Internal canvas starts with a readable, non-overlapping arrangement
-        // (the shared grid helper spaces nodes closer than the card width).
+        // A saved layout for this exact definition version wins; only nodes it
+        // does not mention fall back to the readable, non-overlapping grid.
+        const savedLayout = layoutForDefinition(
+          sanitizeDefinitionLayouts((info.snapshot as unknown as {
+            readonly definitionLayouts?: unknown;
+          } | undefined)?.definitionLayouts),
+          { id, version },
+        ) ?? {};
         const positions: Record<string, CanvasPoint> = {};
         let column = 0;
         let row = 0;
@@ -2782,7 +3364,19 @@ export function createStudioController(options: StudioControllerOptions): Studio
             row += 1;
           }
         };
-        for (const node of graph.nodes) place(node.id);
+        for (const node of graph.nodes) {
+          const saved = savedLayout[node.id];
+          if (saved !== undefined) {
+            positions[node.id] = { x: saved.x, y: saved.y };
+            column += 1;
+            if (column >= 3) {
+              column = 0;
+              row += 1;
+            }
+          } else {
+            place(node.id);
+          }
+        }
         place('$output');
         const slots: Record<string, string> = {};
         const samples = Array.isArray(found["samples"]) ? found["samples"] : [];
@@ -2813,7 +3407,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         };
         syncSelectionAndParameter();
         emit();
-      });
+      }, { write: false });
     },
     closeDefinitionEditor(): void {
       if (ephemeral.definitionEditor === null) return;
@@ -2851,21 +3445,46 @@ export function createStudioController(options: StudioControllerOptions): Studio
         });
         if (!saved.ok) throw new Error(saved.error.message);
         const { nextDefinition, plan } = saved.value;
-        const committed = await client.commitEdit(session, {
-          operations: [{ type: "definition.put", definition: nextDefinition } as never],
+        // Persist the inner canvas layout with the definition it belongs to: the
+        // saved version's key only, and only local node ids that version has
+        // (`$output` is a UI terminal, not a definition node). Both operations
+        // ride one atomic edit, so a rejected layout cannot leave a saved
+        // definition without its layout.
+        const savedNodeIds = new Set(nextDefinition.nodes.map((node) => node.id));
+        const savedPositions: Record<string, CanvasPoint> = {};
+        for (const [nodeId, point] of Object.entries(editor.positions)) {
+          if (savedNodeIds.has(nodeId)) savedPositions[nodeId] = { x: point.x, y: point.y };
+        }
+        const definitionLayouts = layoutAfterSave(
+          authoritative.definitionLayouts,
+          { id: nextDefinition.id, version: nextDefinition.version },
+          savedPositions,
+        );
+        const upgradeOperations = plan.operations as unknown as GraphOperation[];
+        const saveOperations: DocumentEditOperation[] = [
+          { type: "definition.put", definition: nextDefinition } as unknown as DocumentEditOperation,
+          { type: "metadata.set", definitionLayouts } as unknown as DocumentEditOperation,
+        ];
+        if (upgradeOperations.length > 0) {
+          saveOperations.push(
+            graphApplyOperation(upgradeOperations, revision, nextCommandId("definition-upgrade")),
+          );
+        }
+        // The new version, its layout and every call upgrade are one atomic
+        // transaction: a rejected layout cannot leave a half-upgraded project.
+        const committed = await mutations.commitEdit(session, {
+          operations: saveOperations,
           editId: nextCommandId("definition-save"),
           expectedGraphRevision: revision.graphRevision,
           expectedDefinitionRevision: revision.definitionRevision,
         });
-        authoritative = { ...authoritative, revision: committed.revision, graph: committed.graph };
-        if (plan.operations.length > 0) {
-          const applied = await client.applyCommand(session, {
-            operations: plan.operations as unknown as GraphOperation[],
-            commandId: nextCommandId("definition-upgrade"),
-            ...expectedRevisionBody(),
-          });
-          applyCommandResult(applied);
-        }
+        authoritative = {
+          ...authoritative,
+          revision: committed.revision,
+          graph: committed.graph,
+          definitionLayouts,
+        };
+        applyHistoryDepth(committed.history);
         ephemeral = {
           ...ephemeral,
           definitionEditor: null,
@@ -2873,7 +3492,6 @@ export function createStudioController(options: StudioControllerOptions): Studio
           selectedNodeIds: [],
           localLockedIds: [],
         };
-        await repairLayoutMetadata();
         await refreshModules();
         await refreshEvents();
         await refreshSamplesInternal();

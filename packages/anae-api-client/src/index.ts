@@ -178,6 +178,12 @@ export interface CanvasPoint {
 
 export type LayoutMap = Readonly<Record<Id, CanvasPoint>>;
 
+/**
+ * Per-definition-version internal node layouts, keyed `"definitionId@version"`
+ * (the approved v4 `definitionLayouts` field, M2-R-14c/10a).
+ */
+export type DefinitionLayoutMap = Readonly<Record<string, Readonly<Record<Id, CanvasPoint>>>>;
+
 export interface DefinitionReference {
   readonly id: Id;
   readonly version: string;
@@ -237,6 +243,8 @@ export type DocumentEditOperation =
       readonly layout?: LayoutMap;
       readonly nodeNames?: Readonly<Record<Id, string>>;
       readonly sampleBindings?: Readonly<Record<Id, SampleBinding>>;
+      /** Approved v4 field: internal node layouts per `definitionId@version`. */
+      readonly definitionLayouts?: DefinitionLayoutMap;
     };
 
 export type CommitEditOperation = DocumentEditOperation | GraphOperation;
@@ -245,6 +253,8 @@ export interface ApplyCommandRequest {
   readonly operations: readonly GraphOperation[];
   readonly commandId?: string;
   readonly expectedRevision?: number;
+  /** Session-initialisation writes can skip the undo history (M2.5-10h). */
+  readonly recordHistory?: boolean;
 }
 
 export interface CommitEditRequest {
@@ -252,6 +262,8 @@ export interface CommitEditRequest {
   readonly editId?: string;
   readonly expectedGraphRevision?: number;
   readonly expectedDefinitionRevision?: number;
+  /** Session-initialisation writes can skip the undo history (M2.5-10h). */
+  readonly recordHistory?: boolean;
 }
 
 export interface SaveRequest {
@@ -332,6 +344,8 @@ export interface CommandResult {
   readonly revision: Revision;
   readonly graph: SoundGraph;
   readonly replayed: boolean;
+  /** Usable history depth after this command (M2.5-10h). */
+  readonly history?: HistoryResult;
 }
 
 /** `POST /projects/{sid}/edits` result (definitions + receipt kept opaque here). */
@@ -341,13 +355,29 @@ export interface CommitEditResult {
   readonly definitions: readonly unknown[];
   readonly receipt: unknown;
   readonly replayed: boolean;
+  /** Usable history depth after this edit (M2.5-10h). */
+  readonly history?: HistoryResult;
 }
 
-/** `POST /projects/{sid}/undo` result. */
+/** `POST /projects/{sid}/undo` and `/redo` result. */
 export interface UndoResult {
   readonly revision: Revision;
   readonly graph: SoundGraph;
   readonly receipt: unknown;
+  /** Usable history depth after the move (M2.5-10h). */
+  readonly history?: HistoryResult;
+}
+
+/** Revision expectations for `/undo` and `/redo` (M2.5-10h). */
+export interface HistoryExpectations {
+  readonly expectedGraphRevision?: number;
+  readonly expectedDefinitionRevision?: number;
+}
+
+/** `GET /projects/{sid}/history` result: how many history moves are possible. */
+export interface HistoryResult {
+  readonly undoDepth: number;
+  readonly redoDepth: number;
 }
 
 /** `POST /projects/{sid}/save` result; `revision` is the revision written. */
@@ -610,7 +640,11 @@ export interface AneApiClient {
   events(sessionId: string, after?: number): Promise<EventsPage>;
   applyCommand(sessionId: string, request: ApplyCommandRequest): Promise<CommandResult>;
   commitEdit(sessionId: string, request: CommitEditRequest): Promise<CommitEditResult>;
-  undo(sessionId: string): Promise<UndoResult>;
+  undo(sessionId: string, expectations?: HistoryExpectations): Promise<UndoResult>;
+  /** Re-apply the last undone operation (M2.5-10f-02). */
+  redo(sessionId: string, expectations?: HistoryExpectations): Promise<UndoResult>;
+  /** Usable undo/redo depth of one session. */
+  history(sessionId: string): Promise<HistoryResult>;
   save(sessionId: string, request: SaveRequest | string): Promise<SaveResult>;
   renderWav(sessionId: string, options?: RenderOptions): Promise<RenderedWav>;
   previewWav(sessionId: string, options?: PreviewOptions): Promise<RenderedWav>;
@@ -800,13 +834,25 @@ export function createAneApiClient(options: AneApiClientOptions = {}): AneApiCli
     return body;
   }
 
-  function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
+  function expectationsBody(expectations: HistoryExpectations): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (expectations.expectedGraphRevision !== undefined) {
+    body.expectedGraphRevision = expectations.expectedGraphRevision;
+  }
+  if (expectations.expectedDefinitionRevision !== undefined) {
+    body.expectedDefinitionRevision = expectations.expectedDefinitionRevision;
+  }
+  return body;
+}
+
+function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
     if (!isRecord(request) || !Array.isArray(request.operations) || request.operations.length === 0) {
       throw new TypeError("applyCommand needs a non-empty operations array.");
     }
     const body: Record<string, unknown> = { operations: request.operations };
     if (request.commandId !== undefined) body["commandId"] = request.commandId;
     if (request.expectedRevision !== undefined) body["expectedRevision"] = request.expectedRevision;
+    if (request.recordHistory === false) body["recordHistory"] = false;
     return body;
   }
 
@@ -818,6 +864,7 @@ export function createAneApiClient(options: AneApiClientOptions = {}): AneApiCli
     if (request.editId !== undefined) body["editId"] = request.editId;
     if (request.expectedGraphRevision !== undefined) body["expectedGraphRevision"] = request.expectedGraphRevision;
     if (request.expectedDefinitionRevision !== undefined) body["expectedDefinitionRevision"] = request.expectedDefinitionRevision;
+    if (request.recordHistory === false) body["recordHistory"] = false;
     return body;
   }
 
@@ -964,11 +1011,33 @@ export function createAneApiClient(options: AneApiClientOptions = {}): AneApiCli
       return payload as unknown as CommitEditResult;
     },
 
-    async undo(sessionId: string): Promise<UndoResult> {
-      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/undo`, { method: "POST" });
+    async undo(sessionId: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/undo`, {
+        method: "POST",
+        body: expectations === undefined ? undefined : expectationsBody(expectations),
+      });
       const payload = expectRecord(value, "undo");
       if (!isRevision(payload["revision"])) throw protocolFailure("Malformed undo response: missing revision.");
       return payload as unknown as UndoResult;
+    },
+
+    async redo(sessionId: string, expectations?: HistoryExpectations): Promise<UndoResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/redo`, {
+        method: "POST",
+        body: expectations === undefined ? undefined : expectationsBody(expectations),
+      });
+      const payload = expectRecord(value, "redo");
+      if (!isRevision(payload["revision"])) throw protocolFailure("Malformed redo response: missing revision.");
+      return payload as unknown as UndoResult;
+    },
+
+    async history(sessionId: string): Promise<HistoryResult> {
+      const value = await requestValue<unknown>(`${sessionPath(sessionId)}/history`, { method: "GET" });
+      const payload = expectRecord(value, "history");
+      if (typeof payload["undoDepth"] !== "number" || typeof payload["redoDepth"] !== "number") {
+        throw protocolFailure("Malformed history response: missing depth fields.");
+      }
+      return payload as unknown as HistoryResult;
     },
 
     async save(sessionId: string, request: SaveRequest | string): Promise<SaveResult> {

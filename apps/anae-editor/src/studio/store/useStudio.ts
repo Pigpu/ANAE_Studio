@@ -20,12 +20,22 @@ export type StudioTheme = "dark" | "light";
 
 interface HarnessState {
   revision: number | null;
+  /** Session-local definition revision, exposed for the acceptance harness. */
+  definitionRevision: number | null;
+  /** M2.5-10j: "synced" | "recovering" | "outOfSync" for recovery checks. */
+  syncState: "synced" | "recovering" | "outOfSync";
   cursor: number;
   sessionId: string | null;
+  projectPath: string | null;
   nodeCount: number;
   lastWavSha: string | null;
   playing: boolean;
   error: string | null;
+  /** True while one store action is in flight; browser tests wait for false. */
+  busy: boolean;
+  /** Usable undo/redo steps (M2.5-10f-02), mirrored for the test harness. */
+  undoDepth: number;
+  redoDepth: number;
 }
 
 type HarnessWindow = Window & {
@@ -91,12 +101,18 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
   function publishHarnessState(current: StudioStateSnapshot): void {
     harnessWindow.__migrationState = {
       revision: current.authoritative.revision?.graphRevision ?? null,
+      definitionRevision: current.authoritative.revision?.definitionRevision ?? null,
+      syncState: current.ephemeral.syncState,
       cursor: current.cursor,
       sessionId: current.authoritative.sessionId,
+      projectPath: current.authoritative.projectPath,
       nodeCount: current.authoritative.graph?.nodes.length ?? 0,
       lastWavSha: current.ephemeral.lastWavSha === "" ? null : current.ephemeral.lastWavSha,
       playing: current.animation.playing,
       error: current.ephemeral.error,
+      busy: current.ephemeral.busy,
+      undoDepth: current.ephemeral.undoDepth,
+      redoDepth: current.ephemeral.redoDepth,
     };
   }
 
@@ -211,6 +227,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     toggleNodeSelection: (nodeId: string) => controller.toggleNodeSelection(nodeId),
     selectAllNodes: () => controller.selectAllNodes(),
     clearSelection: () => controller.clearSelection(),
+    selectConnection: (connectionId: string) => controller.selectConnection(connectionId),
+    deleteConnection: (connectionId: string) => void controller.deleteConnection(connectionId),
     selectParameter: (paramId: string) => controller.selectParameter(paramId),
     setParamInput: (value: string) => controller.setParamInput(value),
     updateLocalPositions: (updates: Readonly<Record<string, { readonly x: number; readonly y: number }>>) =>
@@ -225,6 +243,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     openProjectViaDialog: () => controller.openProjectViaDialog(),
     saveProjectAs: (path: string) => void controller.saveProject(path),
     reopenProject: () => void controller.reopenProject(),
+    resyncProject: () => void controller.resyncProject(),
     importAudioFile: (file: File) => void controller.importAudioFile(file),
     addModule: (moduleId: string) => void controller.addModule(moduleId),
     addModuleAt: (moduleId: string, position: { readonly x: number; readonly y: number }) =>
