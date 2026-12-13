@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import type { ModuleDefinition, SoundGraph } from "../../../../packages/anae-api-client/src/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
-import { generateProjectPython, tokenizePythonLine } from "../studio/script/soundGraphToPython.ts";
+import type { useStudio } from "../studio/store/useStudio.ts";
+import { tokenizePythonLine } from "../studio/script/soundGraphToPython.ts";
 
 const props = defineProps<{
   graph: SoundGraph | null;
@@ -12,21 +13,80 @@ const props = defineProps<{
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
 }>();
 
-const codeText = ref("");
-const generatedCode = computed(() => generateProjectPython(props.graph, props.modules));
 
-// Keep editor synced with authoritative SoundGraph changes or explicit Agent script preview
-watch(
-  [generatedCode, () => props.sourceMode, () => props.agentCode] as const,
-  ([gen, mode, agent]) => {
-    if (mode === "agent" && agent.length > 0) {
-      codeText.value = agent;
-    } else {
-      codeText.value = gen;
-    }
-  },
-  { immediate: true },
-);
+const studio = inject<ReturnType<typeof useStudio>>("scriptStudio")!;
+const mode = inject<Ref<string>>("scriptMode")!;
+const state = computed(() => studio.snapshot.value.authoritative);
+const revision = computed(() => state.value.revision?.graphRevision);
+const session = computed(() => state.value.sessionId);
+const draft = ref("");
+const original = ref("");
+const base = ref<number>();
+const dirty = computed(() => draft.value !== original.value);
+const stale = computed(() => base.value !== revision.value);
+const saving = ref(false);
+const message = ref("");
+const editing = computed(() => !studio.snapshot.value.ephemeral.definitionEditor && props.sourceMode === "graph" && base.value !== undefined && !saving.value);
+const codeText = computed({
+  get: () => props.sourceMode === "agent" ? props.agentCode : draft.value,
+  set: (value: string) => { draft.value = value; message.value = ""; },
+});
+const auto = ref(false);
+watch(dirty, value => { studio.scriptDirty.value = value; }, { flush: "sync" });
+let generation = 0;
+async function loadSource() {
+  const id = session.value;
+  if (!id) return;
+  const token = ++generation;
+  message.value = "";
+  try {
+    const result = await studio.readScript(id);
+    if (token !== generation || id !== session.value || dirty.value) return;
+    original.value = draft.value = result.source;
+    base.value = result.revision.graphRevision;
+  } catch (err) {
+    if (token === generation) message.value = String(err);
+  }
+}
+watch(session, () => {
+  generation++;
+  original.value = draft.value = "";
+  base.value = undefined;
+  message.value = "";
+  auto.value = false;
+});
+watch([draft, auto, mode, () => props.sourceMode], (_, __, clean) => {
+  if (!auto.value || !dirty.value || mode.value !== "script" || props.sourceMode !== "graph") return;
+  const timer = window.setTimeout(() => void apply(), 900);
+  clean(() => window.clearTimeout(timer));
+});
+watch([mode, session, revision, () => props.sourceMode], () => {
+  if (mode.value === "script" && props.sourceMode === "graph" && !dirty.value && !saving.value && stale.value) void loadSource();
+}, { immediate: true });
+function reload() {
+  if (dirty.value && !window.confirm(props.t("edit.discard"))) return;
+  draft.value = original.value;
+  void loadSource();
+}
+async function apply() {
+  const id = session.value;
+  if (!id || !editing.value || !dirty.value || stale.value || base.value === undefined || studio.snapshot.value.ephemeral.busy) return;
+  saving.value = true;
+  try {
+    const ok = await studio.applyScript(id, base.value, draft.value);
+    if (session.value !== id) return;
+    if (ok) {
+      original.value = draft.value;
+      base.value = revision.value;
+      message.value = props.t("edit.applied");
+    } else message.value = studio.snapshot.value.ephemeral.error ?? props.t("edit.stale");
+  } finally { saving.value = false; }
+}
+function guard(event: BeforeUnloadEvent) {
+  if (dirty.value) { event.preventDefault(); event.returnValue = ""; }
+}
+window.addEventListener("beforeunload", guard);
+onBeforeUnmount(() => window.removeEventListener("beforeunload", guard));
 
 const lines = computed(() => codeText.value.split("\n"));
 
@@ -42,6 +102,12 @@ function onInput(event: Event): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (!editing.value) return;
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    void apply();
+    return;
+  }
   if (event.key !== "Tab") return;
   event.preventDefault();
   const el = event.target as HTMLTextAreaElement;
@@ -57,6 +123,13 @@ function onKeyDown(event: KeyboardEvent): void {
 
 <template>
   <div class="script-stage">
+    <div v-if="studio.snapshot.value.ephemeral.definitionEditor" class="script-tools">{{ t("edit.rootOnly") }}</div>
+    <div v-else-if="sourceMode === 'graph'" class="script-tools">
+      <button id="apply-script" type="button" :disabled="!editing || !dirty || stale || studio.snapshot.value.ephemeral.busy" @click="apply">{{ t("edit.apply") }} · Ctrl ↵</button>
+      <button type="button" :disabled="saving" @click="reload">{{ t("edit.reload") }}</button>
+      <label><input v-model="auto" type="checkbox" /> {{ t("edit.auto") }}</label>
+      <span role="status">{{ dirty && stale ? t("edit.stale") : message || (dirty ? t("edit.dirty") : "") }}</span>
+    </div>
     <div class="code-editor-card" data-script-view="editable-highlighted">
       <div class="editor-grid">
         <div class="editor-gutter" aria-hidden="true">
@@ -76,7 +149,7 @@ function onKeyDown(event: KeyboardEvent): void {
 
           <!-- Transparent editable textarea aligned 1:1 over highlight layer -->
           <textarea
-            id="script-editor"
+            id="script-editor" :readonly="!editing"
             class="code-textarea"
             :value="codeText"
             spellcheck="false"
@@ -93,6 +166,11 @@ function onKeyDown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
+.script-tools {display:flex;align-items:center;gap:8px;margin-bottom:8px;color:var(--anae-text-secondary);font-size:12px}
+.script-tools span {overflow:auto;max-height:4em;overflow-wrap:anywhere}
+.script-tools button {flex:none;cursor:pointer;border-radius:var(--anae-radius-pill);padding:6px 12px;color:inherit;background:var(--anae-bg-control);border:1px solid var(--anae-border-subtle);box-shadow:var(--anae-glass-rim-top)}
+#apply-script {background:var(--anae-accent-primary);color:var(--anae-text-inverse)}
+.script-tools button:disabled {opacity:.5;cursor:default}
 .script-stage {
   display: flex;
   flex-direction: column;

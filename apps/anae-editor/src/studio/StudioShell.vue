@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import TransportStrip from "./TransportStrip.vue";
+import { provide, computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CanvasStage, { type CanvasViewMode } from "../canvas/CanvasStage.vue";
 import BrandLogo from "../components/BrandLogo.vue";
 import type { AuraOrigin } from "../fx/glass/AgentScreenAura.vue";
@@ -69,6 +70,46 @@ const canvasMode = ref<CanvasViewMode>("draw");
 const scriptViewSource = ref<"graph" | "agent">("graph");
 
 const studio = useStudio(previewPlayer);
+provide("scriptStudio", studio);
+provide("scriptMode", canvasMode);
+const transport = ref<InstanceType<typeof TransportStrip> | null>(null);
+const seconds = ref(5);
+const clearedThrough = ref(0);
+const visibleEvents = computed(() => studio.snapshot.value.events.filter(e => e.sequence > clearedThrough.value));
+const durationKey = (path: string) => "anae.duration:" + path;
+function saveSeconds(path: string | null) {
+  if (path) try { localStorage.setItem(durationKey(path), String(seconds.value)); } catch { /* session only */ }
+}
+function stopPlayback() {
+  transport.value?.reset();
+  studio.stopPreview();
+}
+watch(() => studio.snapshot.value.authoritative.sessionId, () => {
+  clearedThrough.value = 0;
+  seconds.value = 5;
+  transport.value?.reset();
+});
+watch(() => studio.snapshot.value.authoritative.projectPath, path => {
+  if (!path) return;
+  try {
+    const value = Number(localStorage.getItem(durationKey(path)));
+    if (value >= 0.001 && value <= 60) seconds.value = value;
+    else saveSeconds(path);
+  } catch { /* session only */ }
+});
+watch(() => studio.snapshot.value.authoritative.revision?.graphRevision, () => {
+  if (previewPlayer.value?.getAttribute("src") || studio.snapshot.value.animation.previewLoading) stopPlayback();
+  else transport.value?.reset();
+});
+function changeDuration(value: number) {
+  if (value === seconds.value) return;
+  stopPlayback();
+  seconds.value = value;
+  saveSeconds(studio.snapshot.value.authoritative.projectPath);
+}
+function togglePreview() {
+  void transport.value?.toggle(() => studio.previewProject(seconds.value));
+}
 const {
   snapshot,
   theme,
@@ -123,8 +164,6 @@ const {
   commitNodeParameter,
   undoLastCommand,
   redoLastCommand,
-  previewProject,
-  stopPreview,
   exportProject,
 } = studio;
 
@@ -261,6 +300,12 @@ function addModuleFromPalette(moduleId: string): void {
 }
 
 function onFileMenuSelect(itemId: string): void {
+  if (studio.scriptDirty.value && (itemId === "save" || itemId === "saveAs")) {
+    setStatusNote(t("edit.dirty"));
+    canvasMode.value = "script";
+    scriptViewSource.value = "graph";
+    return;
+  }
   if (itemId === "new") {
     createPlainProject();
   } else if (itemId === "open") {
@@ -305,7 +350,7 @@ const exportMenuItems = computed<readonly LiquidMenuItem[]>(() => [
 
 function onExportMenuSelect(itemId: string): void {
   if (itemId === "wav") {
-    exportProject();
+    exportProject(seconds.value);
   } else if (itemId === "daw") {
     setStatusNote(t("status.action.exportSoon", { target: t("topbar.export.daw") }));
   } else if (itemId === "runtime") {
@@ -872,7 +917,7 @@ const leftTabOptions = computed<readonly LiquidGlassTabOption[]>(() => [
 ]);
 
 const bottomTabOptions = computed<readonly LiquidGlassTabOption[]>(() => [
-  { id: "events", label: t("dock.bottom.events"), badge: String(snapshot.value.events.length) },
+  { id: "events", label: t("dock.bottom.events"), badge: String(visibleEvents.value.length) },
   { id: "monitor", label: t("dock.bottom.monitor") },
   { id: "timeline", label: t("dock.bottom.timeline") },
 ]);
@@ -939,11 +984,11 @@ function onBottomTabSelect(id: string): void {
       </div>
 
       <div class="topbar-cluster transport-cluster">
-        <button id="preview" type="button" class="btn-play" @click="previewProject">
-          <span class="play-icon" aria-hidden="true">▶</span>
-          {{ t("topbar.preview") }}
+        <button id="preview" type="button" class="btn-play" @click="togglePreview">
+          <span class="play-icon" aria-hidden="true">{{ transport?.playing ? 'Ⅱ' : '▶' }}</span>
+          {{ transport?.playing ? t("edit.pause") : t("topbar.preview") }}
         </button>
-        <button id="stop" type="button" @click="stopPreview">
+        <button id="stop" type="button" @click="stopPlayback">
           ■ {{ t("topbar.stop") }}
         </button>
         <span class="topbar-divider" aria-hidden="true"></span>
@@ -1000,6 +1045,7 @@ function onBottomTabSelect(id: string): void {
         </LiquidGlassMenu>
       </div>
     </header>
+    <TransportStrip ref="transport" :seconds="seconds" :player="previewPlayer" :dark="theme === 'dark'" :t="t" @duration="changeDuration" />
 
     <!-- Hidden Audio File Input for File -> Import Audio -->
     <input
@@ -1105,7 +1151,7 @@ function onBottomTabSelect(id: string): void {
           :solo-layer-id="snapshot.ephemeral.soloLayerId"
           :has-clipboard="snapshot.ephemeral.hasClipboard"
           :busy="snapshot.ephemeral.busy"
-          :playing="snapshot.animation.playing"
+          :playing="transport?.playing ?? false"
           :dark="theme === 'dark'"
           :canvas-mode="canvasMode"
           :show-agent-bar="agentSettings.mode !== 'manual'"
@@ -1238,7 +1284,7 @@ function onBottomTabSelect(id: string): void {
       <div v-if="bottomExpanded" class="bottom-dock-body">
         <EventsPanel
           v-if="bottomTab === 'events'"
-          :events="snapshot.events"
+          :events="visibleEvents" @clear="clearedThrough = snapshot.cursor"
           :cursor="snapshot.cursor"
           :t="t"
         />
@@ -1248,13 +1294,13 @@ function onBottomTabSelect(id: string): void {
           :sha256="snapshot.monitor.sha256"
           :frames="snapshot.monitor.frames"
           :loading="snapshot.monitor.loading"
-          :duration-seconds="1"
+          :duration-seconds="seconds"
           :t="t"
           @analyze="analyzeMix"
         />
         <TimelinePanel
           v-else
-          :timeline="timelineEvents"
+          :duration="seconds" :timeline="timelineEvents"
           :event-targets="eventTargets"
           :t="t"
           @add-trigger="(payload) => addTrigger(payload.nodeId, payload.portId, payload.timeSeconds)"

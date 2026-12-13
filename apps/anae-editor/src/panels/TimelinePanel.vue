@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { MessageKey } from "../i18n/index.ts";
 
 const props = defineProps<{
+  duration: number;
   timeline: readonly {
     readonly id: string;
     readonly type: string;
@@ -65,14 +66,14 @@ function addTrigger(): void {
   <div class="timeline-panel">
     <div class="panel-head">
       <span class="panel-label">{{ t("dock.bottom.timeline") }}</span>
-      <span class="panel-count">{{ timeline.length }}</span>
+      <span class="panel-count">{{ timeline.length }} · {{ formatTime(duration) }}</span>
     </div>
 
     <div v-if="timeline.length === 0" class="timeline-empty">{{ t("timeline.empty") }}</div>
 
     <ol v-else class="timeline-list">
       <li v-for="event in orderedEvents" :key="event.id" class="timeline-row">
-        <span class="row-time">{{ formatTime(event.timeSeconds) }}</span>
+        <span class="row-time">{{ formatTime(event.timeSeconds) }} {{ event.timeSeconds >= duration ? t("edit.outside") : "" }}</span>
         <code class="row-target">{{ event.target.nodeId }}.{{ event.target.portId }}</code>
         <button type="button" class="row-remove" @click="emit('remove-event', event.id)">
           {{ t("timeline.remove") }}

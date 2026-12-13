@@ -88,10 +88,12 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     })(),
   );
 
+  const scriptDirty = ref(false);
   const controller: StudioController = createStudioController({
     client,
     audioHost,
     initialLocale,
+    allowSwitch: () => !scriptDirty.value || window.confirm(t("edit.discard")),
     downloadBlob: triggerBrowserDownload,
   });
 
@@ -108,7 +110,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
       projectPath: current.authoritative.projectPath,
       nodeCount: current.authoritative.graph?.nodes.length ?? 0,
       lastWavSha: current.ephemeral.lastWavSha === "" ? null : current.ephemeral.lastWavSha,
-      playing: current.animation.playing,
+      playing: current.animation.playing && !previewAudioRef.value?.paused,
       error: current.ephemeral.error,
       busy: current.ephemeral.busy,
       undoDepth: current.ephemeral.undoDepth,
@@ -192,6 +194,12 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
   );
 
   onMounted(() => {
+    const updatePlayback = () => publishHarnessState(snapshot.value);
+    const audio = previewAudioRef.value;
+    if (audio) {
+      audio.onplaying = updatePlayback;
+      audio.onpause = updatePlayback;
+    }
     document.documentElement.lang = snapshot.value.locale;
     harnessWindow.__migrationClient = client;
     harnessWindow.__migrationApiBase = client.baseUrl;
@@ -285,8 +293,11 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
       void controller.commitNodeParameter(nodeId, parameterId, value),
     undoLastCommand: () => void controller.undo(),
     redoLastCommand: () => void controller.redo(),
-    previewProject: () => void controller.preview(),
+    scriptDirty,
+    readScript: (session: string) => client.code(session),
+    applyScript: controller.applyScript,
+    previewProject: (seconds: number) => controller.preview(seconds),
     stopPreview: () => controller.stopPreview(),
-    exportProject: () => void controller.exportWav(),
+    exportProject: (seconds: number) => void controller.exportWav(seconds),
   };
 }

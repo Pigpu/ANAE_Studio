@@ -931,7 +931,7 @@ async function renderSha(cdp) {
     const payload = await client.graph(state.sessionId);
     const hasPan = payload.graph.nodes.some((node) => node.moduleId === "anae.pan");
     const rendered = await client.renderWav(state.sessionId, {
-      durationSeconds: hasPan ? 0.5 : 0.25, channels: hasPan ? 2 : 1, sampleRate: 48000,
+      durationSeconds: document.querySelector("#duration").valueAsNumber, channels: hasPan ? 2 : 1, sampleRate: 48000,
       blockFrames: 128, seed: payload.graph.seed,
     });
     let bytes = null;
@@ -3608,8 +3608,7 @@ async function scenarioThreeEntryUi(cdp, context) {
   const projects = manifest.projects ?? [];
   const results = [];
 
-  // The Studio export profile: 0.5 s stereo as soon as a pan node exists,
-  // otherwise 0.25 s mono; the seed comes from the graph (M2.5-10c).
+  // Read the Studio duration control and use the same graph seed for the reference.
   const reading = () => evaluate(cdp, `(async () => {
     const client = window.__migrationClient;
     const sessionId = window.__migrationState.sessionId;
@@ -3617,7 +3616,7 @@ async function scenarioThreeEntryUi(cdp, context) {
     const graph = info.snapshot.graph;
     const stereo = graph.nodes.some((node) => node.moduleId === "anae.pan");
     const options = {
-      durationSeconds: stereo ? 0.5 : 0.25,
+      durationSeconds: document.querySelector("#duration").valueAsNumber,
       channels: stereo ? 2 : 1,
       sampleRate: 48000,
       blockFrames: 128,
@@ -3738,6 +3737,13 @@ async function scenarioThreeEntryUi(cdp, context) {
               .some((value) => Math.abs(Number(value) - ${project.editValue}) < 1e-6);
           })()`, { timeout: 15_000 });
         }
+        // Keep the original short benchmark windows via the real duration control.
+        const duration = await evaluate(cdp, `(async () => {
+          const graph = (await window.__migrationClient.graph(window.__migrationState.sessionId)).graph;
+          return graph.nodes.some(n => n.moduleId === "anae.pan") ? 0.5 : 0.25;
+        })()`);
+        await typeInto(cdp, "#duration", String(duration));
+        await waitFor(cdp, "document.querySelector('#duration').valueAsNumber === " + duration);
         const edited = await reading();
         const beforeSave = await reading();
 

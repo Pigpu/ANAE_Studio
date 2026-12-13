@@ -179,6 +179,7 @@ export interface StudioControllerOptions {
    * `true`). Fixtures that drive the controller against a fake transport set
    * this to `false` so bootstrap only loads health/modules.
    */
+  readonly allowSwitch?: () => boolean;
   readonly autoStartProject?: boolean;
 }
 
@@ -239,9 +240,10 @@ export interface StudioController {
   setLayerLocked(layerId: string, locked: boolean): Promise<void>;
   toggleLayerVisibility(layerId: string): void;
   toggleSoloLayer(layerId: string): void;
-  preview(): Promise<void>;
+  applyScript(session: string, revision: number, source: string): Promise<boolean>;
+  preview(durationSeconds?: number): Promise<void>;
   stopPreview(): void;
-  exportWav(): Promise<void>;
+  exportWav(seconds?: number): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -1676,6 +1678,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     label: string,
     action: () => Promise<void>,
   ): Promise<void> {
+    if (options.allowSwitch?.() === false) return;
     recoveryToken += 1;
     await runAction(label, action, { force: true, write: false });
   }
@@ -3235,7 +3238,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
       });
     },
-    async preview(): Promise<void> {
+    async applyScript(session, revision, source) {
+      let applied = false;
+      await runAction(t("canvas.mode.script"), async () => {
+        if (session !== authoritative.sessionId || revision !== authoritative.revision?.graphRevision) return;
+        const validation = await client.validateCode(session, { source });
+        if (!validation.valid) {
+          const d = validation.diagnostics[0];
+          throw new Error(d ? d.line + ":" + d.column + " · " + d.message : "Invalid script");
+        }
+        if (session !== authoritative.sessionId) return;
+        await client.applyCode(session, { source, expectedRevision: revision, commandId: nextCommandId("apply-script") });
+        if (session !== authoritative.sessionId) return;
+        previewController.invalidate();
+        if (!await resyncConfirmed()) {
+          ephemeral = { ...ephemeral, syncState: "outOfSync" };
+          return;
+        }
+        applied = true;
+        await refreshEvents();
+      });
+      return applied;
+    },
+    async preview(durationSeconds = 0.5): Promise<void> {
       const session = authoritative.sessionId;
       if (session === null) {
         await reportError(new Error(t("error.noSession")));
@@ -3244,7 +3269,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ephemeral = { ...ephemeral, error: null, status: t("status.action.previewing") };
       emit();
 
-      const outcome = await previewController.play(session, { durationSeconds: 0.5 });
+      const outcome = await previewController.play(session, { durationSeconds, channels: authoritative.graph ? renderProfileFor(authoritative.graph).channels : 1 });
       if (outcome.status === "cancelled") return;
       if (outcome.status === "failed") {
         await reportError(outcome.error);
@@ -3278,7 +3303,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ephemeral = { ...ephemeral, status: t("status.action.previewStopped") };
       emit();
     },
-    async exportWav(): Promise<void> {
+    async exportWav(seconds?: number): Promise<void> {
       await runAction(t("status.action.exporting"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
@@ -3286,6 +3311,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (current === null) throw new Error(t("error.noGraph"));
 
         const profile = renderProfileFor(current);
+        if (seconds !== undefined) profile.durationSeconds = seconds;
         ephemeral = {
           ...ephemeral,
           status: t("status.action.renderingExport", {

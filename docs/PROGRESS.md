@@ -307,3 +307,7 @@ foreach ($suite in 'contracts','python-core','python-sdk','anae-api') {
 - 当前集成树缺少 PROJECT、STATUS、PROGRESS 和任务索引。本轮补建后三份。历史对照来自相邻 anae-m2-5-native-dsp 的项目文档、首批复验、07–09 交付清单、09 目录提案及 M1-06 后续记录。旧 Web Audio 路径的验证不能替代原生运行时复验。
 - 相邻 anae-architecture-migration 的 work/m2-5-acceptance/evidence/m2-5-10-results.json 标明旧基线 04828fe，浏览器 24 项和双入口 36 项属于[此前自测](development/m2-5-10-acceptance-report.md)。本轮未将其计入通过数。
 - [网页版本](../apps/anae-editor/src/docs/PythonSdkDocsApp.vue)写死 v0.2.0，[安装问答](../apps/anae-editor/src/docs/pythonSdkContent.ts)仍称 wheel 待开发。根 README 只启动 Vite，服务说明仍指向已退出构建的 web-audio.html。现有 GitHub 工作流仅跑契约相关检查。
+
+## 2026-12-13 · Studio 前端并行补齐
+
+[播放、事件流与脚本编辑](development/studio-controls.md)通过 757 项前端测试、独立操作测试及八组三入口对照。M3-01 仍由 Programmer 实施。
