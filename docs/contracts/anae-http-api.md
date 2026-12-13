@@ -35,10 +35,30 @@ is reopened) and advances on document edits. `expectedRevision` guards
 `graphRevision` only. Replayed mutations return the stored revision (body) and
 the same revision headers, even after later mutations.
 
+History semantics (M2.5-10f-02, extended by M2.5-10h): the session keeps one
+ordered history for graph commands and document operations, one entry per
+committed command/edit — in the Studio one user operation is exactly one
+composite edit, so the history depth counts user actions. The depth is capped at
+50 entries and the cap drops whole entries. Every mutation response carries
+`history: {undoDepth, redoDepth}`; `undo`/`redo` accept optional expected
+revisions and answer 409 `REVISION_CONFLICT` when the caller saw another
+revision, without moving the history. `recordHistory: false` marks
+session-initialisation writes (the Studio starter project) that must not occupy
+a history step.
+`POST /undo` restores the state before the newest entry and `POST /redo`
+re-applies the newest undone state; both advance `graphRevision` and
+`definitionRevision` monotonically, so a request written before a history move
+can neither commit nor replay. Undoing voids the request ids of the undone
+operations: a retried command/edit id is `INVALID_GRAPH`, a stale expected
+revision is `REVISION_CONFLICT`. Any new committed command or edit clears the
+redo stack. `GET /history` reports the usable depth; an empty stack answers
+`NOT_FOUND`. History is in-memory and session-scoped: closing or reopening a
+project starts a fresh history, and it is not written to the project file.
+
 Event pages use the SDK envelope
 `{sequence, type, revision, payload}`. Types: `project.created`, `project.opened`,
 `project.diagnostics`, `session.closed`, `project.committed`, `project.saved`,
-`graph.committed`, `graph.undone`, `sample.imported`, `render.started`/`render.completed`,
+`graph.committed`, `graph.undone`, `graph.redone`, `sample.imported`, `render.started`/`render.completed`,
 `preview.*`, `export.*`, `plan.exported` (the full list is in the SDK
 `events.py` docstring; `analyze` uses the internal render, so it publishes
 `render.*` events only). `after=N` returns events with `sequence > N` and
@@ -102,9 +122,11 @@ as a migration comparison.
 | `POST /projects/{sid}/code/preview` | `{source}` | `{valid, diagnostics, revision, graphId, seed, graph, definitions, samples:[metadata], sampleBindings, layout, nodeNames, stats}` (does not mutate the session) |
 | `POST /projects/{sid}/code/apply` | `{source, expectedRevision?, commandId?}` | `{revision, graph, receipt, applied:{operations}, sourceRevision}`; one atomic graph command |
 | `GET /projects/{sid}/events` | `?after=N` | `{events, lastSequence, revision}` (cursor is page-based; empty page keeps `after`) |
-| `POST /projects/{sid}/commands` | `{operations, commandId?, expectedRevision?}` | `{revision, graph, replayed}` |
-| `POST /projects/{sid}/edits` | `{operations, editId?, expectedGraphRevision?, expectedDefinitionRevision?}` | `{revision, graph, definitions, receipt, replayed}` |
-| `POST /projects/{sid}/undo` | — | `{revision, graph, receipt}` |
+| `POST /projects/{sid}/commands` | `{operations, commandId?, expectedRevision?, recordHistory?}` | `{revision, graph, replayed, history}` |
+| `POST /projects/{sid}/edits` | `{operations, editId?, expectedGraphRevision?, expectedDefinitionRevision?, recordHistory?}` | `{revision, graph, definitions, receipt, replayed, history}` |
+| `POST /projects/{sid}/undo` | `{expectedGraphRevision?, expectedDefinitionRevision?}` (optional) | `{revision, graph, receipt, history}` (restores the state before the last committed operation) |
+| `POST /projects/{sid}/redo` | `{expectedGraphRevision?, expectedDefinitionRevision?}` (optional) | `{revision, graph, receipt, history}` (re-applies the last undone state; 404 `NOT_FOUND` when the redo stack is empty) |
+| `GET /projects/{sid}/history` | — | `{undoDepth, redoDepth}` (usable history moves of this session) |
 | `POST /projects/{sid}/save` | `{path}` | `{path, bytes, sha256, revision}` (revision actually written; 423 if owned by another open session) |
 | `POST /projects/{sid}/render` | render options | **`audio/wav`** body + `X-ANAE-Wav-Sha256`, `X-ANAE-Frames` |
 | `POST /projects/{sid}/render/metadata` | render options | JSON projection: revision, revisionAfter, frames, sampleRate, channels, wavBytes, wavSha256, stats, renderAllocations |
@@ -112,6 +134,11 @@ as a migration comparison.
 | `POST /projects/{sid}/analyze` | render options | JSON: revision, frames, peak, rms, frequencyEstimateHz, wavSha256, renderAllocations |
 | `GET /projects/{sid}/download` | `?durationSeconds&sampleRate&channels` | `audio/wav` with `Content-Disposition` |
 | `POST /projects/{sid}/close` | — | `{sessionId, closed}` (releases the owned path) |
+
+`metadata.set` 操作除 `layout`、`nodeNames`、`sampleBindings` 外还接受可选的
+`definitionLayouts`（M2.5-10d）：省略时保持现值，提供时整体替换并校验键为目录中的 `id@version`、
+局部节点属于该定义、坐标为有限 `{x,y}`；失败返回 `INVALID_SCHEMA` 且整笔事务不生效，成功只推进
+`definitionRevision`。提案见 [m2-5-10d-definition-layouts.md](../development/proposals/m2-5-10d-definition-layouts.md)。
 
 Render options: `durationSeconds` (default 1.0; frame count chosen by plan
 exporter), `sampleRate` (48000), `blockFrames` (128), `channels` (1 or 2),

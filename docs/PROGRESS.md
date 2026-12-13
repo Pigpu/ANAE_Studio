@@ -1,3 +1,104 @@
+# 2026-12-13 · [10h / 10i 独立复验](development/m2-5-10hi-review.md)
+
+1358 项自动化与 147 项浏览器功能检查通过。额外故障注入和反例未通过，暂缓合并。Programmer 接手 10j、10k。
+
+# 2026-12-13 · [独立复验](development/m2-5-10fg-review.md)
+
+暂缓合并。Programmer 继续处理 10h 分组撤销及 10i 三入口证据。以下为原自测记录。
+
+# 2026-12-13 · M2.5-10h / 10i 事务可靠性返修与验收可信度
+
+分支 `fix/m2-5-studio-closeout`。报告：
+[10h 历史与事务](development/m2-5-10h-history-transaction-repair.md)、
+[10i 验收可信度](development/m2-5-10i-verification-integrity.md)。
+
+- 10h：修复“一个用户操作包含两次写入、服务端历史按写入截断”导致的部分撤销。Studio 的复合操作
+  改为一次原子文档事务；历史深度由服务端返回并在前端镜像；撤销/重做单请求并携带期望修订；冲突或
+  历史耗尽时完整重同步。修复前复现的用例 A/B 现在双方深度与修订一致。
+- 服务端：`commit`/`apply_graph` 支持 `recordHistory`；`undo`/`redo` 支持期望修订；所有变更响应
+  返回 `history`；复合事务在最终文档上校验元数据（布局可以引用同事务新增的节点）。
+- 10i：三入口验收拆成图、定义、布局、元数据、资产内容、图修订、定义修订、渲染、保存文件、编辑
+  生效十个独立断言，缺证据判 `MISSING`；资产按解码字节 SHA-256 比较；新增 16 项反例测试。
+  七组真实 Studio UI 三入口 7/7 通过。
+- 音频：C、E 满幅来自测试工程的多层热信号相加（浮点峰值 2.17 / 1.19，导出时在 PCM 边界截断）；
+  D 是 −1.0 映射到 int16 −32768 的量化边界，无预削波。详见 10i 报告第 6 节。
+- 读数：Node 742、契约 11、Core 345、SDK 160、API 84、验收检查单元测试 16，共 1,358 项通过；
+  浏览器 147 项功能通过、0 失败、4 未自动化、8 人工；wheel `f43e5c1d…` 隔离安装通过。
+
+以下保留 10f/10g 与更早的记录。
+
+# 2026-12-13 · M2.5-10f / 10g 事务返修与最终验收
+
+分支 `fix/m2-5-studio-closeout`，基线 `fb7ece4`。报告：
+[10f 事务返修](development/m2-5-10f-transaction-repair.md)、
+[10g 最终验收](development/m2-5-10g-final-verification.md)、
+[M3 准入审计](development/m3-readiness-audit.md)、
+[人工验收清单](development/m2-5-manual-acceptance.md)。
+
+- 非有限坐标：`definitionLayouts` 校验改用统一的 `is_finite_number`，正负无穷、NaN、布尔、
+  超大整数都在事务内被拒绝，修订与文档不变；Core 新增 16 项边界测试，HTTP 层同步验证。
+- 文档撤销/重做：Workspace 改为有序历史（Python 与 TS 同步），新增 `redo()`/`history()`、
+  `POST /redo`、`GET /history` 与 `graph.redone` 事件；Studio 删除客户端图快照栈，按用户操作
+  分组调用服务端历史，新增“编辑”菜单；`subgraph-delete.undo-redo` 由未自动化改为真实断言并通过。
+- 浏览器：嵌套封装改为等待“同一快照里的新定义 + 精确版本的调用节点”，1366 三轮与 1920 一轮
+  全部通过；Recorder 强制唯一 ID、六类互斥状态、功能/环境分开统计，新增
+  `scripts/browser-stats.py`；干净环境 `--scenario all` 147 通过、0 失败、4 未自动化、8 人工。
+- 三入口：新增 `scripts/verify-three-entry-ui.py`，七组工程经真实 Studio 打开、改参数、保存、
+  导出下载、重开，与全新 HTTP 服务和 SDK 逐项比较，7/7 通过（下载字节 SHA 与两入口渲染一致）。
+- 读数：Node 736、契约 11、Core 333、SDK 160、API 77，共 1,317 项通过；wheel
+  `a0788674…` 隔离安装通过；版本一致性通过。
+
+以下保留 10e 与更早的记录。
+
+# 2026-12-12 · Tech Leader 独立复验 10d、10e
+
+[复验结果与返修项](development/m2-5-10de-review.md)。暂缓合并。下方为 Programmer 自测记录。
+
+# 2026-12-12 · M2.5-10e 补全验收
+
+分支 `fix/m2-5-studio-closeout`。报告见 [10e 最终技术验收](development/m2-5-10e-final-verification.md)、
+[M3 准入审计](development/m3-readiness-audit.md)。
+
+- 浏览器脚本拆成可独立运行的场景（basic、wire/connections、audio、timeline、layers、materials、
+  subgraph-delete/subgraphs、multiple-io、event-ports、nested/nested-subgraphs、persistence、conflict、
+  dialogs、definition-layout、framing、drop、output-port、studio、ui、three-entry）。每个场景先重新加载页面，
+  数据准备与界面验证分开。
+- 十项历史未覆盖：时间线增删、声层、采样参数、删除全部调用、多输入输出、事件端口、嵌套 8 项自动化
+  通过；系统保存与打开对话框 2 项人工验收。
+- 七组 A–G 工程完成 Studio 页面客户端、HTTP、SDK 三入口对照，图、定义、布局、元数据、素材、修订和
+  WAV SHA 全部一致。
+- 新增 `tests/anae-api/test_failure_paths.py` 12 项失败路径测试。
+- 新发现限制：Studio 撤销栈只记录图命令，删除子图定义后 Ctrl+Z 无效；列入 M3 前置问题。
+- 读数：Node 731、契约 11、Core 309、SDK 155、API 75，共 1,281 项通过；浏览器 158 项通过、0 失败、
+  13 项未自动化/人工；wheel 隔离安装通过；版本一致性通过。
+
+以下保留 10d 与更早的记录。
+
+# 2026-12-12 · M2.5-10d Studio 交互与工程持久化返修
+
+分支 `fix/m2-5-studio-closeout`，基线 `fb7ece4e675267d07674443fa792a7a6ad1b86b9`。报告见
+[10d 返修报告](development/m2-5-10d-studio-repair.md)，证据在 `work/m2-5-closeout/10d/`。
+
+- 子图内部布局：`metadata.set` 增加 `definitionLayouts`（校验、发布、删除清理），TS SDK 与 TS client
+  同步，Studio 保存新版本时与 `definition.put` 同一个 edit 提交。提案在
+  [proposals/m2-5-10d-definition-layouts.md](development/proposals/m2-5-10d-definition-layouts.md)。
+- 连线删除：透明命中层、选中态、右键菜单、Delete/Backspace、Esc/空白取消、键盘可达，删除走
+  `graph.apply` 的 `connection.remove`，输入框获得焦点时不误删。
+- 控制连线失败根因：`findFreeSpot()` 漏了 OUTPUT 终点卡，1920 下 `lfo-1.controlOut` 被终点卡盖住，
+  pointerdown 落到终点卡。已把终点卡加入碰撞列表，并让驱动器在拖线前报出遮挡元素。
+- 缩窗取景：`ResizeObserver` 在用户未手动调整视图时重新取景；手动平移后保留视图。
+- 拖放落点：显式放置的节点记入 `pinnedNodeIds`，自动分离不再覆盖；锚点为指针减去 (40,20)。
+- 端口命中：端口层级最高，命中区 5px，61% 缩放仍有约 10.6 屏幕像素。
+
+| 检查 | 读数 |
+| --- | --- |
+| Node / 契约 / Core / SDK / API | 731 / 11 / 309 / 155 / 63，共 1,269 项通过 |
+| 浏览器 `studio` | 58 通过 / 0 失败 / 8 未自动化；`basic.connection-control`、`subgraph.inner-layout-persist`、`audio.monitor-lr` 转为通过 |
+| 浏览器 `ui` | 17 通过 / 0 失败 / 2 项系统对话框人工验收 |
+| 隔离场景 `wire` / `definition-layout` / `framing` / `drop` / `output-port` | 13 / 7 / 6 / 4 / 5 全部通过 |
+
+以下保留 10c 及更早的记录。
+
 # 2026-12-12 · Tech Leader 复验 M2.5-10c
 
 本轮在 fa36321 的返修工作树上复验。GitHub 新增的 b000184 只改 README。架构与 SDK 通过，Studio 有条件通过。[当前结论](STATUS.md)优先于下方历史自测和首轮记录。

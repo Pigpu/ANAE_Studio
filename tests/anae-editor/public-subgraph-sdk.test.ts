@@ -977,6 +977,147 @@ test("workspace preflight stages without committing and undo restores the previo
   assert.equal(secondUndo.ok, false);
 });
 
+test("workspace history walks back and replays graph and document operations (M2.5-10f-02)", () => {
+  const definition = sourceDefinition();
+  const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
+  assert.equal(call.ok, true);
+  if (!call.ok) return;
+  const graph: SoundGraph = { ...emptyGraph("history"), nodes: [call.value], output: { nodeId: "call", portId: "audioOut" } };
+  const workspace = createSubgraphWorkspace({ graph, subgraphDefinitions: [definition] }, { modules });
+  assert.equal(workspace.ok, true);
+  if (!workspace.ok) return;
+  const ws = workspace.value;
+  const key = `${definition.id}@${definition.version}`;
+
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 0 } });
+  const named = ws.commit({
+    editId: "history-name",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 0,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Renamed" } }],
+  } as never);
+  assert.equal(named.ok, true);
+  const laidOut = ws.commit({
+    editId: "history-layout",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 1,
+    operations: [{ type: "metadata.set", definitionLayouts: { [key]: { osc: { x: 7, y: 8 } } } }],
+  } as never);
+  assert.equal(laidOut.ok, true);
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 2, redoDepth: 0 } });
+
+  const firstUndo = ws.undo();
+  assert.equal(firstUndo.ok, true);
+  assert.deepEqual(ws.metadata().nodeNames, { call: "Renamed" });
+  assert.deepEqual(ws.snapshot().definitionLayouts, {});
+  const secondUndo = ws.undo();
+  assert.equal(secondUndo.ok, true);
+  assert.deepEqual(ws.metadata().nodeNames, {});
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 2 } });
+
+  const firstRedo = ws.redo();
+  assert.equal(firstRedo.ok, true);
+  assert.deepEqual(ws.metadata().nodeNames, { call: "Renamed" });
+  const secondRedo = ws.redo();
+  assert.equal(secondRedo.ok, true);
+  assert.deepEqual(ws.snapshot().definitionLayouts, { [key]: { osc: { x: 7, y: 8 } } });
+  const exhausted = ws.redo();
+  assert.equal(exhausted.ok, false);
+  if (exhausted.ok) return;
+  assert.equal(exhausted.error.code, "NOT_FOUND");
+
+  // A new edit drops the redo branch.
+  const revision = ws.revision();
+  const fresh = ws.commit({
+    editId: "history-fresh",
+    expectedGraphRevision: revision.graphRevision,
+    expectedDefinitionRevision: revision.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Fresh" } }],
+  } as never);
+  assert.equal(fresh.ok, true);
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 3, redoDepth: 0 } });
+  assert.equal(ws.redo().ok, false);
+});
+
+test("workspace echoes the post-commit history depth and honours recordHistory (M2.5-10h)", () => {
+  const definition = sourceDefinition();
+  const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
+  assert.equal(call.ok, true);
+  if (!call.ok) return;
+  const graph: SoundGraph = { ...emptyGraph("depth"), nodes: [call.value], output: { nodeId: "call", portId: "audioOut" } };
+  const workspace = createSubgraphWorkspace({ graph, subgraphDefinitions: [definition] }, { modules });
+  assert.equal(workspace.ok, true);
+  if (!workspace.ok) return;
+  const ws = workspace.value;
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 0, redoDepth: 0 } });
+
+  const first = ws.commit({
+    editId: "depth-one",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 0,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Renamed" } }],
+  } as never);
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.deepEqual(first.value.history, { undoDepth: 1, redoDepth: 0 });
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
+
+  // A session-initialisation write does not occupy a history step.
+  const revision = ws.revision();
+  const baseline = ws.commit({
+    editId: "depth-baseline",
+    expectedGraphRevision: revision.graphRevision,
+    expectedDefinitionRevision: revision.definitionRevision,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Baseline" } }],
+  } as never, { recordHistory: false });
+  assert.equal(baseline.ok, true);
+  if (!baseline.ok) return;
+  assert.deepEqual(baseline.value.history, { undoDepth: 1, redoDepth: 0 });
+
+  const undone = ws.undo();
+  assert.equal(undone.ok, true);
+  if (!undone.ok) return;
+  assert.deepEqual(undone.value.history, { undoDepth: 0, redoDepth: 1 });
+  const redone = ws.redo();
+  assert.equal(redone.ok, true);
+  if (!redone.ok) return;
+  assert.deepEqual(redone.value.history, { undoDepth: 1, redoDepth: 0 });
+});
+
+test("workspace rejects a history move from a stale revision (M2.5-10h)", () => {
+  const definition = sourceDefinition();
+  const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
+  assert.equal(call.ok, true);
+  if (!call.ok) return;
+  const graph: SoundGraph = { ...emptyGraph("stale"), nodes: [call.value], output: { nodeId: "call", portId: "audioOut" } };
+  const workspace = createSubgraphWorkspace({ graph, subgraphDefinitions: [definition] }, { modules });
+  assert.equal(workspace.ok, true);
+  if (!workspace.ok) return;
+  const ws = workspace.value;
+  const committed = ws.commit({
+    editId: "stale-one",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 0,
+    operations: [{ type: "metadata.set", nodeNames: { call: "Renamed" } }],
+  } as never);
+  assert.equal(committed.ok, true);
+  const current = ws.revision();
+  const stale = ws.undo({
+    expectedGraphRevision: current.graphRevision + 3,
+    expectedDefinitionRevision: current.definitionRevision,
+  });
+  assert.equal(stale.ok, false);
+  if (stale.ok) return;
+  assert.equal(stale.error.code, "REVISION_CONFLICT");
+  assert.deepEqual(ws.revision(), current);
+  assert.deepEqual(ws.history(), { ok: true, value: { undoDepth: 1, redoDepth: 0 } });
+  const fresh = ws.undo({
+    expectedGraphRevision: current.graphRevision,
+    expectedDefinitionRevision: current.definitionRevision,
+  });
+  assert.equal(fresh.ok, true);
+});
+
 test("workspace keeps Core lock rules and refuses structural changes of used definitions", () => {
   const definition = sourceDefinition();
   const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
@@ -1531,4 +1672,92 @@ test("the authoring workspace keeps v4 provenance and definitionLayouts on readD
   assert.equal(writtenJson.subgraphDefinitions[0].output !== undefined, true);
   assert.deepEqual(writtenJson.definitionLayouts, definitionLayouts);
   assert.equal(readFileSync(legacyV4Fixtures[0]!.file, "utf8"), value.text, "source file unchanged");
+});
+// M2.5-10d: the approved v4 `definitionLayouts` field is written through one
+// document edit. Before this, `metadata.set` silently ignored the field, so the
+// Studio could not persist an inner canvas layout at all.
+test("metadata.set writes, validates and prunes definitionLayouts", () => {
+  const definition = sourceDefinition();
+  const call = subgraphCallNode(definition, { id: "call", layerId: "main" });
+  assert.equal(call.ok, true);
+  if (!call.ok) return;
+  const graph: SoundGraph = {
+    ...emptyGraph("layout-workspace"),
+    nodes: [call.value],
+    output: { nodeId: "call", portId: "audioOut" },
+  };
+  const created = createSubgraphWorkspace({ graph, subgraphDefinitions: [definition] }, { modules });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const ws = created.value;
+  const key = `${definition.id}@${definition.version}`;
+  const layout = { [key]: { osc: { x: 120, y: 240 } } };
+
+  const written = ws.commit({
+    editId: "layout-write",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 0,
+    operations: [{ type: "metadata.set", definitionLayouts: layout }],
+  });
+  assert.equal(written.ok, true);
+  if (!written.ok) return;
+  assert.deepEqual(ws.readDocument().definitionLayouts, layout);
+  assert.equal(written.value.revision.definitionRevision, 1);
+
+  const unknownDefinition = ws.commit({
+    editId: "layout-unknown-definition",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 1,
+    operations: [{ type: "metadata.set", definitionLayouts: { "anae.subgraph.ghost@0.1.0": { osc: { x: 1, y: 2 } } } }],
+  });
+  assert.equal(unknownDefinition.ok, false);
+  if (!unknownDefinition.ok) {
+    assert.equal(unknownDefinition.error.code, "INVALID_SCHEMA");
+    assert.equal(unknownDefinition.error.path, "definitionLayouts.anae.subgraph.ghost@0.1.0");
+  }
+  assert.deepEqual(ws.readDocument().definitionLayouts, layout);
+
+  const unknownNode = ws.commit({
+    editId: "layout-unknown-node",
+    expectedGraphRevision: 0,
+    expectedDefinitionRevision: 1,
+    operations: [{ type: "metadata.set", definitionLayouts: { [key]: { ghost: { x: 1, y: 2 } } } }],
+  });
+  assert.equal(unknownNode.ok, false);
+  if (!unknownNode.ok) assert.equal(unknownNode.error.path, `definitionLayouts.${key}.ghost`);
+  assert.deepEqual(ws.readDocument().definitionLayouts, layout);
+
+  const undone = ws.undo();
+  assert.equal(undone.ok, true);
+  assert.deepEqual(ws.readDocument().definitionLayouts, {});
+
+  // Re-apply, then remove the call and the definition: the layout key is pruned
+  // in the same edit that removes the definition.
+  const redoLayout = ws.commit({
+    editId: "layout-write-2",
+    expectedGraphRevision: 1,
+    expectedDefinitionRevision: 2,
+    operations: [{ type: "metadata.set", definitionLayouts: layout }],
+  });
+  assert.equal(redoLayout.ok, true);
+  const dropCall = ws.commit({
+    editId: "drop-call",
+    expectedGraphRevision: 1,
+    expectedDefinitionRevision: 3,
+    operations: [{ type: "graph.apply", command: {
+      schemaVersion: "0.2.0", type: "graph.apply", commandId: "drop-call", graphId: graph.graphId,
+      expectedRevision: 1,
+      operations: [{ type: "output.set", output: null }, { type: "node.remove", nodeId: "call" }],
+    } }],
+  });
+  assert.equal(dropCall.ok, true);
+  const removed = ws.commit({
+    editId: "remove-definition",
+    expectedGraphRevision: 2,
+    expectedDefinitionRevision: 3,
+    operations: [{ type: "definition.remove", id: definition.id, version: definition.version }],
+  });
+  assert.equal(removed.ok, true);
+  if (!removed.ok) return;
+  assert.deepEqual(ws.readDocument().definitionLayouts, {});
 });

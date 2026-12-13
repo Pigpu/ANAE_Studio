@@ -12,6 +12,7 @@ import {
   clampZoom,
   panAt,
   screenToWorld,
+  wireHitStrokeWidth,
   zoomAt,
   type Point,
   type ViewState,
@@ -59,7 +60,11 @@ const props = defineProps<{
   modules: readonly ModuleDefinition[];
   selectedNodeId: string;
   selectedNodeIds: readonly string[];
+  /** M2.5-10d-02: one wire can be selected; node and wire selection never mix. */
+  selectedConnectionId?: string;
   localPositions: Readonly<Record<string, CanvasPoint>>;
+  /** Nodes the user placed explicitly; the untouched-layout separation skips them. */
+  pinnedNodeIds?: readonly string[];
   localLockedIds: readonly string[];
   hiddenLayerIds?: readonly string[];
   soloLayerId?: string | null;
@@ -88,6 +93,8 @@ const emit = defineEmits<{
   (e: "update-positions", updates: Readonly<Record<string, CanvasPoint>>): void;
   (e: "commit-parameter", nodeId: string, parameterId: string, value: number): void;
   (e: "delete-nodes", nodeIds: readonly string[]): void;
+  (e: "select-connection", connectionId: string): void;
+  (e: "delete-connection", connectionId: string): void;
   (e: "set-nodes-locked", nodeIds: readonly string[], locked: boolean): void;
   (e: "toggle-node-lock", nodeId: string): void;
   (e: "copy-selection", positions: Readonly<Record<string, CanvasPoint>>): void;
@@ -122,6 +129,8 @@ const isPanning = ref(false);
 const spaceHeld = ref(false);
 const lastPointerWorld = ref<Point | null>(null);
 const userHasDragged = ref(false);
+/** True once the user pans or zooms; container resizes then keep their view. */
+const viewTouched = ref(false);
 
 // Marquee box selection state
 const marqueeRect = ref<Rect | null>(null);
@@ -183,6 +192,8 @@ interface WireView {
   readonly id: string;
   readonly d: string;
   readonly kind: "audio" | "control" | "event";
+  /** False for the synthetic terminal wire: it mirrors the output, not a connection. */
+  readonly connection: boolean;
 }
 
 // Drag-to-connect state: one port dot is being wired to a target port
@@ -335,6 +346,7 @@ const resolvedPositions = computed<Record<string, CanvasPoint>>(() => {
       const pb = result[b.id]!;
       return pa.y - pb.y || pa.x - pb.x;
     });
+    const pinned = new Set(props.pinnedNodeIds ?? []);
     for (let i = 0; i < ordered.length; i += 1) {
       const a = ordered[i]!;
       const pa = result[a.id]!;
@@ -342,11 +354,29 @@ const resolvedPositions = computed<Record<string, CanvasPoint>>(() => {
       for (let j = i + 1; j < ordered.length; j += 1) {
         const b = ordered[j]!;
         const pb = result[b.id]!;
+        // A node the user dropped or pasted keeps the exact point it was put at.
+        if (pinned.has(b.id)) continue;
         const horizOverlap = pa.x < pb.x + NODE_WIDTH + 18 && pa.x + NODE_WIDTH + 18 > pb.x;
         const minNextY = pa.y + ha + 20;
         if (horizOverlap && pb.y < minNextY) {
           result[b.id] = { x: pb.x, y: minNextY };
         }
+      }
+    }
+    // The terminal OUTPUT card is UI-only, so this untouched-layout pass has to
+    // clear it too: a card underneath it would hide its ports (M2.5-10d-03).
+    const terminal = outputNodePosition.value;
+    for (const node of current.nodes) {
+      if (pinned.has(node.id)) continue;
+      const point = result[node.id];
+      if (point === undefined) continue;
+      const height = heights.get(node.id) ?? 150;
+      const overlapsX = point.x < terminal.x + NODE_WIDTH + 18
+        && point.x + NODE_WIDTH + 18 > terminal.x;
+      const overlapsY = point.y < terminal.y + OUTPUT_NODE_HEIGHT + 18
+        && point.y + height + 18 > terminal.y;
+      if (overlapsX && overlapsY) {
+        result[node.id] = { x: point.x, y: terminal.y + OUTPUT_NODE_HEIGHT + 20 };
       }
     }
   }
@@ -490,6 +520,7 @@ const wires = computed<readonly WireView[]>(() => {
       id: connection.id,
       d: buildBezierWirePath(x1, y1, x2, y2),
       kind,
+      connection: true,
     });
   }
   // Terminal wire: the producer that feeds the project output -> output node.
@@ -504,6 +535,7 @@ const wires = computed<readonly WireView[]>(() => {
         d: buildBezierWirePath(from.x + NODE_WIDTH, from.y + portCenter(fromIndex),
                                position.x, position.y + portCenter(0)),
         kind: "audio",
+        connection: false,
       });
     }
   }
@@ -515,6 +547,42 @@ const allSelectedLocked = computed(() => {
   const viewMap = new Map(nodeViews.value.map((v) => [v.id, v] as const));
   return props.selectedNodeIds.every((id) => viewMap.get(id)?.locked === true);
 });
+
+/* ── Wire selection, context menu and deletion (M2.5-10d-02) ── */
+const wireMenu = ref<{ readonly connectionId: string; readonly x: number; readonly y: number } | null>(null);
+const selectableWires = computed(() => wires.value.filter((wire) => wire.connection));
+const selectedWireId = computed(() => props.selectedConnectionId ?? "");
+const wireHitWidth = computed(() => `${wireHitStrokeWidth(view.value.zoom)}px`);
+
+function onWirePointerDown(wire: WireView, event: PointerEvent): void {
+  if (!wire.connection || event.button !== 0) return;
+  event.stopPropagation();
+  wireMenu.value = null;
+  emit("select-connection", wire.id);
+}
+
+function onWireContextMenu(wire: WireView, event: MouseEvent): void {
+  if (!wire.connection) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("select-connection", wire.id);
+  const stage = bodyShellRef.value?.getBoundingClientRect();
+  wireMenu.value = {
+    connectionId: wire.id,
+    x: Math.round(event.clientX - (stage?.left ?? 0)),
+    y: Math.round(event.clientY - (stage?.top ?? 0)),
+  };
+}
+
+function closeWireMenu(): void {
+  wireMenu.value = null;
+}
+
+function deleteWireFromMenu(): void {
+  const id = wireMenu.value?.connectionId ?? "";
+  wireMenu.value = null;
+  if (id !== "") emit("delete-connection", id);
+}
 
 const zoomPercent = computed(() => `${Math.round(view.value.zoom * 100)}%`);
 
@@ -539,6 +607,8 @@ function viewportOrigin(): { left: number; top: number } {
 }
 
 function fitToGraph(): void {
+  // An explicit fit hands the view back to the automatic one.
+  viewTouched.value = false;
   const vp = viewportRef.value;
   if (vp === null || nodeViews.value.length === 0) {
     view.value = { pan: { x: 48, y: 36 }, zoom: 1 };
@@ -579,6 +649,7 @@ function fitToGraph(): void {
 }
 
 function resetZoom(): void {
+  viewTouched.value = true;
   const vp = viewportRef.value;
   if (vp === null) {
     view.value = { pan: { x: 48, y: 36 }, zoom: 1 };
@@ -590,6 +661,7 @@ function resetZoom(): void {
 }
 
 function stepZoom(factor: number): void {
+  viewTouched.value = true;
   const vp = viewportRef.value;
   if (vp === null) return;
   const rect = vp.getBoundingClientRect();
@@ -603,15 +675,41 @@ watch(
   (nextId, prevId) => {
     if (nextId && nextId !== prevId) {
       userHasDragged.value = false;
+      viewTouched.value = false;
       requestAnimationFrame(() => fitToGraph());
     }
   },
 );
 
+/**
+ * Re-fit when the canvas container changes size (window resize, dock collapse),
+ * but only while the user has not taken over the view. A manual pan or zoom is
+ * kept: the "适应画布" button is the explicit way back (M2.5-10d-04).
+ */
+let resizeObserver: ResizeObserver | null = null;
+watch(viewportRef, (element) => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  if (element === null || typeof ResizeObserver === "undefined") return;
+  let lastWidth = element.clientWidth;
+  let lastHeight = element.clientHeight;
+  resizeObserver = new ResizeObserver(() => {
+    const width = element.clientWidth;
+    const height = element.clientHeight;
+    if (Math.abs(width - lastWidth) < 2 && Math.abs(height - lastHeight) < 2) return;
+    lastWidth = width;
+    lastHeight = height;
+    if (viewTouched.value) return;
+    requestAnimationFrame(() => fitToGraph());
+  });
+  resizeObserver.observe(element);
+}, { flush: "post" });
+
 /* ── Viewport Pointer & Wheel Interaction (Pan, Zoom, Marquee Box Select) ── */
 function onViewportWheel(e: WheelEvent): void {
   if (props.canvasMode !== "draw") return;
   e.preventDefault();
+  viewTouched.value = true;
   const origin = viewportOrigin();
   const scaleFactor = Math.exp(-e.deltaY * 0.00115);
   const nextZoom = clampZoom(view.value.zoom * scaleFactor);
@@ -621,11 +719,14 @@ function onViewportWheel(e: WheelEvent): void {
 function onViewportPointerDown(e: PointerEvent): void {
   const vp = viewportRef.value;
   if (vp === null) return;
+  // A click on empty canvas dismisses the wire menu and the wire selection.
+  wireMenu.value = null;
 
   // Middle (button === 1), right (button === 2) or Space + Left button -> pan canvas anywhere!
   if (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeld.value)) {
     e.preventDefault();
     vp.setPointerCapture(e.pointerId);
+    viewTouched.value = true;
     isPanning.value = true;
     panState = {
       pointerId: e.pointerId,
@@ -933,6 +1034,7 @@ function onNodePointerDown(nodeView: NodeView, e: PointerEvent): void {
   // (the event bubbles up to the viewport pan handler).
   if (e.button === 1 || e.button === 2 || spaceHeld.value) return;
   if (e.button !== 0) return;
+  wireMenu.value = null;
 
   e.stopPropagation();
   const isAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
@@ -1033,6 +1135,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+/**
+ * Any focused form field, including the number inputs that let canvas undo/redo
+ * through. Delete and Backspace inside such a field edit its text, so they must
+ * never delete a wire or a node (M2.5-10d-02).
+ */
+function isFormFieldTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 function viewportCenterWorld(): Point {
   const vp = viewportRef.value;
   if (vp === null) return { x: 320, y: 260 };
@@ -1079,8 +1192,19 @@ function onWindowKeyDown(e: KeyboardEvent): void {
     if (portDragState !== null) {
       cancelPortDrag();
     } else {
+      wireMenu.value = null;
       emit("clear-selection");
     }
+    return;
+  }
+
+  // A selected wire is the active selection: Delete/Backspace removes the wire,
+  // not the node selection (M2.5-10d-02). A focused parameter field keeps its
+  // own Delete/Backspace.
+  if ((e.key === "Delete" || e.key === "Backspace") && (props.selectedConnectionId ?? "") !== ""
+      && !isFormFieldTarget(e.target)) {
+    e.preventDefault();
+    emit("delete-connection", props.selectedConnectionId ?? "");
     return;
   }
 
@@ -1115,6 +1239,7 @@ function onWindowKeyDown(e: KeyboardEvent): void {
     e.preventDefault();
     emit("paste-selection", currentPasteTargetWorld());
   } else if (action === "delete") {
+    if (isFormFieldTarget(e.target)) return;
     e.preventDefault();
     emit("delete-nodes", props.selectedNodeIds);
   }
@@ -1237,6 +1362,11 @@ function findFreeSpot(width = 248, height = 200): Point {
   const center = viewportCenterWorld();
   const start = { x: Math.round(center.x - width / 2), y: Math.round(center.y - height / 2) };
   const placed = nodeViews.value.map((view) => ({ x: view.x, y: view.y, width: 248, height: view.height }));
+  // The terminal OUTPUT card is not a graph node, so it was missing from the
+  // collision list: a palette node could land underneath it and its ports became
+  // unclickable (M2.5-10d-03, control port hidden by OUTPUT at 1920x1080).
+  const terminal = outputNodePosition.value;
+  placed.push({ x: terminal.x, y: terminal.y, width: NODE_WIDTH, height: OUTPUT_NODE_HEIGHT });
   const margin = 24;
   const collides = (candidate: { x: number; y: number }): boolean =>
     placed.some((box) =>
@@ -1349,7 +1479,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
                 :key="`rail-${wire.id}`"
                 :d="wire.d"
                 class="wire-rail"
-                :class="`kind-${wire.kind}`"
+                :class="[`kind-${wire.kind}`, { selected: wire.connection && wire.id === selectedWireId }]"
               />
               <path
                 v-for="wire in wires"
@@ -1357,13 +1487,37 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
                 :data-connection-id="wire.id"
                 :d="wire.d"
                 class="wire-path"
-                :class="`kind-${wire.kind}`"
+                :class="[`kind-${wire.kind}`, { selected: wire.connection && wire.id === selectedWireId }]"
               />
               <path
                 v-if="wirePreviewPath !== null"
                 :d="wirePreviewPath.d"
                 class="wire-preview"
                 :class="`kind-${wirePreviewPath.kind}`"
+              />
+            </svg>
+
+            <!-- Wire hit targets live outside the aria-hidden drawing layer so a
+                 keyboard user can focus and delete a connection. -->
+            <svg class="wire-hit-layer" width="1" height="1">
+              <path
+                v-for="wire in selectableWires"
+                :key="`hit-${wire.id}`"
+                :d="wire.d"
+                class="wire-hit"
+                :class="[`kind-${wire.kind}`, { selected: wire.id === selectedWireId }]"
+                :style="{ strokeWidth: wireHitWidth }"
+                :data-connection-id="wire.id"
+                tabindex="0"
+                role="button"
+                :aria-label="t('canvas.wire.aria', { id: wire.id, kind: wire.kind })"
+                :aria-pressed="wire.id === selectedWireId"
+                @pointerdown="onWirePointerDown(wire, $event)"
+                @contextmenu="onWireContextMenu(wire, $event)"
+                @keydown.enter.prevent="emit('select-connection', wire.id)"
+                @keydown.space.prevent="emit('select-connection', wire.id)"
+                @keydown.delete.prevent="emit('delete-connection', wire.id)"
+                @keydown.backspace.prevent="emit('delete-connection', wire.id)"
               />
             </svg>
 
@@ -1607,6 +1761,20 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
               <button type="button" class="hud-btn" @click="fitToGraph">{{ t("canvas.zoomFit") }}</button>
             </div>
           </div>
+        </div>
+
+        <!-- Wire context menu (M2.5-10d-02): right-click a connection to remove it. -->
+        <div
+          v-if="wireMenu !== null"
+          class="wire-menu"
+          role="menu"
+          aria-label="wire actions"
+          :style="{ left: `${wireMenu.x}px`, top: `${wireMenu.y}px` }"
+          @pointerdown.stop
+        >
+          <button type="button" class="wire-menu-item danger" role="menuitem" @click="deleteWireFromMenu">
+            {{ t("canvas.wire.delete") }}
+          </button>
         </div>
 
         <!-- Clean Editable Highlighted Python SDK Script Stage -->
@@ -1998,6 +2166,74 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   stroke: var(--anae-signal-event);
 }
 
+/* Selected wire: clear but not loud (M2.5-10d-02). */
+.wire-path.selected {
+  stroke-width: 3;
+  stroke-opacity: 1;
+}
+
+.wire-rail.selected {
+  stroke-opacity: 0.32;
+}
+
+/* Invisible hit targets above the drawing layer; width is set per zoom so the
+   pointer target stays ~14 screen pixels at any scale. */
+.wire-hit-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.wire-hit {
+  fill: none;
+  stroke: transparent;
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: none;
+}
+
+.wire-hit.selected {
+  stroke: color-mix(in srgb, var(--anae-accent-primary) 22%, transparent);
+}
+
+.wire-hit:focus-visible {
+  stroke: color-mix(in srgb, var(--anae-accent-primary) 34%, transparent);
+}
+
+.wire-menu {
+  position: absolute;
+  z-index: 40;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--anae-border-default);
+  border-radius: var(--anae-radius-sm);
+  background: var(--anae-bg-panel);
+  box-shadow: var(--anae-shadow-card);
+}
+
+.wire-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--anae-radius-xs);
+  background: transparent;
+  color: var(--anae-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wire-menu-item:hover {
+  background: var(--anae-bg-control);
+}
+
+.wire-menu-item.danger {
+  color: var(--anae-signal-event);
+}
+
 /* Dashed preview wire while dragging from a port dot */
 .wire-preview {
   fill: none;
@@ -2240,13 +2476,19 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   box-shadow: 0 0 10px color-mix(in srgb, var(--anae-signal-audio) 75%, transparent);
   pointer-events: auto;
   cursor: crosshair;
+  /* A port always paints above the card's own text, so a title can never
+     swallow the click (M2.5-10d-06). */
+  z-index: 3;
 }
 
-/* Generous invisible hit area so tiny port dots are easy to grab */
+/* Generous invisible hit area so tiny port dots are easy to grab. The inset is
+   capped at half the row gap (PORT_GAP 22, dot 12) so neighbouring ports never
+   steal each other's clicks; that keeps the target 16-22 screen px across the
+   normal zoom range (M2.5-10d-06). */
 .node-port::before {
   content: "";
   position: absolute;
-  inset: -7px;
+  inset: -5px;
   border-radius: 50%;
 }
 

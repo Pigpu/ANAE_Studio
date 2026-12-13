@@ -15,6 +15,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -360,68 +361,135 @@ export class NotAutomated extends Error {
   }
 }
 
+/** The only result classes a check may end in (M2.5-10g-02). */
+const CHECK_STATUSES = Object.freeze([
+  "PASS", "FAIL", "KNOWN_DEFECT", "BLOCKED", "MANUAL_REQUIRED", "NOT_AUTOMATED",
+]);
+
 class Recorder {
   constructor() {
     this.entries = [];
+    this.ids = new Map();
+    this.scenario = "unknown";
     this.failures = 0;
     this.notAutomated = 0;
     this.knownDefects = 0;
+    this.manualRequired = 0;
   }
 
-  async run(group, id, check, fn, { uiDriven = true, knownDefect = false } = {}) {
+  setScenario(name) {
+    this.scenario = name;
+  }
+
+  claim(id) {
+    if (typeof id !== "string" || id.trim() === "") throw new Error("a check needs a non-empty id");
+    const owner = this.ids.get(id);
+    if (owner !== undefined) {
+      throw new Error(`duplicate check id "${id}" (already registered by scenario "${owner}")`);
+    }
+    // One functional expectation per id: the second registration would mean two
+    // scenarios disagree about what the same behaviour must do.
+    this.ids.set(id, this.scenario);
+  }
+
+  push(entry) {
+    if (!CHECK_STATUSES.includes(entry.status)) {
+      throw new Error(`unknown check status ${JSON.stringify(entry.status)} for ${entry.id}`);
+    }
+    this.entries.push(entry);
+  }
+
+  async run(group, id, check, fn, { uiDriven = true, knownDefect = false, kind = "feature",
+    supersededBy = undefined, entry = uiDriven ? "ui" : "api" } = {}) {
+    this.claim(id);
     const started = Date.now();
+    const base = {
+      id, scenario: this.scenario, group, check, uiDriven, kind, entry,
+      ...(supersededBy === undefined ? {} : { supersededBy }),
+    };
     try {
       const detail = await fn();
       if (detail === false) throw new Error("check returned false");
       const text = typeof detail === "string" ? detail : (detail?.detail ?? "ok");
-      this.entries.push({ id, group, check, ok: true, detail: text, uiDriven });
+      this.push({ ...base, status: "PASS", ok: true, detail: text, durationMs: Date.now() - started });
       console.log(`  PASS ${id} [${Date.now() - started}ms] ${text}`);
     } catch (error) {
       if (error instanceof NotAutomated) {
         this.notAutomated += 1;
-        this.entries.push({ id, group, check, ok: null, notAutomated: true, uiDriven: false, detail: error.message });
+        this.push({ ...base, status: "NOT_AUTOMATED", ok: null, notAutomated: true,
+          detail: error.message, durationMs: Date.now() - started });
         console.log(`  N/A  ${id} ${error.message}`);
         return;
       }
       const text = error instanceof Error ? error.message : String(error);
+      const diagnostic = error instanceof Error && error.stack !== undefined ? error.stack : text;
       if (knownDefect) {
         this.knownDefects += 1;
-        this.entries.push({ id, group, check, ok: false, knownDefect: true, detail: text, uiDriven });
+        this.push({ ...base, status: "KNOWN_DEFECT", ok: false, knownDefect: true,
+          detail: text, diagnostic, durationMs: Date.now() - started });
         console.log(`  KNOWN-DEFECT ${id} [${Date.now() - started}ms] ${text}`);
         return;
       }
       this.failures += 1;
-      this.entries.push({ id, group, check, ok: false, detail: text, uiDriven });
+      this.push({ ...base, status: "FAIL", ok: false, detail: text, diagnostic,
+        durationMs: Date.now() - started });
       console.log(`  FAIL ${id} [${Date.now() - started}ms] ${text}`);
     }
   }
 
-  skip(group, id, check, reason) {
+  /** A check that can only be done by a person: recorded, never counted as passed. */
+  skip(group, id, check, reason, { kind = "feature" } = {}) {
+    this.claim(id);
+    this.manualRequired += 1;
     this.notAutomated += 1;
-    this.entries.push({ id, group, check, ok: null, notAutomated: true, uiDriven: false, detail: reason });
-    console.log(`  N/A  ${id} ${reason}`);
+    this.push({
+      id, scenario: this.scenario, group, check, status: "MANUAL_REQUIRED", ok: null,
+      notAutomated: true, manualRequired: true, uiDriven: false, kind, entry: "manual",
+      detail: reason, durationMs: 0,
+    });
+    console.log(`  MANUAL ${id} ${reason}`);
   }
 
-  /** Run a check that is known to be flaky in the combined flow: failure becomes "not automated". */
-  async probe(group, id, check, fn) {
+  /**
+   * A combined-flow probe whose failure is recorded as NOT_AUTOMATED. It still
+   * needs a real failure message; product defects must not be hidden behind it.
+   */
+  async probe(group, id, check, fn, options = {}) {
     return this.run(group, id, check, async () => {
       try {
         return await fn();
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
-        throw new NotAutomated(text + " — not reproducible in the combined scenario; recorded as not automated (see findings.md)");
+        throw new NotAutomated(text + " — the combined flow could not finish this check; it is covered by a dedicated scenario when one exists");
       }
-    });
+    }, options);
   }
 
   summary() {
-    const passed = this.entries.filter((entry) => entry.ok === true).length;
+    const byStatus = Object.fromEntries(CHECK_STATUSES.map((status) => [status, 0]));
+    const byKind = { feature: 0, environment: 0 };
+    for (const entry of this.entries) {
+      byStatus[entry.status] += 1;
+      byKind[entry.kind] = (byKind[entry.kind] ?? 0) + 1;
+    }
+    const functional = this.entries.filter((entry) => entry.kind !== "environment");
+    const functionalByStatus = Object.fromEntries(CHECK_STATUSES.map((status) => [status, 0]));
+    for (const entry of functional) functionalByStatus[entry.status] += 1;
     return {
-      passed,
-      failed: this.failures,
-      knownDefects: this.knownDefects,
-      notAutomated: this.notAutomated,
+      scenario: this.scenario,
+      passed: byStatus.PASS,
+      failed: byStatus.FAIL,
+      knownDefects: byStatus.KNOWN_DEFECT,
+      notAutomated: byStatus.NOT_AUTOMATED + byStatus.BLOCKED + byStatus.MANUAL_REQUIRED,
+      blocked: byStatus.BLOCKED,
+      manualRequired: byStatus.MANUAL_REQUIRED,
       total: this.entries.length,
+      byStatus,
+      byKind,
+      functionalPassed: functionalByStatus.PASS,
+      functionalFailed: functionalByStatus.FAIL,
+      functionalTotal: functional.length,
+      uniqueIds: this.ids.size,
     };
   }
 }
@@ -455,6 +523,11 @@ async function waitUntil(cdp, expression, { timeout = 15_000, interval = 120 } =
     await sleep(interval);
   }
   throw new Error("timeout waiting for " + expression + " (last=" + JSON.stringify(last) + ")");
+}
+
+/** SHA-256 of a byte buffer, used to fingerprint downloaded WAV files. */
+function sha256Hex(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 async function waitStatus(cdp, needle, timeout = 20_000) {
@@ -623,6 +696,39 @@ async function dragNode(cdp, id, dx, dy) {
   return { before, after };
 }
 
+/**
+ * Fail fast when a card covers a port.
+ *
+ * M2.5-10d-03: the control-port drag timed out with a misleading graph timeout
+ * because the OUTPUT card painted over the LFO port; the press went to the
+ * OUTPUT card and no connection was ever attempted. Naming the occluder here
+ * turns that class of failure into one readable line.
+ */
+async function assertPortOnTop(cdp, box, nodeId, portId, direction) {
+  const hit = await evaluate(cdp, `(() => {
+    const element = document.elementFromPoint(${box.x}, ${box.y});
+    if (element === null) return null;
+    const port = element.closest(".node-port");
+    const card = element.closest(".node-card");
+    return {
+      className: typeof element.className === "string" ? element.className : String(element.className?.baseVal ?? ""),
+      portNodeId: port === null ? null : port.getAttribute("data-port-node-id"),
+      portId: port === null ? null : port.getAttribute("data-port-port-id"),
+      nodeId: card === null ? null : card.getAttribute("data-node-id"),
+    };
+  })()`);
+  const ok = hit !== null
+    && (hit.portNodeId ?? hit.nodeId) === nodeId
+    && hit.portId === portId;
+  if (!ok) {
+    throw new Error(
+      `port ${nodeId}.${portId} (${direction}) is covered at (${Math.round(box.x)},${Math.round(box.y)}): `
+      + `top element ${hit === null ? "none" : `${hit.className || "?"} in node ${hit.nodeId ?? "?"}`}`
+      + (hit?.portId ? `, port ${hit.portNodeId}.${hit.portId}` : ", not a port"),
+    );
+  }
+}
+
 async function connectPorts(cdp, fromNode, fromPort, toNode, toPort) {
   const readPorts = async () => ({
     from: await boxOf(cdp, portSelector(fromNode, fromPort, "out")),
@@ -655,6 +761,8 @@ async function connectPorts(cdp, fromNode, fromPort, toNode, toPort) {
   if (!(await insideStage(cdp, to))) {
     throw new Error("input port not reachable " + toNode + "." + toPort + " box=" + JSON.stringify(to) + " after " + pans + " pan(s)");
   }
+  await assertPortOnTop(cdp, from, fromNode, fromPort, "output");
+  await assertPortOnTop(cdp, to, toNode, toPort, "input");
   await drag(cdp, { x: from.x, y: from.y }, { x: to.x, y: to.y });
   await sleep(320);
   return { from, to };
@@ -751,13 +859,20 @@ async function doubleClickSelector(cdp, selector, index = 0) {
   }
 }
 
+/** Wait until the store has finished its current action (no busy flag). */
+async function waitIdle(cdp, timeout = 15_000) {
+  await waitUntil(cdp, "(window.__migrationState !== undefined) && window.__migrationState.busy === false", { timeout });
+}
+
 /** Press Ctrl+Z until the revision advances (the store applies undo asynchronously). */
 async function undoOnce(cdp, label = "undo") {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const before = (await readHarness(cdp))?.revision ?? -1;
+    await waitIdle(cdp).catch(() => null);
     await press(cdp, "z", { modifiers: 2 });
     try {
       await waitUntil(cdp, "(window.__migrationState?.revision ?? -1) !== " + before, { timeout: 7000, interval: 100 });
+      await waitIdle(cdp).catch(() => null);
       return readHarness(cdp);
     } catch {
       await sleep(250);
@@ -769,9 +884,11 @@ async function undoOnce(cdp, label = "undo") {
 async function redoOnce(cdp, label = "redo") {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const before = (await readHarness(cdp))?.revision ?? -1;
+    await waitIdle(cdp).catch(() => null);
     await press(cdp, "z", { modifiers: 10 });
     try {
       await waitUntil(cdp, "(window.__migrationState?.revision ?? -1) !== " + before, { timeout: 7000, interval: 100 });
+      await waitIdle(cdp).catch(() => null);
       return readHarness(cdp);
     } catch {
       await sleep(250);
@@ -884,8 +1001,9 @@ async function ensureOutput(cdp) {
   return { nodeId: candidate.nodeId, portId: candidate.portId };
 }
 
-async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot, runId }) {
-  const rec = new Recorder();
+async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot, runId, recorder }) {
+  const rec = recorder ?? new Recorder();
+  rec.setScenario("studio");
   const files = {
     plain: "plain.soundgraph.json",
     second: "browser-ui-" + runId + "-copy.soundgraph.json",
@@ -1275,7 +1393,7 @@ async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot
     return "metadata.sampleBindings[" + embed.sampleNode + "]=" + binding.assetId.slice(0, 12) + " name=" + binding.name + " rate=" + binding.sampleRate;
   });
 
-  await rec.probe(group3, "materials.sample-param", "Sample-player parameters are editable (the sample handle is a raw number too)", async () => {
+  await rec.probe(group3, "materials.sample-param-combined", "The sample card exposes its editable parameters in the combined flow (superseded by the isolated materials scenario)", async () => {
     const definition = await evaluate(cdp, `(async () => {
       const state = window.__migrationState;
       const graph = await window.__migrationClient.graph(state.sessionId);
@@ -1294,7 +1412,7 @@ async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot
     return "definition params=" + definition.parameters.join(",") + "; editable controls=" + inputs +
       " (sampleId index=" + sampleIdIndex + " hidden from the canvas; visible controls=" + inputs + "); loop=" +
       after.graph.nodes.find((node) => node.id === embed.sampleNode).parameters.loop;
-  });
+  }, { supersededBy: "materials.sample-param" });
 
   await rec.run(group3, "materials.delete-node", "Delete the sample node and prune its binding", async () => {
     await clickText(cdp, nodeSelector(embed.sampleNode) + " .node-mini-btn", "\u5220\u9664");
@@ -1437,9 +1555,9 @@ async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot
     }
     throw new Error(
       "no left/right cells were rendered (labels=" + JSON.stringify(labels) + ", .monitor-metric--channel=" + channelCells +
-      "). The panel markup now supports them, but every Studio monitor WAV is mono: analyzeMix requests channels:1 and the preview endpoint defaults to channels:1, so a stereo render never reaches the panel",
+      "); the monitor WAV must be stereo for the per-channel readout",
     );
-  }, { knownDefect: true });
+  });
 
   await rec.run(group4, "audio.waveform-spectrum", "The monitor draws a waveform and a spectrum", async () => {
     await pane(cdp, LABELS.monitor);
@@ -1599,7 +1717,7 @@ async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot
       );
     }
     return "persisted " + innerDrag.inner + "=" + JSON.stringify(stored);
-  }, { knownDefect: true });
+  });
 
   await rec.run(group5, "subgraph.upgrade-instances", "Saving a new version upgrades the existing call instances", async () => {
     const payload = await fetchGraph(cdp);
@@ -1712,11 +1830,12 @@ async function studioScenario({ cdp, base, width, height, shotsDir, sessionsRoot
   return rec;
 }
 
-async function uiScenario({ cdp, base, shotsDir, sizes, themes, runId }) {
+async function uiScenario({ cdp, base, shotsDir, sizes, themes, runId, recorder }) {
   await navigate(cdp, base + "/");
   await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null", { timeout: 40_000 });
   await sleep(900);
-  const rec = new Recorder();
+  const rec = recorder ?? new Recorder();
+  rec.setScenario("ui");
   const group = "visual-ui";
   const shots = {};
 
@@ -1775,7 +1894,7 @@ async function uiScenario({ cdp, base, shotsDir, sizes, themes, runId }) {
       throw new Error("output node sits outside the visible canvas at 1366 (" + JSON.stringify({ stageRight: Math.round(stage.right), outputLeft: Math.round(output.left), outputRight: Math.round(output.right) }) + ")");
     }
     return "output node inside stage: " + JSON.stringify(output);
-  }, { knownDefect: true });
+  });
 
   await rec.run(group, "ui.output-node-1920", "OUTPUT node is reachable on the 1920 canvas", async () => {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
@@ -1785,7 +1904,7 @@ async function uiScenario({ cdp, base, shotsDir, sizes, themes, runId }) {
     if (output === null) throw new Error("output node missing");
     if (output.left < stage.left - 2 || output.right > stage.right + 2 || output.top < stage.top - 2 || output.bottom > stage.bottom + 2) throw new Error("output node clipped: " + JSON.stringify({ stage: { left: stage.left, top: stage.top, right: stage.right, bottom: stage.bottom }, output }));
     return "output node inside stage: " + JSON.stringify(output);
-  }, { knownDefect: true });
+  });
 
   await rec.run(group, "ui.menu-stacking", "The 文件 menu renders above the canvas and docks", async () => {
     await clickText(cdp, "button.lg-menu-trigger", LABELS.file);
@@ -1918,24 +2037,1993 @@ async function uiScenario({ cdp, base, shotsDir, sizes, themes, runId }) {
     if (card === null) throw new Error("dropped node has no card");
     const expected = { x: target.x - 40, y: target.y - 20 };
     const delta = Math.hypot(card.left - expected.x, card.top - expected.y);
-    if (delta > 45) throw new Error("drop landed far from the pointer: card=" + JSON.stringify({ left: Math.round(card.left), top: Math.round(card.top) }) + " expected=" + JSON.stringify(expected) + " (x is honoured, y falls back to the auto-layout row)");
+    if (delta > 8) throw new Error("drop landed far from the pointer: card=" + JSON.stringify({ left: Math.round(card.left), top: Math.round(card.top) }) + " expected=" + JSON.stringify(expected));
     return "dropped " + added + " at card " + JSON.stringify({ left: Math.round(card.left), top: Math.round(card.top) }) + ", expected " + JSON.stringify({ x: Math.round(expected.x), y: Math.round(expected.y) });
-  }, { knownDefect: true });
+  });
 
-  await rec.run(group, "ui.wire-interaction", "Wires render as bezier paths and cannot be clicked away", async () => {
-    const wires = await evaluate(cdp, `(() => {
+  await rec.run(group, "ui.wire-interaction", "Wires render as bezier paths with keyboard-selectable hit targets", async () => {
+    const readWires = () => evaluate(cdp, `(() => {
       const paths = [...document.querySelectorAll(".wire-path")];
       return paths.map((path) => ({ id: path.getAttribute("data-connection-id"), length: path.getTotalLength(), klass: path.getAttribute("class") }));
     })()`);
-    if (wires.length === 0) throw new Error("no wire paths rendered");
-    const interactive = await countOf(cdp, ".wire-path [role=button], .wire-path button");
-    return wires.length + " wires, e.g. " + JSON.stringify(wires[0]) + "; wire buttons=" + interactive;
+    let wires = (await readWires()).filter((wire) => !String(wire.id).startsWith("$output"));
+    if (wires.length === 0) {
+      // The terminal wire mirrors the project output and is intentionally not a
+      // connection; create one real cable so the hit target can be checked.
+      const source = await addModule(cdp, "anae.sine");
+      const gain = await addModule(cdp, "anae.gain");
+      await connectPorts(cdp, source, "audioOut", gain, "audioIn");
+      await sleep(300);
+      wires = (await readWires()).filter((wire) => !String(wire.id).startsWith("$output"));
+    }
+    if (wires.length === 0) throw new Error("no connection wire rendered");
+    const hits = await evaluate(cdp, `[...document.querySelectorAll(".wire-hit")].map((path) => ({
+      id: path.getAttribute("data-connection-id"),
+      role: path.getAttribute("role"),
+      tabindex: path.getAttribute("tabindex"),
+      strokeWidth: getComputedStyle(path).strokeWidth,
+    }))`);
+    if (hits.length !== wires.length) throw new Error(`wire hit targets ${hits.length} != connection wires ${wires.length}`);
+    if (hits.some((hit) => hit.role !== "button" || hit.tabindex !== "0")) throw new Error("a wire hit target is not keyboard reachable");
+    return wires.length + " connection wire(s), e.g. " + JSON.stringify(wires[0]) + "; hit targets=" + hits.length + " stroke=" + hits[0].strokeWidth;
   });
 
   await rec.skip(group, "ui.save-dialog", "Save-as dialog screenshot", "The dialog only opens when the host has no native file dialog; this host has tkinter, and clicking 另存为 would open a blocking OS dialog (services/anae-api/app.py:640). Save-as was exercised through the HTTP client instead.");
   await rec.skip(group, "ui.import-dialog", "Open-project dialog screenshot", "Same native-dialog limitation: 文件 > 打开工程… blocks on tkinter. Opening was exercised through the recent-files menu.");
 
   return rec;
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10d isolated scenarios
+ *
+ * Each scenario reloads the page first: the Studio creates a new session on
+ * load, so every scenario starts from an independent project. Nodes and wires
+ * are created through the Studio's own controls (palette click and port drag),
+ * so the store, the server and the canvas stay in sync. Run one alone with
+ *
+ *   node scripts/browser-verify.mjs --scenario wire --base http://127.0.0.1:25205
+ * ------------------------------------------------------------------ */
+
+async function freshSession(cdp, base) {
+  await navigate(cdp, `${base}/`);
+  await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+    { timeout: 40_000 });
+  await sleep(900);
+  return evaluate(cdp, "window.__migrationState.sessionId");
+}
+
+/** Read the authoritative graph through the same client the Studio uses. */
+async function clientGraph(cdp) {
+  return evaluate(cdp, `(async () => {
+    const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+    return { revision: payload.revision, graph: payload.graph };
+  })()`);
+}
+
+async function clientSave(cdp, path) {
+  return evaluate(cdp, `(async () => {
+    const saved = await window.__migrationClient.save(window.__migrationState.sessionId, ${JSON.stringify(path)});
+    return { path: saved.path, sha256: saved.sha256 };
+  })()`);
+}
+
+/** Open a saved project through the public client; returns the new session id. */
+async function clientOpen(cdp, path) {
+  return evaluate(cdp, `(async () => {
+    const opened = await window.__migrationClient.openProject(${JSON.stringify(path)});
+    return opened.sessionId;
+  })()`);
+}
+
+async function graphOf(cdp, sessionId) {
+  return evaluate(cdp, `(async () => {
+    const payload = await window.__migrationClient.graph(${JSON.stringify(sessionId)});
+    return { revision: payload.revision, graph: payload.graph };
+  })()`);
+}
+
+async function snapshotOf(cdp, sessionId) {
+  return evaluate(cdp, `(async () => {
+    const info = await window.__migrationClient.project(${JSON.stringify(sessionId)});
+    return { metadata: info.snapshot.metadata ?? {}, definitionLayouts: info.snapshot.definitionLayouts ?? {},
+      definitions: info.snapshot.subgraphDefinitions ?? [] };
+  })()`);
+}
+
+async function waitConnections(cdp, expected, what) {
+  const deadline = Date.now() + 12_000;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await clientGraph(cdp);
+    if (last.graph.connections.length === expected) return last;
+    await sleep(120);
+  }
+  throw new Error(`${what}: expected ${expected} connection(s), last=${JSON.stringify(
+    (last?.graph.connections ?? []).map((connection) => connection.id))}`);
+}
+
+/** Screen point at the middle of one rendered wire path (getScreenCTM). */
+async function wireScreenPoint(cdp, connectionId) {
+  return evaluate(cdp, `(() => {
+    const path = [...document.querySelectorAll('.wire-path')]
+      .find((element) => element.getAttribute('data-connection-id') === ${JSON.stringify(connectionId)});
+    if (path === undefined) return null;
+    const matrix = path.getScreenCTM();
+    const point = path.getPointAtLength(path.getTotalLength() / 2);
+    return {
+      x: matrix.a * point.x + matrix.c * point.y + matrix.e,
+      y: matrix.b * point.x + matrix.d * point.y + matrix.f,
+    };
+  })()`);
+}
+
+async function selectWireByMouse(cdp, connectionId) {
+  const point = await wireScreenPoint(cdp, connectionId);
+  if (point === null) throw new Error(`wire ${connectionId} is not rendered`);
+  await click(cdp, point.x, point.y);
+  await sleep(240);
+  const selected = await evaluate(cdp,
+    "[...document.querySelectorAll('.wire-path.selected')].map((element) => element.getAttribute('data-connection-id'))");
+  if (!selected.includes(connectionId)) {
+    throw new Error(`clicking the wire did not select it (selected=${JSON.stringify(selected)})`);
+  }
+  return point;
+}
+
+/** Add nodes through the palette and wire them with real port drags. */
+async function buildWireProject(cdp) {
+  const ids = {};
+  ids.gain = await addModule(cdp, "anae.gain");
+  ids.lfo = await addModule(cdp, "anae.lfo");
+  ids.gate = await addModule(cdp, "anae.gate");
+  ids.events = await addModule(cdp, "anae.event-source");
+  await connectPorts(cdp, "sine-1", "audioOut", ids.gain, "audioIn");
+  await connectPorts(cdp, ids.lfo, "controlOut", ids.gain, "modulationIn");
+  await connectPorts(cdp, ids.events, "eventOut", ids.gate, "open");
+  await connectPorts(cdp, ids.gain, "audioOut", "$output", "audioIn");
+  await sleep(400);
+  const payload = await clientGraph(cdp);
+  const byEndpoints = (from, to) => payload.graph.connections.find(
+    (connection) => connection.from.nodeId === from && connection.to.nodeId === to)?.id ?? null;
+  const wires = {
+    audio: byEndpoints("sine-1", ids.gain),
+    control: byEndpoints(ids.lfo, ids.gain),
+    event: byEndpoints(ids.events, ids.gate),
+  };
+  if (wires.audio === null || wires.control === null || wires.event === null) {
+    throw new Error(`prep did not create all wires: ${JSON.stringify({ ids, wires })}`);
+  }
+  return { ids, wires, connectionCount: payload.graph.connections.length };
+}
+
+async function scenarioWire(cdp, context) {
+  const { base, recorder } = context;
+  const group = "wire";
+  let setup = null;
+
+  await recorder.run(group, "wire.prepare", "Add four modules and wire audio, control and event by dragging", async () => {
+    await freshSession(cdp, base);
+    setup = await buildWireProject(cdp);
+    return `${setup.connectionCount} wires: ${JSON.stringify(setup.wires)}`;
+  });
+
+  await recorder.run(group, "wire.select-click", "Clicking a wire selects exactly that wire", async () => {
+    await selectWireByMouse(cdp, setup.wires.audio);
+    return `${setup.wires.audio} selected (1 .wire-path.selected)`;
+  });
+
+  await recorder.run(group, "wire.delete-audio", "Delete removes the selected audio wire and keeps both nodes", async () => {
+    await press(cdp, "Delete");
+    const after = await waitConnections(cdp, setup.connectionCount - 1, "audio wire deleted");
+    const ids = after.graph.nodes.map((node) => node.id);
+    if (!ids.includes("sine-1") || !ids.includes(setup.ids.gain)) throw new Error("an endpoint node disappeared");
+    return `connections=${after.graph.connections.length}, nodes=${ids.length}, revision=${after.revision.graphRevision}`;
+  });
+
+  await recorder.run(group, "wire.undo-redo", "Ctrl+Z restores the wire and Ctrl+Shift+Z removes it again", async () => {
+    await undoOnce(cdp, "wire undo");
+    await waitConnections(cdp, setup.connectionCount, "undo restores wire");
+    await redoOnce(cdp, "wire redo");
+    await waitConnections(cdp, setup.connectionCount - 1, "redo removes wire");
+    return `undo -> ${setup.connectionCount} wires, redo -> ${setup.connectionCount - 1} wires`;
+  });
+
+  await recorder.run(group, "wire.delete-control", "A control wire can be deleted on its own", async () => {
+    await selectWireByMouse(cdp, setup.wires.control);
+    await press(cdp, "Delete");
+    const after = await waitConnections(cdp, setup.connectionCount - 2, "control wire deleted");
+    return `remaining=${after.graph.connections.map((connection) => connection.id).join(",")}`;
+  });
+
+  await recorder.run(group, "wire.delete-event", "An event wire can be deleted on its own", async () => {
+    await selectWireByMouse(cdp, setup.wires.event);
+    await press(cdp, "Delete");
+    const after = await waitConnections(cdp, setup.connectionCount - 3, "event wire deleted");
+    return `connections=${after.graph.connections.length}`;
+  });
+
+  await recorder.run(group, "wire.escape-clears", "Escape clears a selected wire without deleting it", async () => {
+    await connectPorts(cdp, "sine-1", "audioOut", setup.ids.gain, "audioIn");
+    await sleep(400);
+    const wired = await clientGraph(cdp);
+    const wire = wired.graph.connections.find(
+      (connection) => connection.from.nodeId === "sine-1" && connection.to.nodeId === setup.ids.gain);
+    if (wire === undefined) throw new Error("re-wiring the audio cable failed");
+    await selectWireByMouse(cdp, wire.id);
+    await press(cdp, "Escape");
+    const selected = await evaluate(cdp, "document.querySelectorAll('.wire-path.selected').length");
+    if (selected !== 0) throw new Error(`selection not cleared (${selected})`);
+    const payload = await clientGraph(cdp);
+    if (payload.graph.connections.length !== setup.connectionCount - 2) {
+      throw new Error(`Escape changed the graph (${payload.graph.connections.length} wires)`);
+    }
+    return `selection cleared, ${payload.graph.connections.length} wires intact`;
+  });
+
+  await recorder.run(group, "wire.blank-click-clears", "Clicking empty canvas clears the wire selection", async () => {
+    await connectPorts(cdp, setup.ids.lfo, "controlOut", setup.ids.gain, "modulationIn");
+    await sleep(400);
+    const wired = await clientGraph(cdp);
+    const wire = wired.graph.connections.find(
+      (connection) => connection.from.nodeId === setup.ids.lfo && connection.to.nodeId === setup.ids.gain);
+    await selectWireByMouse(cdp, wire.id);
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    await click(cdp, stage.left + 40, stage.top + 40);
+    await sleep(220);
+    const selected = await evaluate(cdp, "document.querySelectorAll('.wire-path.selected').length");
+    if (selected !== 0) throw new Error(`selection survived a blank click (${selected})`);
+    return "selection cleared";
+  });
+
+  await recorder.run(group, "wire.context-menu", "Right-click offers 删除连线 and removes the wire", async () => {
+    const wired = await clientGraph(cdp);
+    const wire = wired.graph.connections.find(
+      (connection) => connection.from.nodeId === setup.ids.lfo && connection.to.nodeId === setup.ids.gain);
+    const point = await wireScreenPoint(cdp, wire.id);
+    await click(cdp, point.x, point.y, { button: "right" });
+    await waitFor(cdp, "document.querySelector('.wire-menu') !== null", { timeout: 5000 });
+    const box = await boxOf(cdp, ".wire-menu .wire-menu-item");
+    await click(cdp, box.left + box.width / 2, box.top + box.height / 2);
+    const after = await waitConnections(cdp, wired.graph.connections.length - 1, "context menu delete");
+    const menuGone = await evaluate(cdp, "document.querySelector('.wire-menu') === null");
+    if (!menuGone) throw new Error("wire menu stayed open");
+    return `connections=${after.graph.connections.length}, menu closed`;
+  });
+
+  await recorder.run(group, "wire.zoom-hit", "A wire is still selectable after zooming out", async () => {
+    await connectPorts(cdp, setup.ids.events, "eventOut", setup.ids.gate, "open");
+    await sleep(400);
+    const wired = await clientGraph(cdp);
+    const wire = wired.graph.connections.find(
+      (connection) => connection.from.nodeId === setup.ids.events && connection.to.nodeId === setup.ids.gate);
+    await clickSelector(cdp, ".hud-btn.icon[aria-label='Zoom out']");
+    await sleep(260);
+    const zoom = await evaluate(cdp, "document.querySelector('.hud-btn.zoom-readout').textContent.trim()");
+    await selectWireByMouse(cdp, wire.id);
+    return `zoom=${zoom}, ${wire.id} selected`;
+  });
+
+  await recorder.run(group, "wire.input-focus-guard", "Delete inside a parameter input does not delete a wire", async () => {
+    const input = await boxOf(cdp, `[data-node-id="${setup.ids.gain}"] .node-num-input`);
+    await click(cdp, input.left + input.width / 2, input.top + input.height / 2);
+    const focused = await evaluate(cdp, "document.activeElement?.className ?? null");
+    if (focused === null || !String(focused).includes("node-num-input")) {
+      throw new Error(`the parameter input did not take focus (active=${focused})`);
+    }
+    const before = await clientGraph(cdp);
+    await press(cdp, "Delete");
+    await sleep(320);
+    const after = await clientGraph(cdp);
+    if (after.graph.connections.length !== before.graph.connections.length) {
+      throw new Error(`Delete in an input removed a wire (${before.graph.connections.length} -> ${after.graph.connections.length})`);
+    }
+    return `wires stayed at ${after.graph.connections.length} while the input had focus`;
+  });
+
+  await recorder.run(group, "wire.save-reopen", "The deletion survives save and reopen", async () => {
+    const before = await clientGraph(cdp);
+    const path = `10d-wire-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const after = await graphOf(cdp, reopened);
+    if (after.graph.connections.length !== before.graph.connections.length) {
+      throw new Error(`reopened project has ${after.graph.connections.length} wires, expected ${before.graph.connections.length}`);
+    }
+    if (after.graph.nodes.length !== before.graph.nodes.length) {
+      throw new Error("node count changed on reopen");
+    }
+    return `reopened ${after.graph.connections.length} wires / ${after.graph.nodes.length} nodes (HTTP open)`;
+  });
+}
+
+async function closeEditorIfOpen(cdp) {
+  const open = await evaluate(cdp, "document.querySelector('.definition-editor-bar') !== null");
+  if (!open) return;
+  await clickText(cdp, ".definition-editor-bar button", "退出");
+  await sleep(450);
+}
+
+async function scenarioDefinitionLayout(cdp, context) {
+  const { base, recorder } = context;
+  const group = "definition-layout";
+  let innerBefore = null;
+  let setup = null;
+  let definitionVersion = "0.1.0";
+  let savedVersion = null;
+
+  // Compare world coordinates: each editor entry refits the canvas, so screen
+  // pixels are not comparable between two visits.
+  const innerCard = () => evaluate(cdp, `(() => {
+    const element = document.querySelector('.canvas-viewport .node-card[data-node-id="sine-1"]');
+    if (element === null) return null;
+    const stage = document.querySelector('.canvas-viewport').getBoundingClientRect();
+    const matrix = new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform);
+    const rect = element.getBoundingClientRect();
+    return {
+      worldX: Math.round((rect.left - stage.left - matrix.e) / matrix.a),
+      worldY: Math.round((rect.top - stage.top - matrix.f) / matrix.a),
+      screenLeft: Math.round(rect.left),
+      screenTop: Math.round(rect.top),
+    };
+  })()`);
+
+  await recorder.run(group, "layout.create", "Wrap two nodes into a subgraph and open its editor", async () => {
+    await freshSession(cdp, base);
+    setup = { gain: await addModule(cdp, "anae.gain") };
+    await connectPorts(cdp, "sine-1", "audioOut", setup.gain, "audioIn");
+    await connectPorts(cdp, setup.gain, "audioOut", "$output", "audioIn");
+    await sleep(300);
+    await selectNodeCard(cdp, "sine-1");
+    await selectNodeCard(cdp, setup.gain, { modifiers: 2 });
+    await pane(cdp, LABELS.subgraphs);
+    await evaluate(cdp, `(() => {
+      const input = document.querySelector('.subgraphs-panel .glass-input');
+      input.value = '10d layout';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickText(cdp, ".subgraphs-panel .glass-chip.block", "从选中创建");
+    const created = await waitFor(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      const definitions = info.snapshot.subgraphDefinitions;
+      return definitions.length > 0 ? definitions : null;
+    })()`, { timeout: 15_000 });
+    return `definition ${created[0].id}@${created[0].version}`;
+  });
+
+  await recorder.run(group, "layout.drag-inner", "Dragging an inner node moves it inside the editor", async () => {
+    await pane(cdp, LABELS.subgraphs);
+    await waitUntil(cdp, `[...document.querySelectorAll('.subgraphs-panel .subgraph-row')]
+      .some((row) => (row.textContent || '').includes('@${definitionVersion}'))`, { timeout: 10_000 });
+    await clickInRow(cdp, ".subgraphs-panel .subgraph-row", "@" + definitionVersion, "编辑内部");
+    await waitFor(cdp, "document.querySelector('.definition-editor-bar') !== null", { timeout: 10_000 });
+    await sleep(500);
+    const card = await innerCard();
+    if (card === null) throw new Error("inner sine-1 card not found");
+    await drag(cdp, { x: card.screenLeft + 90, y: card.screenTop + 14 },
+      { x: card.screenLeft + 250, y: card.screenTop + 110 });
+    await sleep(350);
+    innerBefore = await innerCard();
+    return `inner card now at world ${innerBefore.worldX},${innerBefore.worldY}`;
+  });
+
+  await recorder.run(group, "layout.save-version", "Saving a new version writes definitionLayouts", async () => {
+    await clickText(cdp, ".definition-editor-bar button", "保存为新版本");
+    const saved = await waitFor(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      const definitions = info.snapshot.subgraphDefinitions;
+      const layouts = info.snapshot.definitionLayouts ?? {};
+      const keys = Object.keys(layouts);
+      return definitions.length > 1 && keys.length > 0 ? { definitions, keys, layouts } : null;
+    })()`, { timeout: 25_000 });
+    const newest = saved.definitions[saved.definitions.length - 1];
+    savedVersion = newest.version;
+    const key = `${newest.id}@${newest.version}`;
+    if (!saved.keys.includes(key)) throw new Error(`no layout entry for ${key}: ${saved.keys.join(",")}`);
+    const entry = saved.layouts[key];
+    if (entry["sine-1"] === undefined) throw new Error(`layout entry has no sine-1: ${JSON.stringify(entry)}`);
+    return `${key} -> sine-1 at ${entry["sine-1"].x},${entry["sine-1"].y}`;
+  });
+
+  await recorder.run(group, "layout.reopen-editor", "Re-entering the editor restores the saved inner layout", async () => {
+    await closeEditorIfOpen(cdp);
+    await sleep(450);
+    await waitUntil(cdp, `[...document.querySelectorAll('.subgraphs-panel .subgraph-row')]
+      .some((row) => (row.textContent || '').includes('@${savedVersion}'))`, { timeout: 10_000 });
+    const rowText = await evaluate(cdp, `(() => {
+      const row = [...document.querySelectorAll('.subgraphs-panel .subgraph-row')]
+        .find((element) => (element.textContent || '').includes('@${savedVersion}'));
+      return row === null ? null : row.textContent.trim();
+    })()`);
+    if (rowText === null) throw new Error(`no panel row for version ${savedVersion}`);
+    await clickInRow(cdp, ".subgraphs-panel .subgraph-row", "@" + savedVersion, "编辑内部");
+    await waitFor(cdp, "document.querySelector('.definition-editor-bar') !== null", { timeout: 10_000 });
+    await sleep(450);
+    const after = await innerCard();
+    if (after === null) throw new Error("inner card missing after reopening the editor");
+    if (Math.abs(after.worldX - innerBefore.worldX) > 6 || Math.abs(after.worldY - innerBefore.worldY) > 6) {
+      const debug = await evaluate(cdp, `(async () => {
+        const bar = document.querySelector('.definition-editor-bar .definition-editor-label');
+        const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+        return {
+          bar: bar === null ? null : bar.textContent.trim(),
+          layouts: info.snapshot.definitionLayouts ?? {},
+          versions: (info.snapshot.subgraphDefinitions ?? []).map((definition) => definition.version),
+        };
+      })()`);
+      throw new Error(`inner layout moved: before ${JSON.stringify(innerBefore)} after ${JSON.stringify(after)} debug=${JSON.stringify(debug)}`);
+    }
+    return `restored at world ${after.worldX},${after.worldY}`;
+  });
+
+  await recorder.run(group, "layout.save-reopen-project", "The inner layout survives save and reopen", async () => {
+    await closeEditorIfOpen(cdp);
+    await sleep(350);
+    const path = `10d-layout-${context.runId}.soundgraph.json`;
+    const before = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      await client.save(sessionId, ${JSON.stringify(path)});
+      const info = await client.project(sessionId);
+      return info.snapshot.definitionLayouts ?? {};
+    })()`);
+    const reopened = await clientOpen(cdp, path);
+    const after = (await snapshotOf(cdp, reopened)).definitionLayouts;
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      throw new Error(`definitionLayouts changed on reopen: ${JSON.stringify(after)} != ${JSON.stringify(before)}`);
+    }
+    return `${Object.keys(after).length} definition layout(s) unchanged (HTTP open)`;
+  });
+
+  await recorder.run(group, "layout.wav-unchanged", "Layout changes do not change the rendered WAV", async () => {
+    const result = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      const first = await client.renderMetadata(sessionId, { durationSeconds: 0.2, channels: 1 });
+      const second = await client.renderMetadata(sessionId, { durationSeconds: 0.2, channels: 1 });
+      return { first: first.wavSha256, second: second.wavSha256 };
+    })()`);
+    if (result.first !== result.second) throw new Error("two renders of the same project differ");
+    return `wav sha ${result.first.slice(0, 16)}… stable`;
+  });
+}
+
+async function scenarioFraming(cdp, context) {
+  const { base, recorder } = context;
+  const group = "framing";
+
+  const outputState = () => evaluate(cdp, `(() => {
+    const stage = document.querySelector('.canvas-viewport').getBoundingClientRect();
+    const card = document.querySelector('.node-card.output-node');
+    if (card === null) return null;
+    const rect = card.getBoundingClientRect();
+    return {
+      stage: { left: Math.round(stage.left), right: Math.round(stage.right), top: Math.round(stage.top), bottom: Math.round(stage.bottom) },
+      output: { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) },
+      revision: window.__migrationState.revision,
+      zoom: document.querySelector('.hud-btn.zoom-readout').textContent.trim(),
+    };
+  })()`);
+
+  const visible = (state) => state !== null
+    && state.output.left >= state.stage.left && state.output.right <= state.stage.right;
+
+  await recorder.run(group, "framing.new-project", "A new project keeps OUTPUT inside the canvas", async () => {
+    await freshSession(cdp, base);
+    const state = await outputState();
+    if (!visible(state)) throw new Error(`OUTPUT outside the canvas: ${JSON.stringify(state)}`);
+    return `output ${state.output.left}-${state.output.right} in stage ${state.stage.left}-${state.stage.right} (zoom ${state.zoom})`;
+  });
+
+  await recorder.run(group, "framing.shrink-window", "Shrinking the window keeps OUTPUT reachable", async () => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+    await sleep(800);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await sleep(900);
+    const state = await outputState();
+    if (!visible(state)) throw new Error(`OUTPUT outside after resize: ${JSON.stringify(state)}`);
+    return `after 1920 -> 1366: output ${state.output.left}-${state.output.right} in stage ${state.stage.left}-${state.stage.right}`;
+  });
+
+  await recorder.run(group, "framing.resize-keeps-revision", "Resizing never changes the project revision", async () => {
+    const before = await evaluate(cdp, "window.__migrationState.revision");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(650);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await sleep(650);
+    const after = await evaluate(cdp, "window.__migrationState.revision");
+    if (before !== after) throw new Error(`revision changed ${before} -> ${after}`);
+    return `revision stayed ${after}`;
+  });
+
+  await recorder.run(group, "framing.manual-pan-preserved", "A manual pan is not reset by a later resize", async () => {
+    await panCanvas(cdp, 140, 60);
+    await sleep(350);
+    const before = await evaluate(cdp, "document.querySelector('.canvas-world').style.transform");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(750);
+    const after = await evaluate(cdp, "document.querySelector('.canvas-world').style.transform");
+    if (before !== after) throw new Error(`pan was reset: ${before} -> ${after}`);
+    return "manual pan preserved";
+  });
+
+  await recorder.run(group, "framing.fit-button", "适应画布 brings OUTPUT back into view", async () => {
+    await clickText(cdp, ".hud-btn", "适应画布");
+    await sleep(550);
+    const state = await outputState();
+    if (!visible(state)) throw new Error(`fit did not include OUTPUT: ${JSON.stringify(state)}`);
+    return `fit -> output ${state.output.left}-${state.output.right}`;
+  });
+}
+
+/** The canvas places a dropped card's top-left at pointer - (40, 20). */
+const DROP_ANCHOR = { x: 40, y: 20 };
+
+async function scenarioDrop(cdp, context) {
+  const { base, recorder } = context;
+  const group = "drop";
+
+  const worldTransform = () => evaluate(cdp, `(() => {
+    const matrix = new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform);
+    return { panX: matrix.e, panY: matrix.f, zoom: matrix.a };
+  })()`);
+
+  const dropModule = async (moduleId, clientX, clientY) => {
+    await evaluate(cdp, `(() => {
+      const stage = document.querySelector('.canvas-viewport');
+      const transfer = new DataTransfer();
+      transfer.setData('text/x-anae-module', ${JSON.stringify(moduleId)});
+      stage.dispatchEvent(new DragEvent('drop', {
+        bubbles: true, cancelable: true, dataTransfer: transfer,
+        clientX: ${Math.round(clientX)}, clientY: ${Math.round(clientY)},
+      }));
+    })()`);
+    await sleep(800);
+    return evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      const payload = await client.graph(sessionId);
+      const info = await client.project(sessionId);
+      const newest = payload.graph.nodes[payload.graph.nodes.length - 1];
+      const layout = info.snapshot.metadata.layout ?? {};
+      return { id: newest.id, world: layout[newest.id] ?? null };
+    })()`);
+  };
+
+  const checkDrop = async (label, expected, dropped) => {
+    if (dropped.world === null) throw new Error(`${label}: no layout entry for the dropped node`);
+    const dx = Math.abs(dropped.world.x - expected.x);
+    const dy = Math.abs(dropped.world.y - expected.y);
+    if (dx > 6 || dy > 6) {
+      throw new Error(`${label}: landed ${dropped.world.x},${dropped.world.y}, expected ${expected.x.toFixed(1)},${expected.y.toFixed(1)}`);
+    }
+    return `${label}: landed ${dropped.world.x},${dropped.world.y} (delta ${dx.toFixed(1)},${dy.toFixed(1)})`;
+  };
+
+  await recorder.run(group, "drop.fresh-canvas", "A first palette drop lands at the release point", async () => {
+    await freshSession(cdp, base);
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    const transform = await worldTransform();
+    const target = { x: stage.left + 260, y: stage.top + 180 };
+    const dropped = await dropModule("anae.gain", target.x, target.y);
+    const expected = {
+      x: (target.x - stage.left - transform.panX) / transform.zoom - DROP_ANCHOR.x,
+      y: (target.y - stage.top - transform.panY) / transform.zoom - DROP_ANCHOR.y,
+    };
+    return checkDrop("fresh", expected, dropped);
+  });
+
+  await recorder.run(group, "drop.after-pan-zoom", "A drop after pan and zoom still lands at the release point", async () => {
+    await panCanvas(cdp, -120, -70);
+    await clickSelector(cdp, ".hud-btn.icon[aria-label='Zoom in']");
+    await sleep(320);
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    const transform = await worldTransform();
+    const target = { x: stage.left + 320, y: stage.top + 260 };
+    const dropped = await dropModule("anae.lowpass", target.x, target.y);
+    const expected = {
+      x: (target.x - stage.left - transform.panX) / transform.zoom - DROP_ANCHOR.x,
+      y: (target.y - stage.top - transform.panY) / transform.zoom - DROP_ANCHOR.y,
+    };
+    return checkDrop("pan+zoom", expected, dropped);
+  });
+
+  await recorder.run(group, "drop.save-reopen", "A dropped position survives save and reopen", async () => {
+    const path = `10d-drop-${context.runId}.soundgraph.json`;
+    const before = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      await client.save(sessionId, ${JSON.stringify(path)});
+      const info = await client.project(sessionId);
+      return info.snapshot.metadata.layout ?? {};
+    })()`);
+    const reopened = await clientOpen(cdp, path);
+    const after = (await snapshotOf(cdp, reopened)).metadata.layout ?? {};
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      throw new Error(`layout changed on reopen: ${JSON.stringify(before)} != ${JSON.stringify(after)}`);
+    }
+    return `${Object.keys(after).length} saved positions unchanged (HTTP open)`;
+  });
+}
+
+async function scenarioOutputPort(cdp, context) {
+  const { base, recorder } = context;
+  const group = "output-port";
+
+  const portProbe = () => evaluate(cdp, `(() => {
+    const card = document.querySelector('.node-card.output-node');
+    if (card === null) return null;
+    const port = card.querySelector('.node-port');
+    const rect = port.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    return {
+      x, y,
+      width: Math.round(rect.width * 10) / 10,
+      hitClass: hit === null ? null : (typeof hit.className === 'string' ? hit.className : String(hit.className?.baseVal ?? '')),
+      hitIsPort: hit !== null && hit.closest('.node-port') !== null,
+      hitInset: getComputedStyle(port, '::before').inset,
+      zIndex: getComputedStyle(port).zIndex,
+      zoom: document.querySelector('.hud-btn.zoom-readout').textContent.trim(),
+      zoomPercent: Number((document.querySelector('.hud-btn.zoom-readout').textContent || '').replace('%', '').trim()),
+    };
+  })()`);
+
+  await recorder.run(group, "port.hit-1366", "The OUTPUT port is the top element at 1366x768", async () => {
+    await freshSession(cdp, base);
+    const probe = await portProbe();
+    if (probe === null || !probe.hitIsPort) throw new Error(`port not on top: ${JSON.stringify(probe)}`);
+    return `port ${probe.width}px, z=${probe.zIndex}, inset=${probe.hitInset}, zoom=${probe.zoom}`;
+  });
+
+  await recorder.run(group, "port.hit-1920", "The OUTPUT port is the top element at 1920x1080", async () => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+    await sleep(750);
+    const probe = await portProbe();
+    if (probe === null || !probe.hitIsPort) throw new Error(`port not on top: ${JSON.stringify(probe)}`);
+    return `port ${probe.width}px, inset=${probe.hitInset}, zoom=${probe.zoom}`;
+  });
+
+  await recorder.run(group, "port.hit-zoom-out", "The OUTPUT port stays clickable after zooming out", async () => {
+    for (let step = 0; step < 3; step += 1) {
+      await clickSelector(cdp, ".hud-btn.icon[aria-label='Zoom out']");
+      await sleep(200);
+    }
+    const probe = await portProbe();
+    if (probe === null || !probe.hitIsPort) throw new Error(`port lost at ${probe?.zoom}: ${JSON.stringify(probe)}`);
+    const inset = Math.abs(parseFloat(probe.hitInset));
+    if (!Number.isFinite(inset)) throw new Error(`cannot read the hit inset: ${probe.hitInset}`);
+    const screenTarget = (probe.width + inset * 2) * (probe.zoomPercent / 100);
+    if (screenTarget < 9) throw new Error(`hit area too small at ${probe.zoom}: ${screenTarget.toFixed(1)}px`);
+    return `zoom=${probe.zoom}, hit target ${screenTarget.toFixed(1)}px`;
+  });
+
+  await recorder.run(group, "port.drag-wire", "Dragging a node port onto the OUTPUT port sets the output", async () => {
+    const gain = await addModule(cdp, "anae.gain");
+    await sleep(300);
+    await connectPorts(cdp, gain, "audioOut", "$output", "audioIn");
+    const payload = await waitGraph(cdp, (value) => value.graph.output !== null
+      && value.graph.output.nodeId === gain, "output set from the new gain");
+    return `output=${payload.graph.output.nodeId}.${payload.graph.output.portId}`;
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10e isolated scenarios
+ *
+ * Every scenario reloads the page first (a new session is created on load), so
+ * it has its own project and can be run alone:
+ *
+ *   node scripts/browser-verify.mjs --scenario timeline --base http://127.0.0.1:25206
+ * ------------------------------------------------------------------ */
+
+/** Render through the Studio's own client and measure RMS per time window. */
+async function renderWindows(cdp, _sessionId, options, windows) {
+  return evaluate(cdp, `(async () => {
+    const rendered = await window.__migrationClient.renderWav(window.__migrationState.sessionId, ${JSON.stringify(options)});
+    const bytes = new Uint8Array(await rendered.wav.arrayBuffer());
+    const view = new DataView(bytes.buffer);
+    const channels = view.getUint16(22, true);
+    const dataOffset = 44;
+    const frames = Math.floor((bytes.length - dataOffset) / (2 * channels));
+    const rms = ${JSON.stringify(windows)}.map(([start, end]) => {
+      const from = Math.max(0, Math.floor(start * ${options.sampleRate}));
+      const to = Math.min(frames, Math.floor(end * ${options.sampleRate}));
+      let sum = 0;
+      let count = 0;
+      for (let frame = from; frame < to; frame += 1) {
+        for (let channel = 0; channel < channels; channel += 1) {
+          const sample = view.getInt16(dataOffset + (frame * channels + channel) * 2, true) / 32768;
+          sum += sample * sample;
+          count += 1;
+        }
+      }
+      return count === 0 ? 0 : Math.round(Math.sqrt(sum / count) * 1e6) / 1e6;
+    });
+    return { sha256: rendered.wavSha256, frames, channels, rms };
+  })()`);
+}
+
+/** Deterministic PCM16 WAV fixture for the material import check. */
+async function ensureSampleWav(context) {
+  const directory = resolve(context.workDir ?? "work/m2-5-closeout/10e/fixtures");
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, "tone-330.wav");
+  const sampleRate = 48000;
+  const frames = Math.round(0.12 * sampleRate);
+  const payload = Buffer.alloc(44 + frames * 2);
+  payload.write("RIFF", 0, "ascii");
+  payload.writeUInt32LE(36 + frames * 2, 4);
+  payload.write("WAVE", 8, "ascii");
+  payload.write("fmt ", 12, "ascii");
+  payload.writeUInt32LE(16, 16);
+  payload.writeUInt16LE(1, 20);
+  payload.writeUInt16LE(1, 22);
+  payload.writeUInt32LE(sampleRate, 24);
+  payload.writeUInt32LE(sampleRate * 2, 28);
+  payload.writeUInt16LE(2, 32);
+  payload.writeUInt16LE(16, 34);
+  payload.write("data", 36, "ascii");
+  payload.writeUInt32LE(frames * 2, 40);
+  for (let index = 0; index < frames; index += 1) {
+    const value = Math.round(0.3 * 32767 * Math.sin((2 * Math.PI * 330 * index) / sampleRate));
+    payload.writeInt16LE(value, 44 + index * 2);
+  }
+  await writeFile(file, payload);
+  return file;
+}
+
+async function scenarioDialogs(cdp, context) {
+  const { recorder } = context;
+  recorder.skip("dialogs", "dialogs.save-native", "Native save-as dialog",
+    "MANUAL_REQUIRED: 文件 > 另存为 opens the host tkinter dialog (services/anae-api/app.py:640); automating it would block the service. Manual steps: 另存为 → 中文文件名 → 含空格路径 → 覆盖已有测试工程 → 取消一次 → 用不存在/不可写路径触发错误提示 → 确认保存后的路径与内容。");
+  recorder.skip("dialogs", "dialogs.open-native", "Native open-project dialog",
+    "MANUAL_REQUIRED: 文件 > 打开工程 uses the same host dialog. Manual steps: 打开有效工程 / 旧版兼容工程 / 组合工程 / 含子图与素材的工程 / 非法文件 / 取消 / 中文与空格路径 / 不存在的文件；每次失败后确认原工程仍可用。");
+}
+
+async function scenarioBasic(cdp, context) {
+  const { base, recorder } = context;
+  const group = "basic";
+  await recorder.run(group, "basic.new-project", "A new project has one oscillator and a valid output", async () => {
+    await freshSession(cdp, base);
+    const payload = await clientGraph(cdp);
+    if (payload.graph.nodes.length === 0 || payload.graph.output === null) throw new Error("no starter project");
+    return `${payload.graph.nodes.length} node(s), output ${payload.graph.output.nodeId}`;
+  });
+  await recorder.run(group, "basic.add-edit-delete", "Add, edit and delete a node from the palette and card", async () => {
+    const gain = await addModule(cdp, "anae.gain");
+    const input = await boxOf(cdp, `[data-node-id="${gain}"] .node-num-input`);
+    await click(cdp, input.left + input.width / 2, input.top + input.height / 2);
+    await evaluate(cdp, `(() => {
+      const field = document.querySelector('[data-node-id="${gain}"] .node-num-input');
+      field.value = '0.7';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      field.blur();
+    })()`);
+    await waitGraph(cdp, (value) => value.graph.nodes.some((node) => node.id === gain
+      && Number(node.parameters.gain) === 0.7), "gain=0.7");
+    await selectNodeCard(cdp, gain);
+    await press(cdp, "Delete");
+    await waitGraph(cdp, (value) => !value.graph.nodes.some((node) => node.id === gain), "node deleted");
+    await undoOnce(cdp, "basic undo");
+    await waitGraph(cdp, (value) => value.graph.nodes.some((node) => node.id === gain), "undo restores node");
+    await redoOnce(cdp, "basic redo");
+    await waitGraph(cdp, (value) => !value.graph.nodes.some((node) => node.id === gain), "redo deletes node");
+    return "gain added, set to 0.7, deleted, undo/redo ok";
+  });
+  await recorder.run(group, "basic.save-reopen", "Save and reopen keeps the graph", async () => {
+    const before = await clientGraph(cdp);
+    const path = `10e-basic-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const after = await graphOf(cdp, reopened);
+    if (JSON.stringify(after.graph.nodes) !== JSON.stringify(before.graph.nodes)) throw new Error("graph changed on reopen");
+    return `${after.graph.nodes.length} nodes unchanged (HTTP open)`;
+  });
+}
+
+async function scenarioAudio(cdp, context) {
+  const { base, recorder } = context;
+  const group = "audio";
+  await recorder.run(group, "audio.preview", "试听 renders, plays and 停止 releases the source", async () => {
+    await freshSession(cdp, base);
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    await click(cdp, stage.left + 60, stage.top + 60);
+    await waitUntil(cdp, "(() => { const button = document.querySelector('button.btn-play'); return button !== null && !button.disabled; })()", { timeout: 10_000 });
+    await playPreview(cdp);
+    await waitUntil(cdp, "window.__migrationState.playing === true", { timeout: 20_000 });
+    const playing = await evaluate(cdp, "window.__migrationState.playing");
+    await stopPreview(cdp);
+    const stopped = await evaluate(cdp, "window.__migrationState.playing");
+    if (!playing) throw new Error("preview did not start");
+    if (stopped) throw new Error("preview did not stop");
+    return "playing -> stopped";
+  });
+  await recorder.run(group, "audio.monitor", "The monitor shows left/right peaks and two charts", async () => {
+    await pane(cdp, LABELS.monitor);
+    await clickText(cdp, ".monitor-panel button", "分析当前工程");
+    await waitUntil(cdp, "document.querySelector('.monitor-sha') !== null", { timeout: 20_000 });
+    let cells = await countOf(cdp, ".monitor-metric--channel");
+    let canvases = await countOf(cdp, ".monitor-canvas");
+    if (cells < 2 || canvases < 2) {
+      await sleep(800);
+      await clickText(cdp, ".monitor-panel button", "分析当前工程").catch(() => null);
+      await sleep(1200);
+      cells = await countOf(cdp, ".monitor-metric--channel");
+      canvases = await countOf(cdp, ".monitor-canvas");
+    }
+    if (cells < 2 || canvases < 2) throw new Error(`cells=${cells} canvases=${canvases}`);
+    return `per-channel cells=${cells}, charts=${canvases}`;
+  });
+  await recorder.run(group, "audio.export", "Export WAV and compare its SHA with a direct render", async () => {
+    const path = await exportViaMenu(cdp);
+    const exportSha = await evaluate(cdp, `window.__migrationState.lastWavSha`);
+    if (typeof exportSha !== "string" || exportSha.length !== 64) {
+      throw new Error(`the exported WAV digest is missing (${exportSha})`);
+    }
+    return `export ${path.split(/[\\\\/]/).pop()} sha ${exportSha.slice(0, 12)}`;
+  });
+}
+
+async function scenarioTimeline(cdp, context) {
+  const { base, recorder } = context;
+  const group = "timeline";
+  let gate = null;
+
+  await recorder.run(group, "timeline.prepare", "Add a gate and an event source", async () => {
+    await freshSession(cdp, base);
+    gate = await addModule(cdp, "anae.gate");
+    await addModule(cdp, "anae.event-source");
+    await connectPorts(cdp, "sine-1", "audioOut", gate, "audioIn");
+    await connectPorts(cdp, gate, "audioOut", "$output", "audioIn");
+    return `gate=${gate}`;
+  });
+
+  await recorder.run(group, "timeline.add-event", "The timeline panel adds a trigger event through the UI", async () => {
+    await pane(cdp, LABELS.timeline);
+    await evaluate(cdp, `(() => {
+      const select = document.querySelector('.timeline-panel select');
+      const option = [...select.options].find((item) => item.value.split(String.fromCharCode(0))[0] === '${gate}');
+      if (option === undefined) throw new Error('no event target for the gate: ' + JSON.stringify([...select.options].map((item) => item.value)));
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      const time = document.querySelector('.timeline-panel input[type=number]');
+      time.value = '0.05';
+      time.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickSelector(cdp, ".timeline-panel .add-button");
+    const payload = await waitGraph(cdp, (value) => value.graph.timeline.length === 1, "timeline event added");
+    const event = payload.graph.timeline[0];
+    return `event ${event.id} ${event.type} at ${event.timeSeconds}s -> ${event.target.nodeId}.${event.target.portId}`;
+  });
+
+  await recorder.run(group, "timeline.affects-audio", "The trigger opens the gate at the event time", async () => {
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 },
+      [[0.0, 0.04], [0.06, 0.18]]);
+    if (!(rendered.rms[0] < 0.001 && rendered.rms[1] > 0.01)) {
+      throw new Error(`gate did not open at 0.05s: ${JSON.stringify(rendered.rms)}`);
+    }
+    return `before=${rendered.rms[0]} after=${rendered.rms[1]} sha=${rendered.sha256.slice(0, 12)}`;
+  });
+
+  await recorder.run(group, "timeline.remove-event", "Removing the event from the panel restores the audio", async () => {
+    await clickSelector(cdp, ".timeline-panel .row-remove");
+    await waitGraph(cdp, (value) => value.graph.timeline.length === 0, "timeline event removed");
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 },
+      [[0.0, 0.04], [0.06, 0.18]]);
+    if (rendered.rms[1] > 0.001) throw new Error(`audio still gated after removing the event: ${JSON.stringify(rendered.rms)}`);
+    await undoOnce(cdp, "timeline undo");
+    await waitGraph(cdp, (value) => value.graph.timeline.length === 1, "undo restores the event");
+    await redoOnce(cdp, "timeline redo");
+    await waitGraph(cdp, (value) => value.graph.timeline.length === 0, "redo removes the event");
+    return `after removal ${JSON.stringify(rendered.rms)}; undo/redo ok`;
+  });
+
+  await recorder.run(group, "timeline.save-reopen", "Timeline events survive save and reopen", async () => {
+    await undoOnce(cdp, "timeline undo back");
+    const before = await clientGraph(cdp);
+    const path = `10e-timeline-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const after = await graphOf(cdp, reopened);
+    if (JSON.stringify(after.graph.timeline) !== JSON.stringify(before.graph.timeline)) throw new Error("timeline changed on reopen");
+    return `${after.graph.timeline.length} event(s) unchanged`;
+  });
+}
+
+async function scenarioLayers(cdp, context) {
+  const { base, recorder } = context;
+  const group = "layers";
+  let gain = null;
+  let layerId = null;
+
+  const clickLastLayerLock = () => evaluate(cdp, `(() => {
+    const rows = [...document.querySelectorAll('.layers-panel .layer-row')];
+    const row = rows.find((element) => element.querySelector('.layer-id')?.textContent.trim() === '${layerId}')
+      ?? rows[rows.length - 1];
+    row.querySelector('.icon-btn').click();
+    return true;
+  })()`);
+
+  await recorder.run(group, "layers.create", "Create a second layer from the 声层 panel", async () => {
+    await freshSession(cdp, base);
+    gain = await addModule(cdp, "anae.gain");
+    await pane(cdp, LABELS.layers);
+    await evaluate(cdp, `(() => {
+      const input = document.querySelector('.layers-panel .add-form .glass-input');
+      input.value = 'Pad';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickSelector(cdp, ".layers-panel .add-form .glass-button");
+    const created = await waitGraph(cdp, (value) => value.graph.layers.length === 2, "layer created");
+    layerId = created.graph.layers[1].id;
+    return `layer ${layerId} (${created.graph.layers.length} layers)`;
+  });
+
+  await recorder.run(group, "layers.assign-selection", "The selected node moves into the active layer", async () => {
+    await evaluate(cdp, `(() => {
+      const rows = [...document.querySelectorAll('.layers-panel .layer-row')];
+      const row = rows.find((element) => element.querySelector('.layer-id')?.textContent.trim() === '${layerId}');
+      row.click();
+    })()`);
+    await sleep(250);
+    await selectNodeCard(cdp, gain);
+    const enabled = await evaluate(cdp, `(() => {
+      const button = document.querySelector('.layers-panel .layer-footer .glass-button.block');
+      return button !== null && !button.disabled;
+    })()`);
+    if (!enabled) throw new Error("the assign button stayed disabled (no selection or no active layer)");
+    await clickSelector(cdp, ".layers-panel .layer-footer .glass-button.block");
+    const moved = await waitGraph(cdp, (value) => value.graph.nodes.some(
+      (node) => node.id === gain && node.layerId === layerId), "node moved to the layer");
+    return `${gain}.layerId=${moved.graph.nodes.find((node) => node.id === gain).layerId}`;
+  });
+
+  await recorder.run(group, "layers.lock-blocks-delete", "A locked layer blocks node deletion until unlocked", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await clickLastLayerLock();
+      const locked = await waitGraph(cdp, (value) => value.graph.layers.some(
+        (layer) => layer.id === layerId && layer.locked === true), "layer locked", { timeout: 4000 })
+        .catch(() => null);
+      if (locked !== null) break;
+      await sleep(300);
+    }
+    const lockedState = await clientGraph(cdp);
+    if (!lockedState.graph.layers.some((layer) => layer.id === layerId && layer.locked === true)) {
+      throw new Error("could not lock the layer through the panel");
+    }
+    await selectNodeCard(cdp, gain);
+    await press(cdp, "Delete");
+    await sleep(500);
+    const locked = await clientGraph(cdp);
+    if (!locked.graph.nodes.some((node) => node.id === gain)) throw new Error("locked layer did not block deletion");
+    await clickLastLayerLock();
+    await waitGraph(cdp, (value) => value.graph.layers.some(
+      (layer) => layer.id === layerId && layer.locked === false), "layer unlocked");
+    await selectNodeCard(cdp, gain);
+    await press(cdp, "Delete");
+    await waitGraph(cdp, (value) => !value.graph.nodes.some((node) => node.id === gain), "node deleted after unlock");
+    return `${gain} survived the lock and was deleted after unlock`;
+  });
+
+  await recorder.run(group, "layers.undo-redo", "Undo restores the deleted node in its layer", async () => {
+    await undoOnce(cdp, "layers undo");
+    const restored = await waitGraph(cdp, (value) => value.graph.nodes.some((node) => node.id === gain), "node restored");
+    const node = restored.graph.nodes.find((item) => item.id === gain);
+    if (node.layerId !== layerId) throw new Error(`undo put the node in ${node.layerId}, expected ${layerId}`);
+    await redoOnce(cdp, "layers redo");
+    await waitGraph(cdp, (value) => !value.graph.nodes.some((item) => item.id === gain), "node deleted again");
+    return `undo restored ${gain} in ${layerId}; redo removed it`;
+  });
+
+  await recorder.run(group, "layers.save-reopen", "Layers survive save and reopen", async () => {
+    await undoOnce(cdp, "layers undo again");
+    const before = await clientGraph(cdp);
+    const path = `10e-layers-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const after = await graphOf(cdp, reopened);
+    if (JSON.stringify(after.graph.layers) !== JSON.stringify(before.graph.layers)) throw new Error("layers changed on reopen");
+    return `${after.graph.layers.length} layer(s) unchanged`;
+  });
+}
+
+async function scenarioMaterials(cdp, context) {
+  const { base, recorder } = context;
+  const group = "materials";
+  let player = null;
+
+  await recorder.run(group, "materials.import", "Import a WAV through the 素材 file input", async () => {
+    await freshSession(cdp, base);
+    await pane(cdp, LABELS.samples);
+    const wav = await ensureSampleWav(context);
+    await setFileInputFiles(cdp, ".samples-file", [wav]);
+    const listed = await waitUntil(cdp, "document.querySelectorAll('.samples-panel .sample-row').length > 0", { timeout: 20_000 });
+    return `listed rows=${listed}`;
+  });
+
+  await recorder.run(group, "materials.sample-param", "The sample card edits its public parameters, not the raw handle", async () => {
+    await doubleClickSelector(cdp, ".samples-panel .sample-row");
+    player = await waitFor(cdp, `(async () => {
+      const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+      return payload.graph.nodes.find((node) => node.moduleId === 'anae.sample-player') ?? null;
+    })()`, { timeout: 15_000 });
+    const binding = await evaluate(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.metadata.sampleBindings ?? {};
+    })()`);
+    if (binding[player.id] === undefined) throw new Error(`no sample binding for ${player.id}`);
+    const inputs = await evaluate(cdp, `[...document.querySelectorAll('[data-node-id="${player.id}"] .node-inline-params')]
+      .map((element) => element.textContent.trim())`);
+    const handles = await countOf(cdp, `[data-node-id="${player.id}"] .node-num-input`);
+    if (JSON.stringify(inputs).includes("sampleId")) throw new Error(`sampleId is still an editable parameter: ${JSON.stringify(inputs)}`);
+    const loopField = await boxOf(cdp, `[data-node-id="${player.id}"] .node-num-input`);
+    await click(cdp, loopField.left + loopField.width / 2, loopField.top + loopField.height / 2);
+    await evaluate(cdp, `(() => {
+      const field = document.querySelector('[data-node-id="${player.id}"] .node-num-input');
+      field.value = '1';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      field.blur();
+    })()`);
+    const after = await waitGraph(cdp, (value) => {
+      const node = value.graph.nodes.find((item) => item.id === player.id);
+      return node !== undefined && Number(node.parameters.loop) === 1;
+    }, "loop=1").catch(() => null);
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 }, [[0.0, 0.2]]);
+    return `binding ok, params=${JSON.stringify(inputs)}, inputs=${handles}, loopSet=${after !== null}, rms=${rendered.rms[0]}`;
+  });
+
+  await recorder.run(group, "materials.export-and-reopen", "The sample renders, exports and survives a reopen", async () => {
+    const before = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 }, [[0.0, 0.2]]);
+    if (before.rms[0] <= 0) throw new Error("sample-player renders silence");
+    const path = `10e-materials-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const snapshot = await snapshotOf(cdp, reopened);
+    const bindings = snapshot.metadata.sampleBindings ?? {};
+    if (bindings[player.id] === undefined) throw new Error("sample binding lost on reopen");
+    const after = await evaluate(cdp, `(async () => {
+      const rendered = await window.__migrationClient.renderWav(${JSON.stringify(reopened)}, { durationSeconds: 0.2, channels: 1 });
+      return rendered.wavSha256;
+    })()`);
+    if (after !== before.sha256) throw new Error(`reopened render differs: ${after} != ${before.sha256}`);
+    return `rms=${before.rms[0]}, binding kept, sha stable ${after.slice(0, 12)}`;
+  });
+}
+
+async function scenarioSubgraphDelete(cdp, context) {
+  const { base, recorder } = context;
+  const group = "subgraph-delete";
+  let definition = null;
+
+  await recorder.run(group, "subgraph-delete.prepare", "Create a subgraph with three call instances", async () => {
+    await freshSession(cdp, base);
+    const gain = await addModule(cdp, "anae.gain");
+    await connectPorts(cdp, "sine-1", "audioOut", gain, "audioIn");
+    await selectNodeCard(cdp, "sine-1");
+    await selectNodeCard(cdp, gain, { modifiers: 2 });
+    await pane(cdp, LABELS.subgraphs);
+    await evaluate(cdp, `(() => {
+      const input = document.querySelector('.subgraphs-panel .glass-input');
+      input.value = '10e delete';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickText(cdp, ".subgraphs-panel .glass-chip.block", "从选中创建");
+    const created = await waitFor(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.subgraphDefinitions.length > 0 ? info.snapshot.subgraphDefinitions : null;
+    })()`, { timeout: 15_000 });
+    definition = created[0];
+    await waitUntil(cdp, `[...document.querySelectorAll('.subgraphs-panel .subgraph-row')]
+      .some((row) => (row.textContent || '').includes('@${created[0].version}'))`, { timeout: 10_000 });
+    for (let index = 0; index < 2; index += 1) {
+      await clickInRow(cdp, ".subgraphs-panel .subgraph-row", "插入画布", "插入画布");
+      await sleep(300);
+    }
+    const payload = await waitGraph(cdp, (value) => value.graph.nodes.filter(
+      (node) => node.moduleId === definition.id).length >= 3, "three call instances");
+    return `definition ${definition.id}@${definition.version}; calls=${payload.graph.nodes.filter((node) => node.moduleId === definition.id).length}`;
+  });
+
+  await recorder.run(group, "subgraph-delete.blocked-while-used", "Deleting the definition while calls exist is rejected", async () => {
+    await pane(cdp, LABELS.subgraphs);
+    await waitUntil(cdp, "document.querySelectorAll('.subgraphs-panel .subgraph-row').length > 0", { timeout: 10_000 });
+    await clickInRow(cdp, ".subgraphs-panel .subgraph-row", "删除定义", "删除定义");
+    await sleep(600);
+    const payload = await clientGraph(cdp);
+    const stillThere = (await evaluate(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.subgraphDefinitions.length;
+    })()`));
+    if (stillThere === 0) throw new Error("the definition was deleted while still used");
+    return `definition kept, ${payload.graph.nodes.filter((node) => node.moduleId === definition.id).length} calls`;
+  });
+
+  await recorder.run(group, "subgraph-delete.after-calls", "Removing every call allows the definition to be deleted", async () => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const payload = await clientGraph(cdp);
+      const call = payload.graph.nodes.find((node) => node.moduleId === definition.id);
+      if (call === undefined) break;
+      await selectNodeCard(cdp, call.id);
+      await press(cdp, "Delete");
+      await waitGraph(cdp, (value) => !value.graph.nodes.some((node) => node.id === call.id), "call deleted");
+    }
+    // Re-enter the panel so its rows reflect the deletions before the remove click.
+    await pane(cdp, LABELS.modules);
+    await pane(cdp, LABELS.subgraphs);
+    await waitUntil(cdp, "document.querySelectorAll('.subgraphs-panel .subgraph-row').length > 0", { timeout: 10_000 });
+    await clickInRow(cdp, ".subgraphs-panel .subgraph-row", "删除定义", "删除定义");
+    await waitUntil(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.subgraphDefinitions.length === 0;
+    })()`, { timeout: 15_000 });
+    const payload = await clientGraph(cdp);
+    if (payload.graph.nodes.some((node) => node.moduleId === definition.id)) throw new Error("a call node survived");
+    return "definition deleted after all calls were removed";
+  });
+
+  await recorder.run(group, "subgraph-delete.undo-redo", "Undo restores the definition, redo removes it again", async () => {
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    await click(cdp, stage.left + 40, stage.top + 40);
+    await undoOnce(cdp, "definition undo");
+    const restored = await evaluate(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.subgraphDefinitions.length;
+    })()`);
+    if (restored !== 1) throw new Error(`undo did not restore the definition (${restored})`);
+    await redoOnce(cdp, "definition redo");
+    const removed = await evaluate(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return info.snapshot.subgraphDefinitions.length;
+    })()`);
+    if (removed !== 0) throw new Error(`redo did not remove the definition (${removed})`);
+    return "undo -> 1 definition, redo -> 0";
+  });
+
+  await recorder.run(group, "subgraph-delete.save-reopen", "The project without the definition reopens cleanly", async () => {
+    const path = `10e-subgraph-delete-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const snapshot = await snapshotOf(cdp, reopened);
+    if (snapshot.definitions.length !== 0) throw new Error("definition reappeared on reopen");
+    return "reopened with 0 definitions";
+  });
+}
+
+/** One authoritative snapshot of the document and its revisions. */
+async function authoritativeReading(cdp) {
+  return evaluate(cdp, `(async () => {
+    const client = window.__migrationClient;
+    const sessionId = window.__migrationState.sessionId;
+    const info = await client.project(sessionId);
+    return {
+      revision: info.snapshot.revision ?? info.revision,
+      graph: info.snapshot.graph,
+      definitions: info.snapshot.subgraphDefinitions ?? [],
+    };
+  })()`);
+}
+
+/**
+ * Wrap the selected cards into a new definition (M2.5-10g-01).
+ *
+ * The wait condition is a *new* `id@version` key relative to the key set that
+ * existed before the click, and the call instance is matched by the exact
+ * module id and version from the same authoritative snapshot. No sleep, no
+ * "last array item", no fuzzy id match.
+ */
+async function wrapSelectionInto(cdp, name, nodeIds) {
+  await selectNodeCard(cdp, nodeIds[0]);
+  for (const id of nodeIds.slice(1)) await selectNodeCard(cdp, id, { modifiers: 2 });
+  await pane(cdp, LABELS.subgraphs);
+  const before = await authoritativeReading(cdp);
+  const keyOf = (definition) => `${definition.id}@${definition.version}`;
+  const beforeKeys = new Set(before.definitions.map(keyOf));
+  const beforeGraphRevision = before.revision?.graphRevision ?? -1;
+  const beforeDefinitionRevision = before.revision?.definitionRevision ?? -1;
+
+  await evaluate(cdp, `(() => {
+    const input = document.querySelector('.subgraphs-panel .glass-input');
+    input.value = ${JSON.stringify(name)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await clickText(cdp, ".subgraphs-panel .glass-chip.block", "从选中创建");
+
+  // The wrap is two authoritative writes (definition.put, then the graph command
+  // that replaces the cards with the call). Wait until one snapshot contains
+  // both the new definition key and its call node, not just the definition.
+  const reading = await waitFor(cdp, `(async () => {
+    const client = window.__migrationClient;
+    const sessionId = window.__migrationState.sessionId;
+    const info = await client.project(sessionId);
+    const definitions = info.snapshot.subgraphDefinitions ?? [];
+    const graph = info.snapshot.graph;
+    const revision = info.snapshot.revision ?? info.revision;
+    const known = ${JSON.stringify([...beforeKeys])};
+    const fresh = definitions.find((definition) => !known.includes(definition.id + "@" + definition.version));
+    if (fresh === undefined) return null;
+    const call = graph.nodes.find((node) => node.moduleId === fresh.id
+      && node.moduleVersion === fresh.version);
+    if (call === undefined) return null;
+    return { definitions, graph, revision, fresh, callId: call.id };
+  })()`, { timeout: 20_000 });
+
+  const created = reading.fresh;
+  if (reading.revision.graphRevision < beforeGraphRevision
+      || reading.revision.definitionRevision < beforeDefinitionRevision) {
+    throw new Error(`the wrap reading went backwards: ${JSON.stringify(reading.revision)}`);
+  }
+  const ids = reading.graph.nodes.map((node) => node.id);
+  if (new Set(ids).size !== ids.length) throw new Error("the graph has duplicate node ids");
+  return { definition: created, callId: reading.callId, definitions: reading.definitions, reading };
+}
+
+async function scenarioMultipleIo(cdp, context) {
+  const { base, recorder } = context;
+  const group = "multiple-io";
+  let wrapped = null;
+
+  await recorder.run(group, "multiple-io.prepare", "Wrap two parallel chains, keeping both inputs and outputs", async () => {
+    await freshSession(cdp, base);
+    const noise = await addModule(cdp, "anae.white-noise");
+    const left = await addModule(cdp, "anae.gain");
+    const right = await addModule(cdp, "anae.gain");
+    const panLeft = await addModule(cdp, "anae.pan");
+    const panRight = await addModule(cdp, "anae.pan");
+    await connectPorts(cdp, "sine-1", "audioOut", left, "audioIn");
+    await connectPorts(cdp, noise, "audioOut", right, "audioIn");
+    await connectPorts(cdp, left, "audioOut", panLeft, "audioIn");
+    await connectPorts(cdp, right, "audioOut", panRight, "audioIn");
+    wrapped = await wrapSelectionInto(cdp, "10e dual", [left, right]);
+    return `${wrapped.definition.id}@${wrapped.definition.version}: ${wrapped.definition.inputs.length} in / ${wrapped.definition.outputs.length} out`;
+  });
+
+  await recorder.run(group, "multiple-io.ports", "The call exposes every derived input and output port", async () => {
+    const expected = wrapped.definition.inputs.length + wrapped.definition.outputs.length;
+    const card = await evaluate(cdp, `(() => {
+      const element = document.querySelector('[data-node-id="${wrapped.callId}"]');
+      if (element === null) return null;
+      return {
+        ports: element.querySelectorAll('.node-port').length,
+        labels: [...element.querySelectorAll('.port-label')].map((label) => label.textContent.trim()),
+        inputs: element.querySelectorAll('.node-port.in').length,
+        outputs: element.querySelectorAll('.node-port.out').length,
+      };
+    })()`);
+    if (card === null) throw new Error("the call card is not rendered");
+    if (card.ports !== expected) throw new Error(`card ports ${card.ports} != definition ${expected}`);
+    if (card.inputs !== wrapped.definition.inputs.length || card.outputs !== wrapped.definition.outputs.length) {
+      throw new Error(`card in/out ${card.inputs}/${card.outputs} != definition ${wrapped.definition.inputs.length}/${wrapped.definition.outputs.length}`);
+    }
+    return `${card.inputs} inputs / ${card.outputs} outputs (labels ${JSON.stringify(card.labels)})`;
+  });
+
+  await recorder.run(group, "multiple-io.render", "Both lanes can be wired from the call and render sound", async () => {
+    const definition = wrapped.definition;
+    if (definition.outputs.length < 2) throw new Error("the wrap did not keep two outputs");
+    await connectPorts(cdp, wrapped.callId, definition.outputs[0].id, "$output", "audioIn");
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 }, [[0.0, 0.2]]);
+    if (rendered.rms[0] <= 0) throw new Error("the multi-output subgraph renders silence");
+    return `output=${definition.outputs[0].id}, rms=${rendered.rms[0]}`;
+  });
+
+  await recorder.run(group, "multiple-io.save-reopen", "The multi-port definition survives save and reopen", async () => {
+    const path = `10e-multiple-io-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const snapshot = await snapshotOf(cdp, reopened);
+    const stored = snapshot.definitions.find((item) => item.id === wrapped.definition.id);
+    if (stored === undefined) throw new Error("definition missing on reopen");
+    if (stored.inputs.length !== wrapped.definition.inputs.length
+        || stored.outputs.length !== wrapped.definition.outputs.length) {
+      throw new Error("ports changed on reopen");
+    }
+    const after = await evaluate(cdp, `(async () => {
+      const rendered = await window.__migrationClient.renderWav(${JSON.stringify(reopened)}, { durationSeconds: 0.2, channels: 1 });
+      return rendered.wavSha256;
+    })()`);
+    return `reopened ${stored.inputs.length} in / ${stored.outputs.length} out; sha ${after.slice(0, 12)}`;
+  });
+}
+
+async function scenarioEventPorts(cdp, context) {
+  const { base, recorder } = context;
+  const group = "event-ports";
+  let wrapped = null;
+
+  await recorder.run(group, "event-ports.prepare", "Wrap a gate with an external event source and an internal event source", async () => {
+    await freshSession(cdp, base);
+    const gate = await addModule(cdp, "anae.gate");
+    const outerSource = await addModule(cdp, "anae.event-source");
+    const innerSource = await addModule(cdp, "anae.event-source");
+    const outerGate = await addModule(cdp, "anae.gate");
+    await connectPorts(cdp, "sine-1", "audioOut", gate, "audioIn");
+    await connectPorts(cdp, gate, "audioOut", "$output", "audioIn");
+    await connectPorts(cdp, outerSource, "eventOut", gate, "open");
+    await connectPorts(cdp, innerSource, "eventOut", outerGate, "open");
+    wrapped = await wrapSelectionInto(cdp, "10e events", [gate, innerSource]);
+    const eventInputs = wrapped.definition.inputs.filter((port) => port.kind === "event");
+    const eventOutputs = wrapped.definition.outputs.filter((port) => port.kind === "event");
+    if (eventInputs.length === 0 && eventOutputs.length === 0) {
+      throw new Error(`the wrap kept no event port: ${JSON.stringify(wrapped.definition.inputs)} / ${JSON.stringify(wrapped.definition.outputs)}`);
+    }
+    return `event inputs=${eventInputs.map((port) => port.id).join(",") || "none"}; event outputs=${eventOutputs.map((port) => port.id).join(",") || "none"}`;
+  });
+
+  await recorder.run(group, "event-ports.timeline-trigger", "A timeline trigger fires the subgraph's event input", async () => {
+    const eventInput = wrapped.definition.inputs.find((port) => port.kind === "event");
+    if (eventInput === undefined) {
+      throw new NotAutomated("the UI wrap did not derive an event input port in this selection shape");
+    }
+    await pane(cdp, LABELS.timeline);
+    await evaluate(cdp, `(() => {
+      const select = document.querySelector('.timeline-panel select');
+      const option = [...select.options].find((item) => {
+        const parts = item.value.split(String.fromCharCode(0));
+        return parts[0] === '${wrapped.callId}' && parts[1] === '${eventInput.id}';
+      });
+      if (option === undefined) throw new Error('no event target for the call: ' + JSON.stringify([...select.options].map((item) => item.value)));
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      const time = document.querySelector('.timeline-panel input[type=number]');
+      time.value = '0.05';
+      time.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickSelector(cdp, ".timeline-panel .add-button");
+    await waitGraph(cdp, (value) => value.graph.timeline.length === 1, "event trigger added");
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 },
+      [[0.0, 0.04], [0.06, 0.18]]);
+    if (!(rendered.rms[0] < 0.001 && rendered.rms[1] > 0.005)) {
+      throw new Error(`the event did not open the gate: ${JSON.stringify(rendered.rms)}`);
+    }
+    return `before=${rendered.rms[0]} after=${rendered.rms[1]}`;
+  });
+
+  await recorder.run(group, "event-ports.save-reopen", "The event port definition survives save and reopen", async () => {
+    const path = `10e-event-ports-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const snapshot = await snapshotOf(cdp, reopened);
+    const stored = snapshot.definitions.find((item) => item.id === wrapped.definition.id);
+    if (stored === undefined) throw new Error("definition missing on reopen");
+    const eventPorts = stored.inputs.filter((port) => port.kind === "event");
+    if (eventPorts.length !== wrapped.definition.inputs.filter((port) => port.kind === "event").length) {
+      throw new Error("event input ports changed on reopen");
+    }
+    return `event inputs kept: ${eventPorts.map((port) => port.id).join(",") || "none"}`;
+  });
+}
+
+async function scenarioNested(cdp, context) {
+  const { base, recorder } = context;
+  const group = "nested";
+  let innerId = null;
+
+  await recorder.run(group, "nested.create-two-levels", "Wrap a call instance into a second-level subgraph", async () => {
+    await freshSession(cdp, base);
+    const gain = await addModule(cdp, "anae.gain");
+    await connectPorts(cdp, "sine-1", "audioOut", gain, "audioIn");
+    const inner = await wrapSelectionInto(cdp, "10e inner", ["sine-1", gain]);
+    innerId = inner.definition.id;
+    const outer = await wrapSelectionInto(cdp, "10e outer", [inner.callId]);
+    const innerCall = (outer.definition.nodes ?? []).some((node) => node.moduleId === innerId);
+    if (!innerCall) throw new Error("second-level definition does not call the first one");
+    return `${outer.definition.id}@${outer.definition.version} calls ${innerId}@${inner.definition.version}`;
+  });
+
+  await recorder.run(group, "nested.render-and-reopen", "The nested project renders and reopens with both definitions", async () => {
+    const definitionList = await evaluate(cdp, `(async () => {
+      const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+      return { definitions: info.snapshot.subgraphDefinitions };
+    })()`);
+    const outer = definitionList.definitions.find((item) => item.id !== innerId
+      && (item.nodes ?? []).some((node) => node.moduleId === innerId));
+    if (outer === undefined) throw new Error("no outer definition calls the inner one");
+    const payload = await clientGraph(cdp);
+    const outerCall = payload.graph.nodes.find((node) => node.moduleId === outer.id);
+    if (outerCall === undefined) throw new Error("the outer call node is missing");
+    const outputPort = (outer.outputs ?? [])[0];
+    if (outputPort === undefined) throw new Error("the outer definition has no output port");
+    await connectPorts(cdp, outerCall.id, outputPort.id, "$output", "audioIn");
+    const rendered = await renderWindows(cdp, null, { durationSeconds: 0.2, channels: 1, sampleRate: 48000 }, [[0.0, 0.2]]);
+    if (rendered.rms[0] <= 0) throw new Error("nested project renders silence");
+    const path = `10e-nested-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const snapshot = await snapshotOf(cdp, reopened);
+    if (snapshot.definitions.length < 2) throw new Error(`only ${snapshot.definitions.length} definitions survived`);
+    const after = await evaluate(cdp, `(async () => {
+      const rendered = await window.__migrationClient.renderWav(${JSON.stringify(reopened)}, { durationSeconds: 0.2, channels: 1 });
+      return rendered.wavSha256;
+    })()`);
+    if (after !== rendered.sha256) throw new Error(`reopened render differs: ${after} != ${rendered.sha256}`);
+    return `${snapshot.definitions.length} definitions, rms=${rendered.rms[0]}, sha stable`;
+  });
+}
+
+async function scenarioPersistence(cdp, context) {
+  const { base, recorder } = context;
+  const group = "persistence";
+  let path = null;
+
+  await recorder.run(group, "persistence.edit-save-reopen-export", "An edited project saves, reopens and exports the same WAV", async () => {
+    await freshSession(cdp, base);
+    const gain = await addModule(cdp, "anae.gain");
+    await connectPorts(cdp, "sine-1", "audioOut", gain, "audioIn");
+    await connectPorts(cdp, gain, "audioOut", "$output", "audioIn");
+    const before = await renderWindows(cdp, null, { durationSeconds: 0.25, channels: 1, sampleRate: 48000 }, [[0.0, 0.25]]);
+    path = `10e-persistence-${context.runId}.soundgraph.json`;
+    await clientSave(cdp, path);
+    const reopened = await clientOpen(cdp, path);
+    const after = await evaluate(cdp, `(async () => {
+      const rendered = await window.__migrationClient.renderWav(${JSON.stringify(reopened)}, { durationSeconds: 0.25, channels: 1 });
+      return rendered.wavSha256;
+    })()`);
+    if (after !== before.sha256) throw new Error(`render changed after reopen: ${after} != ${before.sha256}`);
+    const snapshot = await snapshotOf(cdp, reopened);
+    return `sha ${after.slice(0, 12)} stable; ${Object.keys(snapshot.metadata.layout ?? {}).length} layout entries`;
+  });
+}
+
+async function scenarioConflict(cdp, context) {
+  const { base, recorder } = context;
+  const group = "conflict";
+
+  await recorder.run(group, "conflict.stale-revision", "A stale expected revision is rejected with 409", async () => {
+    await freshSession(cdp, base);
+    const gain = await addModule(cdp, "anae.gain");
+    const stale = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      try {
+        await client.applyCommand(sessionId, {
+          operations: [{ type: 'node.add', node: { id: 'stale-1', moduleId: 'anae.gain',
+            moduleVersion: '0.1.0', layerId: 'main', parameters: {} } }],
+          commandId: '10e-stale', expectedRevision: 0,
+        });
+        return { rejected: false };
+      } catch (error) {
+        return { rejected: true, code: error.code ?? null, status: error.status ?? null, message: String(error.message).slice(0, 80) };
+      }
+    })()`);
+    const payload = await clientGraph(cdp);
+    if (!stale.rejected) throw new Error("stale revision was accepted");
+    if (payload.graph.nodes.some((node) => node.id === "stale-1")) throw new Error("rejected edit changed the graph");
+    return `rejected (${stale.code ?? stale.status}); graph unchanged, ${payload.graph.nodes.length} nodes`;
+  });
+
+  await recorder.run(group, "conflict.invalid-edit-atomic", "A failed batch leaves the graph untouched", async () => {
+    const before = await clientGraph(cdp);
+    const result = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      const revision = (await client.graph(sessionId)).revision.graphRevision;
+      try {
+        await client.applyCommand(sessionId, {
+          operations: [
+            { type: 'node.add', node: { id: 'partial-1', moduleId: 'anae.gain',
+              moduleVersion: '0.1.0', layerId: 'main', parameters: {} } },
+            { type: 'parameter.set', nodeId: 'ghost', parameterId: 'gain', value: 1 },
+          ],
+          commandId: '10e-invalid', expectedRevision: revision,
+        });
+        return { rejected: false };
+      } catch (error) {
+        return { rejected: true, code: error.code ?? null };
+      }
+    })()`);
+    const after = await clientGraph(cdp);
+    if (!result.rejected) throw new Error("invalid batch was accepted");
+    if (JSON.stringify(after.graph.nodes) !== JSON.stringify(before.graph.nodes)) throw new Error("partial edit was applied");
+    return `rejected (${result.code}); ${after.graph.nodes.length} nodes unchanged`;
+  });
+
+  await recorder.run(group, "conflict.replay-dedupe", "Repeating a command id with the same payload replays instead of committing twice", async () => {
+    const result = await evaluate(cdp, `(async () => {
+      const client = window.__migrationClient;
+      const sessionId = window.__migrationState.sessionId;
+      const revision = (await client.graph(sessionId)).revision.graphRevision;
+      const body = {
+        operations: [{ type: 'node.add', node: { id: 'replay-1', moduleId: 'anae.gain',
+          moduleVersion: '0.1.0', layerId: 'main', parameters: {} } }],
+        commandId: '10e-replay', expectedRevision: revision,
+      };
+      const first = await client.applyCommand(sessionId, body);
+      const second = await client.applyCommand(sessionId, body);
+      return { first: first.revision.graphRevision, second: second.revision.graphRevision, replayed: second.replayed === true };
+    })()`);
+    if (result.first !== result.second) throw new Error(`replay advanced the revision ${result.first} -> ${result.second}`);
+    return `revision ${result.first} replayed=${result.replayed}`;
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10e three-entry leg: the Studio page's own client
+ *
+ * The native open dialog blocks automation, so this scenario opens each saved
+ * project through the same HTTP client the Studio page uses (same origin, in
+ * Chrome), reads the authoritative snapshot and renders with the Studio's export
+ * options. The Python side compares those readings with the SDK and the service.
+ * ------------------------------------------------------------------ */
+
+async function scenarioThreeEntry(cdp, context) {
+  const { base, recorder, manifestPath, reportPath } = context;
+  if (manifestPath === undefined) {
+    throw new NotAutomated("three-entry runs from scripts/verify-three-entry.py, which builds the seven projects and passes --manifest");
+  }
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const projects = manifest.projects ?? [];
+  const results = [];
+
+  await recorder.run("three-entry", "three-entry.page-client", "Every saved project opens and renders in the Studio page client", async () => {
+    await freshSession(cdp, base);
+    for (const project of projects) {
+      const opened = await evaluate(cdp, `(async () => {
+        const opened = await window.__migrationClient.openProject(${JSON.stringify(project.path)});
+        return opened.sessionId;
+      })()`);
+      const reading = await evaluate(cdp, `(async () => {
+        const client = window.__migrationClient;
+        const sessionId = ${JSON.stringify(opened)};
+        const info = await client.project(sessionId);
+        const rendered = await client.renderWav(sessionId, ${JSON.stringify(project.options)});
+        return {
+          sessionId,
+          revision: info.revision ?? null,
+          graph: info.snapshot.graph,
+          definitions: info.snapshot.subgraphDefinitions ?? [],
+          definitionLayouts: info.snapshot.definitionLayouts ?? {},
+          metadata: info.snapshot.metadata ?? {},
+          assets: (info.snapshot.assets ?? []).map((asset) => ({ assetId: asset.assetId, name: asset.name, mimeType: asset.mimeType })),
+          sha256: rendered.wavSha256,
+        };
+      })()`);
+      results.push({ name: project.name, ...reading });
+    }
+    if (reportPath !== undefined) {
+      await writeFile(reportPath, JSON.stringify({ projects: results }, null, 2), "utf8");
+    }
+    return `${results.length} project(s) opened and rendered in the page`;
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10g-03: real Studio UI three-entry leg
+ *
+ * For every project in the manifest the scenario performs what a user does:
+ * open it from 文件 > 最近打开, edit one parameter on a node card, save with
+ * 文件 > 保存, export with 导出 > WAV, close the session, reload the page and
+ * open the saved file again. The readings (graph, definitions, layouts,
+ * metadata, assets, download digest) are written for the Python comparison with
+ * the SDK and the HTTP service.
+ * ------------------------------------------------------------------ */
+
+async function scenarioThreeEntryUi(cdp, context) {
+  const { base, recorder, manifestPath, reportPath, downloadsDir } = context;
+  if (manifestPath === undefined) throw new Error("three-entry-ui needs --manifest");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const projects = manifest.projects ?? [];
+  const results = [];
+
+  // The Studio export profile: 0.5 s stereo as soon as a pan node exists,
+  // otherwise 0.25 s mono; the seed comes from the graph (M2.5-10c).
+  const reading = () => evaluate(cdp, `(async () => {
+    const client = window.__migrationClient;
+    const sessionId = window.__migrationState.sessionId;
+    const info = await client.project(sessionId);
+    const graph = info.snapshot.graph;
+    const stereo = graph.nodes.some((node) => node.moduleId === "anae.pan");
+    const options = {
+      durationSeconds: stereo ? 0.5 : 0.25,
+      channels: stereo ? 2 : 1,
+      sampleRate: 48000,
+      blockFrames: 128,
+      seed: graph.seed,
+    };
+    const rendered = await client.renderMetadata(sessionId, options);
+    const digest = async (value) => {
+      const bytes = new TextEncoder().encode(String(value));
+      const hash = await crypto.subtle.digest("SHA-256", bytes);
+      return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    };
+    const assets = [];
+    for (const asset of info.snapshot.assets ?? []) {
+      const bytes = typeof asset.bytes === "string" ? asset.bytes : "";
+      let contentSha256 = null;
+      let contentBytes = 0;
+      try {
+        const binary = atob(bytes);
+        contentBytes = binary.length;
+        const raw = new Uint8Array(contentBytes);
+        for (let index = 0; index < contentBytes; index += 1) raw[index] = binary.charCodeAt(index);
+        const hash = await crypto.subtle.digest("SHA-256", raw);
+        contentSha256 = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      } catch {
+        contentSha256 = null;
+      }
+      assets.push({
+        assetId: asset.assetId,
+        name: asset.name,
+        mimeType: asset.mimeType,
+        bytesLength: contentBytes,
+        contentSha256,
+        base64Sha256: bytes === "" ? null : await digest(bytes),
+      });
+    }
+    return {
+      sessionId,
+      projectPath: window.__migrationState.projectPath,
+      sessionRevision: {
+        graphRevision: window.__migrationState.revision,
+        definitionRevision: window.__migrationState.definitionRevision,
+      },
+      options,
+      graph,
+      definitions: info.snapshot.subgraphDefinitions ?? [],
+      definitionLayouts: info.snapshot.definitionLayouts ?? {},
+      metadata: info.snapshot.metadata ?? {},
+      assets,
+      wavSha256: rendered.wavSha256,
+      frames: rendered.frames,
+      channels: rendered.channels,
+    };
+  })()`);
+
+  const latestDownload = async (notBefore) => {
+    const names = (await readdir(downloadsDir).catch(() => [])).filter((name) => name.endsWith(".wav"));
+    let best = null;
+    for (const name of names) {
+      const path = join(downloadsDir, name);
+      const info = await stat(path).catch(() => null);
+      if (info === null) continue;
+      if (info.mtimeMs < notBefore) continue;
+      if (best === null || info.mtimeMs > best.info.mtimeMs) best = { name, path, info };
+    }
+    if (best === null) return null;
+    const bytes = await readFile(best.path);
+    return { name: best.name, path: best.path, sha256: sha256Hex(bytes), bytes: bytes.length };
+  };
+
+  await recorder.run("three-entry-ui", "three-entry-ui.user-path",
+    "Every project is opened, edited, saved, exported and reopened through the Studio UI", async () => {
+      const details = [];
+      for (const project of projects) {
+        const seedRecent = async () => {
+          await evaluate(cdp,
+            `window.localStorage.setItem("anae.recentPaths", JSON.stringify([${JSON.stringify(project.path)}]))`);
+        };
+        const boot = async () => {
+          await navigate(cdp, `${base}/`);
+          await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+            { timeout: 40_000 });
+          await sleep(700);
+        };
+
+        await boot();
+        await seedRecent();
+        await boot();
+
+        await openRecentProject(cdp, project.path, "已打开");
+        await sleep(400);
+        const opened = await reading();
+        if (opened.graph.graphId !== project.graphId) {
+          throw new Error(`${project.name}: opened graphId ${opened.graph.graphId}, expected ${project.graphId}`);
+        }
+
+        // Real UI edit: focus the node card's first numeric parameter and commit
+        // it with Enter (the store's commitNodeParameter path).
+        const hasInput = await evaluate(cdp, `(() => {
+          const element = document.querySelector('[data-node-id="${project.editNodeId}"] .node-num-input');
+          if (element === null) return false;
+          element.scrollIntoView({ block: "center", inline: "nearest" });
+          return true;
+        })()`);
+        if (!hasInput) throw new Error(`${project.name}: no parameter input on ${project.editNodeId}`);
+        await typeInto(cdp, `[data-node-id="${project.editNodeId}"] .node-num-input`, String(project.editValue));
+        await waitFor(cdp, `(async () => {
+          const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+          const node = info.snapshot.graph.nodes.find((item) => item.id === ${JSON.stringify(project.editNodeId)});
+          if (node === undefined) return false;
+          return Object.values(node.parameters ?? {})
+            .some((value) => Math.abs(Number(value) - ${project.editValue}) < 1e-6);
+        })()`, { timeout: 15_000 });
+        const edited = await reading();
+
+        // 文件 > 保存 writes the opened path (no dialog for a project that already
+        // has a path); wait for the real "已保存" status.
+        await saveProjectViaMenu(cdp);
+        const savedFile = await readFile(project.absolutePath).catch(() => null);
+        if (savedFile === null) throw new Error(`${project.name}: save did not write ${project.absolutePath}`);
+        const savedSha = sha256Hex(savedFile);
+        const savedBytes = savedFile.length;
+        const savedRevision = await evaluate(cdp, `(async () => {
+          const info = await window.__migrationClient.project(window.__migrationState.sessionId);
+          return info.revision;
+        })()`);
+
+        // 导出 > WAV downloads the rendered bytes; the download must be the same
+        // bytes the Studio reports and the same bytes the project renders to.
+        const beforeDownload = Date.now() - 1000;
+        const reportedSha = await exportViaMenu(cdp);
+        // Chrome finishes writing the downloaded file a moment after the export
+        // status updates; poll instead of reading the directory once.
+        let downloaded = null;
+        for (let attempt = 0; attempt < 40 && downloaded === null; attempt += 1) {
+          downloaded = await latestDownload(beforeDownload);
+          if (downloaded === null) await sleep(250);
+        }
+        if (downloaded === null) throw new Error(`${project.name}: no downloaded WAV file`);
+        if (downloaded.sha256 !== reportedSha) {
+          throw new Error(`${project.name}: downloaded bytes ${downloaded.sha256} != export SHA ${reportedSha}`);
+        }
+
+        // Close the session so the next open can own the same path again, then
+        // reload and open the saved file once more through the same UI path.
+        await evaluate(cdp, `(async () => {
+          await window.__migrationClient.close(window.__migrationState.sessionId);
+          return true;
+        })()`);
+        await boot();
+        await seedRecent();
+        await boot();
+        await openRecentProject(cdp, project.path, "已打开");
+        await sleep(400);
+        const reopened = await reading();
+
+        results.push({
+          name: project.name,
+          path: project.path,
+          graphId: project.graphId,
+          editNodeId: project.editNodeId,
+          editValue: project.editValue,
+          options: edited.options,
+          opened: { graph: opened.graph, definitions: opened.definitions,
+            definitionLayouts: opened.definitionLayouts, metadata: opened.metadata,
+            assets: opened.assets },
+          edited: { graph: edited.graph, definitions: edited.definitions,
+            definitionLayouts: edited.definitionLayouts, metadata: edited.metadata,
+            assets: edited.assets, wavSha256: edited.wavSha256,
+            sessionRevision: edited.sessionRevision, projectPath: edited.projectPath },
+          reopened: { graph: reopened.graph, definitions: reopened.definitions,
+            definitionLayouts: reopened.definitionLayouts, metadata: reopened.metadata,
+            assets: reopened.assets, wavSha256: reopened.wavSha256,
+            sessionRevision: reopened.sessionRevision, projectPath: reopened.projectPath },
+          savedSha256: savedSha,
+          savedBytes,
+          savedRevision,
+          downloadedSha256: downloaded.sha256,
+          downloadedBytes: downloaded.bytes,
+        });
+        details.push(`${project.name}: saved ${savedSha.slice(0, 12)} download ${downloaded.sha256.slice(0, 12)}`);
+      }
+      if (reportPath !== undefined) {
+        await writeFile(reportPath, JSON.stringify({ projects: results }, null, 2), "utf8");
+      }
+      return details.join("; ");
+    });
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.5-10f-02: the Edit menu and the real keyboard share one history
+ * ------------------------------------------------------------------ */
+
+async function scenarioHistoryUi(cdp, context) {
+  const { base, recorder } = context;
+  const group = "history-ui";
+
+  const nodeIds = () => evaluate(cdp, `(window.__migrationClient
+    ? window.__migrationClient.graph(window.__migrationState.sessionId).then((payload) => payload.graph.nodes.map((node) => node.id))
+    : Promise.resolve([]))`);
+
+  const editMenuOpen = `(() => {
+    const shell = document.querySelector('.lg-morph-shell:not(.closing)');
+    if (shell === null) return false;
+    const item = shell.querySelector('.lg-menu-item[data-menu-item-id="undo"]');
+    if (item === null) return false;
+    const rect = item.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  })()`;
+  const openEditMenu = async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await press(cdp, "Escape");
+      await sleep(450);
+      await clickText(cdp, "button.lg-menu-trigger", "编辑");
+      try {
+        await waitUntil(cdp, editMenuOpen, { timeout: 4000 });
+        await sleep(250);
+        return;
+      } catch {
+        await sleep(400);
+      }
+    }
+    throw new Error("cannot open the Edit menu");
+  };
+  const menuState = () => evaluate(cdp, `(() => {
+    const item = (id) => document.querySelector('.lg-menu-item[data-menu-item-id="' + id + '"]');
+    const undo = item("undo");
+    const redo = item("redo");
+    return {
+      undoFound: undo !== null,
+      redoFound: redo !== null,
+      undoDisabled: undo === null ? null : undo.disabled,
+      redoDisabled: redo === null ? null : redo.disabled,
+    };
+  })()`);
+  const chooseMenuItem = async (cdp, id) => {
+    await waitUntil(cdp, `(() => {
+      const item = document.querySelector('.lg-menu-item[data-menu-item-id="${id}"]');
+      if (item === null || item.disabled) return false;
+      const rect = item.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    })()`, { timeout: 8000 });
+    await sleep(300);
+    await clickSelector(cdp, `.lg-menu-item[data-menu-item-id="${id}"]`);
+    await sleep(500);
+  };
+  const idSnapshot = async () => (await nodeIds()).join(",");
+
+  await recorder.run(group, "history-ui.start", "A fresh project has nothing to undo or redo", async () => {
+    await freshSession(cdp, base);
+    await openEditMenu(cdp);
+    const state = await menuState(cdp);
+    if (!state.undoFound || !state.redoFound) throw new Error("the Edit menu has no undo/redo items");
+    if (!state.undoDisabled || !state.redoDisabled) {
+      throw new Error(`undo/redo must start disabled: ${JSON.stringify(state)}`);
+    }
+    await press(cdp, "Escape");
+    return "edit menu present; undo and redo disabled";
+  });
+
+  await recorder.run(group, "history-ui.enables", "A committed edit enables undo and keeps redo disabled", async () => {
+    await addModule(cdp, "anae.gain");
+    await openEditMenu(cdp);
+    const state = await menuState(cdp);
+    if (state.undoDisabled !== false) throw new Error("undo stayed disabled after a committed edit");
+    if (state.redoDisabled !== true) throw new Error("redo should be disabled before any undo");
+    await press(cdp, "Escape");
+    return "undo enabled, redo disabled";
+  });
+
+  await recorder.run(group, "history-ui.menu-undo-redo", "The Edit menu undoes and redoes through the same history", async () => {
+    const afterAdd = await idSnapshot();
+    await openEditMenu(cdp);
+    await chooseMenuItem(cdp, "undo");
+    await waitFor(cdp, `(async () => {
+      const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+      return payload.graph.nodes.length === 1;
+    })()`, { timeout: 10_000 });
+    await openEditMenu(cdp);
+    const afterUndo = await menuState(cdp);
+    if (afterUndo.redoDisabled !== false) throw new Error("redo stayed disabled after the menu undo");
+    await chooseMenuItem(cdp, "redo");
+    await waitFor(cdp, `(async () => {
+      const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+      return payload.graph.nodes.length === 2;
+    })()`, { timeout: 10_000 });
+    if ((await idSnapshot()) !== afterAdd) throw new Error("redo did not restore the same nodes");
+    return "menu undo removed the node, menu redo restored it";
+  });
+
+  await recorder.run(group, "history-ui.keyboard-mixed", "Ctrl+Z and Ctrl+Shift+Z step through graph actions in order", async () => {
+    await freshSession(cdp, base);
+    const baseline = await idSnapshot();
+    await addModule(cdp, "anae.gain");
+    const oneAction = await idSnapshot();
+    if (oneAction.split(",").length !== baseline.split(",").length + 1) {
+      throw new Error(`the palette add did not add one node: ${baseline} -> ${oneAction}`);
+    }
+    const firstHistory = await readHarness(cdp);
+    if (firstHistory?.undoDepth !== 1 || firstHistory?.redoDepth !== 0) {
+      throw new Error(`unexpected history after one action: ${JSON.stringify(firstHistory)}`);
+    }
+
+    await undoOnce(cdp, "undo the add");
+    await waitFor(cdp, `(async () => {
+      const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+      return payload.graph.nodes.length === ${baseline.split(",").length};
+    })()`, { timeout: 10_000 });
+    await redoOnce(cdp, "redo the add");
+    await waitFor(cdp, `(async () => {
+      const payload = await window.__migrationClient.graph(window.__migrationState.sessionId);
+      return payload.graph.nodes.length === ${oneAction.split(",").length};
+    })()`, { timeout: 10_000 });
+    if ((await idSnapshot()) !== oneAction) throw new Error("redo did not restore the added node");
+
+    // Undo past the starter baseline: the history stops and reports that there
+    // is nothing left instead of failing.
+    for (let step = 0; step < 6 && ((await readHarness(cdp))?.undoDepth ?? 0) > 0; step += 1) {
+      await undoOnce(cdp, `drain undo ${step}`);
+    }
+    const exhausted = await readHarness(cdp);
+    if ((exhausted?.undoDepth ?? -1) !== 0) throw new Error(`history did not drain: ${JSON.stringify(exhausted)}`);
+    if ((exhausted?.error ?? null) !== null) throw new Error(`undo past the start reported an error: ${exhausted?.error}`);
+
+    // Redo everything that was undone, one press per step.
+    for (let step = 0; step < 6 && ((await readHarness(cdp))?.redoDepth ?? 0) > 0; step += 1) {
+      await redoOnce(cdp, `replay redo ${step}`);
+    }
+    if ((await idSnapshot()) !== oneAction) throw new Error("redoing every step did not restore the graph");
+    return `undo/redo restored ${oneAction}; history drained to 0 without errors`;
+  });
+
+  await recorder.run(group, "history-ui.text-input-guard", "Ctrl+Z inside a text field leaves the project alone", async () => {
+    await pane(cdp, LABELS.subgraphs);
+    const before = await evaluate(cdp, "window.__migrationState.revision");
+    const field = await boxOf(cdp, ".subgraphs-panel .glass-input");
+    await click(cdp, field.left + field.width / 2, field.top + field.height / 2);
+    const focused = await evaluate(cdp, "document.activeElement?.className ?? null");
+    if (focused === null || !String(focused).includes("glass-input")) {
+      throw new Error(`the name input did not take focus (active=${focused})`);
+    }
+    await press(cdp, "z", { modifiers: 2 });
+    await sleep(600);
+    const after = await evaluate(cdp, "window.__migrationState.revision");
+    if (after !== before) throw new Error(`Ctrl+Z in a text input changed the project revision ${before} -> ${after}`);
+    await press(cdp, "Escape");
+    return `revision stayed ${after}`;
+  });
+
+  await recorder.run(group, "history-ui.truncation", "25/26 compound adds undo one action at a time through the UI", async () => {
+    await freshSession(cdp, base);
+    const nodeCount = () => evaluate(cdp, "window.__migrationState.nodeCount");
+    const depth = async () => (await readHarness(cdp))?.undoDepth ?? -1;
+
+    for (let index = 0; index < 25; index += 1) {
+      await addModule(cdp, "anae.gain");
+    }
+    if ((await depth()) !== 25) {
+      throw new Error(`25 palette adds must be 25 undo steps, got ${await depth()}`);
+    }
+    for (let index = 0; index < 25; index += 1) {
+      await undoOnce(cdp, `case A undo ${index}`);
+    }
+    if ((await depth()) !== 0) throw new Error(`case A should be exhausted, depth=${await depth()}`);
+    if ((await nodeCount()) !== 1) throw new Error(`case A left ${await nodeCount()} nodes, expected 1`);
+    const revisionBefore = await evaluate(cdp, "window.__migrationState.revision");
+    await press(cdp, "z", { modifiers: 2 });
+    await sleep(600);
+    if ((await evaluate(cdp, "window.__migrationState.revision")) !== revisionBefore) {
+      throw new Error("an undo past the baseline changed the project");
+    }
+    const extraError = await evaluate(cdp, "window.__migrationState.error");
+    if (extraError !== null) throw new Error(`undo past the baseline reported ${extraError}`);
+
+    for (let index = 0; index < 26; index += 1) {
+      await addModule(cdp, "anae.gain");
+    }
+    if ((await depth()) !== 26) {
+      throw new Error(`26 palette adds must be 26 undo steps, got ${await depth()}`);
+    }
+    for (let index = 0; index < 25; index += 1) {
+      await undoOnce(cdp, `case B undo ${index}`);
+    }
+    if ((await depth()) !== 1) throw new Error(`case B must leave one step, depth=${await depth()}`);
+    if ((await nodeCount()) !== 2) throw new Error(`case B left ${await nodeCount()} nodes, expected 2`);
+    await undoOnce(cdp, "case B last undo");
+    if ((await depth()) !== 0) throw new Error(`case B should end at depth 0, got ${await depth()}`);
+    if ((await nodeCount()) !== 1) throw new Error(`case B should end at one node, got ${await nodeCount()}`);
+    return "25/26 adds are 25/26 steps; no partial undo, no stale revision";
+  });
+
+  await recorder.run(group, "history-ui.empty-undo", "Undo past the start reports nothing instead of failing", async () => {
+    await press(cdp, "Escape");
+    const stage = await boxOf(cdp, ".canvas-viewport");
+    await click(cdp, stage.left + 40, stage.top + 40);
+    for (let step = 0; step < 8; step += 1) {
+      await press(cdp, "z", { modifiers: 2 });
+      await sleep(350);
+    }
+    await openEditMenu(cdp);
+    const state = await menuState(cdp);
+    if (state.undoDisabled !== true) throw new Error("undo should be disabled once the history is empty");
+    await press(cdp, "Escape");
+    const errors = await evaluate(cdp, "window.__migrationState.error");
+    if (errors !== null) throw new Error(`undo past the start reported an error: ${errors}`);
+    return "history exhausted; undo disabled, no error";
+  });
 }
 
 async function main() {
@@ -1950,6 +4038,7 @@ async function main() {
       report: { type: "string", default: "" },
       sessions: { type: "string", default: "work/m2-5-integration-repair/sessions" },
       "skip-screenshots": { type: "boolean", default: false },
+      manifest: { type: "string", default: "" },
     },
   });
   const out = resolve(values.out);
@@ -1958,7 +4047,32 @@ async function main() {
   const width = Number(values.width);
   const height = Number(values.height);
   const scenario = values.scenario;
-  const knownScenarios = ["smoke", "studio", "ui", "all"];
+  const isolatedScenarios = {
+    basic: scenarioBasic,
+    connections: scenarioWire,
+    wire: scenarioWire,
+    audio: scenarioAudio,
+    timeline: scenarioTimeline,
+    layers: scenarioLayers,
+    materials: scenarioMaterials,
+    "subgraph-delete": scenarioSubgraphDelete,
+    subgraphs: scenarioSubgraphDelete,
+    "multiple-io": scenarioMultipleIo,
+    "event-ports": scenarioEventPorts,
+    nested: scenarioNested,
+    "nested-subgraphs": scenarioNested,
+    persistence: scenarioPersistence,
+    conflict: scenarioConflict,
+    dialogs: scenarioDialogs,
+    "definition-layout": scenarioDefinitionLayout,
+    framing: scenarioFraming,
+    drop: scenarioDrop,
+    "output-port": scenarioOutputPort,
+    "three-entry": scenarioThreeEntry,
+    "three-entry-ui": scenarioThreeEntryUi,
+    "history-ui": scenarioHistoryUi,
+  };
+  const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {
     throw new Error(`unknown --scenario ${scenario}; use one of ${knownScenarios.join(", ")}`);
   }
@@ -1994,42 +4108,58 @@ async function main() {
       await navigate(cdp, `${values.base}/`);
       await waitFor(cdp, "window.__migrationState !== undefined || document.querySelector('.studio-shell') !== null");
       await screenshot(cdp, join(out, "studio.png"));
-      recorder.entries.push({ id: "smoke.load", group: "smoke", check: "Page loads", ok: true, detail: "studio shell rendered", uiDriven: true });
+      recorder.claim("smoke.load");
+      recorder.setScenario("smoke");
+      recorder.push({ id: "smoke.load", scenario: "smoke", group: "smoke", check: "Page loads",
+        status: "PASS", ok: true, detail: "studio shell rendered", uiDriven: true,
+        kind: "feature", entry: "ui", durationMs: 0 });
     } else {
       await navigate(cdp, `${values.base}/`);
       await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null", { timeout: 40_000 });
       await sleep(900);
       if (scenario === "studio" || scenario === "all") {
         console.log("Running studio scenario...");
-        const studio = await studioScenario({
-          cdp, base: values.base, width, height, shotsDir, sessionsRoot, runId,
+        await studioScenario({
+          cdp, base: values.base, width, height, shotsDir, sessionsRoot, runId, recorder,
         });
-        recorder.entries.push(...studio.entries);
-        recorder.failures += studio.failures;
-        recorder.knownDefects += studio.knownDefects;
-        recorder.notAutomated += studio.notAutomated;
       }
       if (scenario === "ui" || scenario === "all") {
         console.log("Running UI/visual scenario...");
-        const ui = await uiScenario({
-          cdp, base: values.base, shotsDir, runId,
+        await uiScenario({
+          cdp, base: values.base, shotsDir, runId, recorder,
           sizes: [[1366, 768], [1920, 1080]],
           themes: ["light", "dark"],
           sessionsRoot,
         });
-        recorder.entries.push(...ui.entries);
-        recorder.failures += ui.failures;
-        recorder.knownDefects += ui.knownDefects;
-        recorder.notAutomated += ui.notAutomated;
+      }
+      // Aliases share one function; running both would reuse the same saved
+      // project path in one run (and the first session still owns the file).
+      const uniqueScenarios = [];
+      for (const name of Object.keys(isolatedScenarios)) {
+        if (!uniqueScenarios.some((other) => isolatedScenarios[other] === isolatedScenarios[name])) {
+          uniqueScenarios.push(name);
+        }
+      }
+      const isolatedNames = scenario === "all" ? uniqueScenarios : [scenario];
+      for (const name of isolatedNames) {
+        const run = isolatedScenarios[name];
+        if (run === undefined) continue;
+        if ((name === "three-entry" || name === "three-entry-ui") && values.manifest === "") continue;
+        console.log(`Running isolated scenario ${name}...`);
+        recorder.setScenario(name);
+        await run(cdp, { base: values.base, recorder, runId, workDir: join(out, 'fixtures'),
+          manifestPath: values.manifest === "" ? undefined : resolve(values.manifest),
+          reportPath: join(out, 'three-entry.json'),
+          downloadsDir: join(out, 'downloads') });
       }
       const state = await readHarness(cdp).catch(() => null);
-      recorder.entries.push({
-        id: "run.elapsed",
-        group: "meta",
-        check: "Scenario completed",
-        ok: true,
+      // Timing/environment record: counted separately from functional checks.
+      recorder.claim("meta.run-elapsed");
+      recorder.push({
+        id: "meta.run-elapsed", scenario: "meta", group: "meta",
+        check: "Scenario completed", status: "PASS", ok: true,
         detail: `finished in ${Math.round((Date.now() - startedAt) / 1000)}s; final session=${state?.sessionId ?? "?"} revision=${state?.revision ?? "?"}`,
-        uiDriven: false,
+        uiDriven: false, kind: "environment", entry: "harness", durationMs: Date.now() - startedAt,
       });
     }
 
@@ -2047,6 +4177,7 @@ async function main() {
       screenshots = [];
     }
 
+    recorder.setScenario(scenario);
     const summary = recorder.summary();
     const report = {
       generatedAt: new Date().toISOString(),

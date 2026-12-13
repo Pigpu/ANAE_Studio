@@ -46,3 +46,31 @@ export function zoomAt(view: ViewState, client: Point, viewport: ViewportOrigin,
     pan: { x: localX - world.x * zoom, y: localY - world.y * zoom },
   };
 }
+
+/** Screen-space width of the invisible hit stroke that makes a wire clickable. */
+export const WIRE_HIT_WIDTH_PX = 14;
+
+/**
+ * World-space stroke width for the wire hit path.
+ *
+ * The canvas world is CSS-transformed by the zoom factor, so a fixed world width
+ * would shrink the hit target when the user zooms out; dividing by the zoom keeps
+ * the pointer target about {@link WIRE_HIT_WIDTH_PX} screen pixels at any scale.
+ */
+export function wireHitStrokeWidth(zoom: number): number {
+  const safe = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return WIRE_HIT_WIDTH_PX / safe;
+}
+
+/**
+ * The public graph operation that removes exactly one connection.
+ *
+ * M2.5-10d-02: the canvas had no way to delete a wire; deleting one has to go
+ * through the same `graph.apply` command route as every other edit so Core keeps
+ * revision, lock and undo semantics.
+ */
+export function connectionRemoveOperation(
+  connectionId: string,
+): { readonly type: "connection.remove"; readonly connectionId: string } {
+  return { type: "connection.remove", connectionId };
+}

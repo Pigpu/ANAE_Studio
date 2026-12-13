@@ -316,6 +316,12 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
     async undo() {
       throw new Error("not used");
     },
+    async redo() {
+      throw new Error("not used");
+    },
+    async history() {
+      return { undoDepth: 0, redoDepth: 0 };
+    },
     async save() {
       throw new Error("not used");
     },
@@ -680,11 +686,43 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
       currentGraph = { ...currentGraph, revision: currentRev, nodes: nextNodes, connections: nextConnections };
       return { revision: makeRevision(currentRev), graph: currentGraph, replayed: false };
     },
-    async commitEdit() {
-      throw new Error("not used");
+    async commitEdit(_sid, req) {
+      appliedBatches.push(req.operations as readonly { readonly type: string }[]);
+      currentRev += 1;
+      let nextNodes = [...currentGraph.nodes];
+      let nextConnections = [...currentGraph.connections];
+      for (const op of req.operations) {
+        if (op.type === "graph.apply") {
+          for (const graphOp of op.command.operations) {
+            if (graphOp.type === "node.add") nextNodes.push(graphOp.node as never);
+            else if (graphOp.type === "connection.add") nextConnections.push(graphOp.connection as never);
+            else if (graphOp.type === "node.remove") {
+              nextNodes = nextNodes.filter((n) => n.id !== graphOp.nodeId);
+              nextConnections = nextConnections.filter(
+                (c) => c.from.nodeId !== graphOp.nodeId && c.to.nodeId !== graphOp.nodeId,
+              );
+            }
+          }
+        }
+      }
+      currentGraph = { ...currentGraph, revision: currentRev, nodes: nextNodes, connections: nextConnections };
+      return {
+        revision: makeRevision(currentRev),
+        graph: currentGraph,
+        definitions: [],
+        receipt: {},
+        replayed: false,
+        history: { undoDepth: 0, redoDepth: 0 },
+      };
     },
     async undo() {
       throw new Error("not used");
+    },
+    async redo() {
+      throw new Error("not used");
+    },
+    async history() {
+      return { undoDepth: 0, redoDepth: 0 };
     },
     async save() {
       throw new Error("not used");

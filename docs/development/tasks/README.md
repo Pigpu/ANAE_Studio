@@ -8,8 +8,8 @@ Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
-| 当前 | M2.5-10d · Studio 收尾 | 在 apps/anae-editor、scripts/browser-verify.mjs 和 tests 中复验两种窗口下的控制连线命中、缩窗取景及单线删除。子图布局先提 definitionLayouts 事务方案，评审后同步 Core、HTTP、类型与测试，验证重开及撤销。 |
-| 当前 | M2.5-10e · 补全验收 | 分场景独立工程验证时间线添加和删除、声层、采样参数、删除全部调用、多输入输出、事件端口、嵌套、系统保存和导入弹窗。七组工程补浏览器对照，核对托管 CI 和真实设备。 |
+| 当前 | [M2.5-10j](../m2-5-10hi-review.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。 |
+| 当前 | [M2.5-10k](../m2-5-10hi-review.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。 |
 | 下一阶段 | [M3-01 至 12](plan/m3.md) | Agent 自主创作、试听、评价与修改。先定评测和动态接口，再接模型与分析器。 |
 | 规划 | [M4-01 至 07](plan/m4.md) | 图片和参考音频指导声音设计。 |
 | 规划 | [M5-01 至 10](plan/m5.md) | Electron 桌面创作、协同与交付。 |
@@ -44,3 +44,15 @@ Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验
 | 管理 | M2.5-10b 项目管理与 Git 状态整理 | Programmer 盘点 · Tech Leader 决定分支处置 | 技术复验通过 | `docs/PROJECT.md`、`docs/STATUS.md`、`docs/PROGRESS.md` 与分支盘点表已补。远端历史分支已整理。 |
 
 M2.5-10c 独立复验已记录到 [PROGRESS](../../PROGRESS.md)。
+
+## 10d / 10e 独立复验
+
+Tech Leader 复核布局写入契约、浏览器交互、七组工程及 M3 前置条件。仅更新验收文档，独立服务与日志放在 work/tl-review-10e。
+
+## 10f / 10g 独立复验
+
+Tech Leader 在 fb7ece4 工作树核对事务、浏览器、七组 UI 对照及自动化回归。证据存放 work/tl-1213，更新验收记录。
+
+## 10h / 10i 独立复验
+
+Tech Leader 依托本地原生库、API 与浏览器复测历史边界、失败恢复、三入口及回归。仅更新验收文档与 work/tl-1213-10hi 证据。

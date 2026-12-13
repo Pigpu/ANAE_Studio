@@ -17,9 +17,10 @@ Behaviour follows the accepted TypeScript implementation:
   instances already use that exact version (including nested references);
   execution-relevant changes need a new definition version plus an explicit
   ``call.upgrade``;
-* one-step undo and edit-id replay are supported, every read returns a detached
-  snapshot, and undo advances both revisions monotonically so no request
-  written before the undo can commit or replay. Python returns deep copies
+* multi-step undo/redo (one step per committed operation) and edit-id replay are
+  supported, every read returns a detached snapshot, and undo/redo advance both
+  revisions monotonically so no request written before the history move can
+  commit or replay. Python returns deep copies
   instead of JavaScript's ``deepFreeze``d values: a caller cannot corrupt
   workspace state through a returned value, but mutating one does not throw the
   way it does in JavaScript (see ``results-workspace.json``).
@@ -58,6 +59,7 @@ from .errors import (
     NOT_FOUND,
     REVISION_CONFLICT,
     UNSUPPORTED_CAPABILITY,
+    is_finite_number,
     is_record,
     is_safe_integer,
     normalize_numbers,
@@ -67,6 +69,85 @@ from .jsjson import js_json_dumps
 from .subgraph_document import document_metadata_diagnostics, validate_subgraph_document
 
 EDIT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+# One user operation is one undo step. The states are JSON documents in the
+# tens-of-kilobytes range, so a bounded stack is enough to cover a working
+# session without keeping audio buffers (M2.5-10f-02).
+MAX_HISTORY_DEPTH = 50
+
+
+def _definition_layouts_problem(
+    layouts: Any, definitions: Sequence[dict],
+) -> Optional[dict]:
+    """Validate a ``definitionLayouts`` map against the staged catalog.
+
+    The v4 field is already public (M2-R-14c/10a): ``id@version`` keys and one
+    finite ``{x, y}`` per local node id. ``metadata.set`` used to ignore the field,
+    so a document transaction could not write an approved layout at all; this is
+    the validation the operation was missing. An unknown definition or node is
+    rejected with a located path instead of being silently dropped, because the
+    caller asked for that exact key.
+    """
+
+    if not is_record(layouts):
+        return failure(INVALID_SCHEMA, "definitionLayouts is not an object.",
+                       "definitionLayouts")
+    by_key = {module_key(item.get("id"), item.get("version")): item
+              for item in definitions}
+    for key, point_map in layouts.items():
+        definition = by_key.get(key)
+        if definition is None:
+            return failure(
+                INVALID_SCHEMA,
+                f"definitionLayouts.{key} does not reference a definition in the catalog.",
+                f"definitionLayouts.{key}",
+            )
+        if not is_record(point_map):
+            return failure(INVALID_SCHEMA,
+                           f"definitionLayouts.{key} is not an object of points.",
+                           f"definitionLayouts.{key}")
+        node_ids = {str(node.get("id")) for node in definition.get("nodes") or []
+                    if is_record(node)}
+        for node_id, point in point_map.items():
+            if node_id not in node_ids:
+                return failure(
+                    INVALID_SCHEMA,
+                    f"definitionLayouts.{key}.{node_id} does not reference a node of that definition.",
+                    f"definitionLayouts.{key}.{node_id}",
+                )
+            # Use the shared ``Number.isFinite`` reading: ``x == x`` also accepts
+            # +/-infinity, which then escapes into the document and only fails at
+            # save time (M2.5-10f-01).
+            if not is_record(point) or not is_finite_number(point.get("x")) \
+                    or not is_finite_number(point.get("y")):
+                return failure(INVALID_SCHEMA,
+                               f"definitionLayouts.{key}.{node_id} is not a finite point.",
+                               f"definitionLayouts.{key}.{node_id}")
+    return None
+
+
+def _prune_definition_layouts(layouts: dict, definitions: Sequence[dict]) -> dict:
+    """Drop keys/points whose definition version or local node no longer exists.
+
+    Removing or replacing a definition leaves its layout behind; pruning here
+    keeps a save from writing orphaned layout data that the Studio would have to
+    clean up later.
+    """
+
+    by_key = {module_key(item.get("id"), item.get("version")): item
+              for item in definitions}
+    pruned: Dict[str, Any] = {}
+    for key, point_map in (layouts or {}).items():
+        definition = by_key.get(key)
+        if definition is None or not is_record(point_map):
+            continue
+        node_ids = {str(node.get("id")) for node in definition.get("nodes") or []
+                    if is_record(node)}
+        kept = {node_id: clone(point) for node_id, point in point_map.items()
+                if node_id in node_ids and is_record(point)}
+        if kept:
+            pruned[key] = kept
+    return pruned
 
 
 def _synchronized(method):
@@ -230,7 +311,11 @@ class SubgraphWorkspace:
         # One lock covers the whole commit boundary: revision check, staging,
         # publication, receipts, undo history and the voided-id sets.
         self._lock = RLock()
-        self._previous: Optional[dict] = None
+        # M2.5-10f-02: an ordered history of complete pre-commit states, so one
+        # Ctrl+Z per user operation restores the same authoritative document
+        # (graph, definitions, assets, metadata, layouts) the previous state had.
+        self._undo_history: List[dict] = []
+        self._redo_history: List[dict] = []
         self._receipts: Dict[str, dict] = {}
         self._graph_receipts: Dict[str, dict] = {}
         # After undo the old revisions and request ids must never write again.
@@ -243,6 +328,37 @@ class SubgraphWorkspace:
         # M2.5-07c: every accepted graph revision keeps its own Core receipt so a
         # later commit can never overwrite the receipt of an unpublished one.
         self._graph_commits: Dict[int, dict] = {}
+
+    # -- internal history helpers ---------------------------------------
+
+    def _record_history(self, previous_state: dict) -> None:
+        """Push the pre-commit state and drop the invalidated redo branch."""
+
+        self._undo_history.append(previous_state)
+        if len(self._undo_history) > MAX_HISTORY_DEPTH:
+            del self._undo_history[0]
+        self._redo_history.clear()
+
+    def _history_depth(self) -> dict:
+        return {"undoDepth": len(self._undo_history), "redoDepth": len(self._redo_history)}
+
+    def _restored_state(self, restored: dict, undone_from: dict, serial_prefix: str) -> dict:
+        """Publish a historic state under fresh, monotonically larger revisions.
+
+        Restoring content and moving the revision backwards are different
+        questions: the content is the old one, the revision keeps growing so a
+        request written before the undo can neither commit nor replay.
+        """
+
+        next_graph_revision = max(undone_from["graphRevision"],
+                                  restored["graph"].get("revision")) + 1
+        next_definition_revision = max(undone_from["definitionRevision"],
+                                       restored["definition_revision"]) + 1
+        return {
+            **restored,
+            "graph": {**restored["graph"], "revision": next_graph_revision},
+            "definition_revision": next_definition_revision,
+        }
 
     # -- queries ---------------------------------------------------------
 
@@ -331,7 +447,7 @@ class SubgraphWorkspace:
             "definitions": stage["definitions"],
             "assets": stage["assets"],
             "metadata": stage["metadata"],
-            "definition_layouts": self._state["definition_layouts"],
+            "definition_layouts": stage["definition_layouts"],
             "definition_revision": (
                 stage["definition_revision"] + 1
                 if len(stage["definition_changes"]) > 0
@@ -642,21 +758,21 @@ class SubgraphWorkspace:
                 sample_bindings = (stage["metadata"]["sampleBindings"]
                                    if "sampleBindings" not in raw
                                    else clone(raw.get("sampleBindings")))
-                candidate_document = {
-                    **_document_of(stage),
-                    "layout": layout,
-                    "nodeNames": node_names,
-                    "sampleBindings": sample_bindings,
-                }
-                problems = document_metadata_diagnostics(candidate_document)
-                if len(problems) > 0:
-                    first = problems[0]
-                    return failure(first["code"], first["message"], first.get("path"))
+                definition_layouts = (stage["definition_layouts"]
+                                      if "definitionLayouts" not in raw
+                                      else clone(raw.get("definitionLayouts")))
+                layout_problem = _definition_layouts_problem(
+                    definition_layouts, stage["definitions"])
+                if layout_problem is not None:
+                    return layout_problem
+                # Validated after the graph command below: a layout may name a
+                # node the same transaction adds.
                 stage["metadata"] = {
                     "layout": layout,
                     "nodeNames": node_names,
                     "sampleBindings": sample_bindings,
                 }
+                stage["definition_layouts"] = definition_layouts
                 stage["definition_changes"].append("metadata")
                 continue
             return failure(
@@ -729,7 +845,17 @@ class SubgraphWorkspace:
                 return applied
             stage["graph"] = applied["value"]
             graph_commit = core.last_commit()
-        combined = validate_subgraph_document(_document_of(stage), self._modules)
+        # Definition removal/replacement leaves its internal layout behind; prune
+        # before the document is validated and published so a save cannot write
+        # layout entries for definitions or nodes that no longer exist.
+        stage["definition_layouts"] = _prune_definition_layouts(
+            stage["definition_layouts"], stage["definitions"])
+        document = _document_of(stage)
+        metadata_problems = document_metadata_diagnostics(document)
+        if len(metadata_problems) > 0:
+            first = metadata_problems[0]
+            return failure(first["code"], first["message"], first.get("path"))
+        combined = validate_subgraph_document(document, self._modules)
         if not combined["ok"]:
             return combined
         return ok({"stage": stage, "graphCommit": graph_commit})
@@ -737,7 +863,7 @@ class SubgraphWorkspace:
     # -- graph commands --------------------------------------------------
 
     @_synchronized
-    def apply_graph(self, command: Any) -> dict:
+    def apply_graph(self, command: Any, *, record_history: bool = True) -> dict:
         if is_record(command):
             command = normalize_numbers(command)
             command_id = command.get("commandId")
@@ -761,7 +887,8 @@ class SubgraphWorkspace:
             applied = core.apply(command)
             if not applied["ok"]:
                 return applied
-            self._previous = self._state
+            if record_history:
+                self._record_history(self._state)
             self._state = {**self._state, "graph": applied["value"]}
             commit = core.last_commit()
             if commit is not None:
@@ -828,7 +955,7 @@ class SubgraphWorkspace:
         })
 
     @_synchronized
-    def commit(self, edit: Any) -> dict:
+    def commit(self, edit: Any, *, record_history: bool = True) -> dict:
         if not is_record(edit):
             return failure(INVALID_SCHEMA, "A document edit must be an object.")
         # Same number reading as the Core boundary: validation, staging and the
@@ -867,9 +994,12 @@ class SubgraphWorkspace:
             "revision": _current_revision(next_state),
             "receipt": _snapshot(receipt_value),
             "replayed": False,
+            "history": None,
         }
-        self._previous = self._state
+        if record_history:
+            self._record_history(self._state)
         self._state = next_state
+        commit_value["history"] = self._history_depth()
         if graph_commit is not None:
             self._last_graph_commit = graph_commit
         self._last_receipt = receipt_value
@@ -883,24 +1013,22 @@ class SubgraphWorkspace:
             self._document_command_ids.add(stage["graph_command"].get("commandId"))
         return ok(_snapshot(commit_value))
 
-    # -- undo ------------------------------------------------------------
+    # -- undo / redo -----------------------------------------------------
 
-    @_synchronized
-    def undo(self) -> dict:
-        if self._previous is None:
-            return failure(NOT_FOUND, "There is no earlier workspace state to undo.")
-        undone_from = _current_revision(self._state)
-        restored = _snapshot(self._previous)
-        next_graph_revision = max(undone_from["graphRevision"], restored["graph"].get("revision")) + 1
-        next_definition_revision = max(
-            undone_from["definitionRevision"], restored["definition_revision"]) + 1
-        state: Dict[str, Any] = {
-            **restored,
-            "graph": {**restored["graph"], "revision": next_graph_revision},
-            "definition_revision": next_definition_revision,
-        }
-        self._state = state
-        self._previous = None
+    def _history_receipt(self, undone_from: dict, state: dict, prefix: str) -> dict:
+        self._undo_serial += 1
+        return _snapshot({
+            "editId": (f"{prefix}-{self._undo_serial}-{undone_from['graphRevision']}-"
+                       f"{undone_from['definitionRevision']}"),
+            "revision": _current_revision(state),
+            "graphOperations": [],
+            "definitionChanges": [],
+            "commandId": None,
+        })
+
+    def _void_request_ids(self) -> None:
+        """After a history move the old revisions and request ids must never write."""
+
         for request_id in list(self._receipts.keys()):
             self._voided_edit_ids.add(request_id)
         for command_id in list(self._graph_receipts.keys()):
@@ -910,24 +1038,103 @@ class SubgraphWorkspace:
         self._document_command_ids.clear()
         self._graph_receipts.clear()
         self._receipts.clear()
-        self._undo_serial += 1
+
+    def _expected_revision_problem(self, expected_graph_revision: Optional[int],
+                                   expected_definition_revision: Optional[int]) -> Optional[dict]:
+        """Reject a history move whose caller saw another revision.
+
+        A stale client must not undo or redo a project another writer already
+        changed: the answer is ``REVISION_CONFLICT`` and nothing moves
+        (M2.5-10h).
+        """
+
+        current = _current_revision(self._state)
+        if expected_graph_revision is not None \
+                and expected_graph_revision != current["graphRevision"]:
+            return failure(
+                REVISION_CONFLICT,
+                f"The history move expects graph revision {expected_graph_revision}, "
+                f"but the workspace is at {current['graphRevision']}.",
+                "expectedGraphRevision",
+            )
+        if expected_definition_revision is not None \
+                and expected_definition_revision != current["definitionRevision"]:
+            return failure(
+                REVISION_CONFLICT,
+                f"The history move expects definition revision {expected_definition_revision}, "
+                f"but the workspace is at {current['definitionRevision']}.",
+                "expectedDefinitionRevision",
+            )
+        return None
+
+    @_synchronized
+    def undo(self, *, expected_graph_revision: Optional[int] = None,
+             expected_definition_revision: Optional[int] = None) -> dict:
+        conflict = self._expected_revision_problem(
+            expected_graph_revision, expected_definition_revision)
+        if conflict is not None:
+            return conflict
+        if len(self._undo_history) == 0:
+            return failure(NOT_FOUND, "There is no earlier workspace state to undo.")
+        undone_from = _current_revision(self._state)
+        restored = _snapshot(self._undo_history.pop())
+        self._redo_history.append(self._state)
+        state = self._restored_state(restored, undone_from, "undo")
+        self._state = state
+        self._void_request_ids()
         self._last_graph_commit = None
         commit_value = {
             "graph": _snapshot(state["graph"]),
             "definitions": _snapshot(state["definitions"]),
             "revision": _current_revision(state),
-            "receipt": _snapshot({
-                "editId": (f"undo-{self._undo_serial}-{undone_from['graphRevision']}-"
-                           f"{undone_from['definitionRevision']}"),
-                "revision": _current_revision(state),
-                "graphOperations": [],
-                "definitionChanges": [],
-                "commandId": None,
-            }),
+            "receipt": self._history_receipt(undone_from, state, "undo"),
             "replayed": False,
+            "history": self._history_depth(),
         }
         self._last_receipt = commit_value["receipt"]
         return ok(commit_value)
+
+    @_synchronized
+    def redo(self, *, expected_graph_revision: Optional[int] = None,
+             expected_definition_revision: Optional[int] = None) -> dict:
+        """Re-apply the last undone state (M2.5-10f-02).
+
+        Redo is the mirror of :meth:`undo`: it restores the exact state the undo
+        replaced, advances both revisions again, and keeps every request id from
+        the original operation voided so a stale retry still cannot write.
+        """
+
+        conflict = self._expected_revision_problem(
+            expected_graph_revision, expected_definition_revision)
+        if conflict is not None:
+            return conflict
+        if len(self._redo_history) == 0:
+            return failure(NOT_FOUND, "There is no undone workspace state to redo.")
+        redone_from = _current_revision(self._state)
+        restored = _snapshot(self._redo_history.pop())
+        self._undo_history.append(self._state)
+        if len(self._undo_history) > MAX_HISTORY_DEPTH:
+            del self._undo_history[0]
+        state = self._restored_state(restored, redone_from, "redo")
+        self._state = state
+        self._void_request_ids()
+        self._last_graph_commit = None
+        commit_value = {
+            "graph": _snapshot(state["graph"]),
+            "definitions": _snapshot(state["definitions"]),
+            "revision": _current_revision(state),
+            "receipt": self._history_receipt(redone_from, state, "redo"),
+            "replayed": False,
+            "history": self._history_depth(),
+        }
+        self._last_receipt = commit_value["receipt"]
+        return ok(commit_value)
+
+    @_synchronized
+    def history(self) -> dict:
+        """How many undo and redo steps the caller can take right now."""
+
+        return ok(self._history_depth())
 
 
 # ---------------------------------------------------------------------------

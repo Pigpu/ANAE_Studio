@@ -243,9 +243,9 @@ class CommitEventTests(unittest.TestCase):
         barrier = Barrier(2, timeout=10)
         original = self.session._workspace.apply_graph
 
-        def delayed(applied_command):
+        def delayed(applied_command, **kwargs):
             barrier.wait()
-            return original(applied_command)
+            return original(applied_command, **kwargs)
 
         with patch.object(self.session._workspace, "apply_graph", delayed):
             with ThreadPoolExecutor(max_workers=2) as pool:

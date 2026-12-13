@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampZoom, maxZoom, minZoom, panAt, screenToWorld, worldToScreen, zoomAt } from '../../apps/anae-editor/src/canvas-interaction.ts';
+import { clampZoom, connectionRemoveOperation, maxZoom, minZoom, panAt, screenToWorld, WIRE_HIT_WIDTH_PX, wireHitStrokeWidth, worldToScreen, zoomAt } from '../../apps/anae-editor/src/canvas-interaction.ts';
 
 const viewport = { left: 250, top: 200 };
 
@@ -54,4 +54,18 @@ test('coordinates outside the old canvas are not clamped', () => {
   assert.ok(world.x < 0);
   assert.ok(world.y < 0);
   assert.deepEqual(screenToWorld(worldToScreen(world, viewport, view), viewport, view), world);
+});
+test('wire hit width keeps a constant screen target at any zoom', () => {
+  assert.equal(wireHitStrokeWidth(1), WIRE_HIT_WIDTH_PX);
+  assert.equal(wireHitStrokeWidth(0.5), WIRE_HIT_WIDTH_PX * 2);
+  assert.equal(wireHitStrokeWidth(2), WIRE_HIT_WIDTH_PX / 2);
+  assert.equal(wireHitStrokeWidth(0), WIRE_HIT_WIDTH_PX, 'invalid zoom falls back to 1x');
+  assert.equal(wireHitStrokeWidth(Number.NaN), WIRE_HIT_WIDTH_PX);
+});
+
+test('connection removal is one public graph operation', () => {
+  assert.deepEqual(connectionRemoveOperation('osc-amp'), {
+    type: 'connection.remove',
+    connectionId: 'osc-amp',
+  });
 });

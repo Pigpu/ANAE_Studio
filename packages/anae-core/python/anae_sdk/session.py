@@ -654,7 +654,7 @@ class ProjectSession:
 
     # -- mutations -------------------------------------------------------
 
-    def apply(self, command: Any) -> dict:
+    def apply(self, command: Any, *, record_history: bool = True) -> dict:
         closed = self._require_open("apply")
         if closed is not None:
             return closed
@@ -670,7 +670,7 @@ class ProjectSession:
                 target = expected + 1
                 token = self._reserve_graph_commit(target, command, before)
         try:
-            result = self._workspace.apply_graph(command)
+            result = self._workspace.apply_graph(command, record_history=record_history)
         except BaseException:
             self._release_graph_commit_reservation(target, token)
             raise
@@ -698,11 +698,13 @@ class ProjectSession:
         }
 
     def apply_operations(self, operations: Any, *, command_id: Optional[str] = None,
-                         expected_revision: Optional[int] = None) -> dict:
+                         expected_revision: Optional[int] = None,
+                         record_history: bool = True) -> dict:
         if not isinstance(operations, (list, tuple)) or len(operations) == 0:
             return invalid_schema("apply_operations", "at least one operation is required.")
         return self.apply(self.build_command(operations, command_id=command_id,
-                                             expected_revision=expected_revision))
+                                             expected_revision=expected_revision),
+                          record_history=record_history)
 
     def preflight(self, edit: Any) -> dict:
         return self._workspace.preflight(edit)
@@ -724,7 +726,7 @@ class ProjectSession:
             "operations": list(operations or []),
         }
 
-    def commit(self, edit: Any) -> dict:
+    def commit(self, edit: Any, *, record_history: bool = True) -> dict:
         closed = self._require_open("commit")
         if closed is not None:
             return closed
@@ -734,7 +736,7 @@ class ProjectSession:
             # before this document commit appends its own record / moves the
             # watermark, so no event is skipped or reordered.
             self._flush_graph_commits_locked(require_committed=True)
-            result = self._workspace.commit(edit)
+            result = self._workspace.commit(edit, record_history=record_history)
             if result["ok"] and not result["value"].get("replayed"):
                 value = result["value"]
                 self._events.append("project.committed", value["revision"],
@@ -748,22 +750,26 @@ class ProjectSession:
 
     def commit_operations(self, operations: Any, *, edit_id: Optional[str] = None,
                           expected_graph_revision: Optional[int] = None,
-                          expected_definition_revision: Optional[int] = None) -> dict:
+                          expected_definition_revision: Optional[int] = None,
+                          record_history: bool = True) -> dict:
         if not isinstance(operations, (list, tuple)) or len(operations) == 0:
             return invalid_schema("commit_operations", "at least one operation is required.")
         edit = self.build_edit(
             operations, edit_id=edit_id,
             expected_graph_revision=expected_graph_revision,
             expected_definition_revision=expected_definition_revision)
-        return self.commit(edit)
+        return self.commit(edit, record_history=record_history)
 
-    def undo(self) -> dict:
+    def undo(self, *, expected_graph_revision: Optional[int] = None,
+             expected_definition_revision: Optional[int] = None) -> dict:
         closed = self._require_open("undo")
         if closed is not None:
             return closed
         with self._publish_condition:
             self._flush_graph_commits_locked(require_committed=True)
-            result = self._workspace.undo()
+            result = self._workspace.undo(
+                expected_graph_revision=expected_graph_revision,
+                expected_definition_revision=expected_definition_revision)
             if result["ok"] and not result["value"].get("replayed"):
                 value = result["value"]
                 self._events.append("graph.undone", value["revision"],
@@ -774,6 +780,40 @@ class ProjectSession:
                 self._flush_graph_commits_locked()
                 self._publish_condition.notify_all()
         return result
+
+    def redo(self, *, expected_graph_revision: Optional[int] = None,
+             expected_definition_revision: Optional[int] = None) -> dict:
+        """Re-apply the last undone workspace state (M2.5-10f-02).
+
+        Like :meth:`undo`, the restored content is published under a fresh,
+        larger revision and the whole document (graph, definitions, assets,
+        metadata, layouts) comes back from that one state.
+        """
+
+        closed = self._require_open("redo")
+        if closed is not None:
+            return closed
+        with self._publish_condition:
+            self._flush_graph_commits_locked(require_committed=True)
+            result = self._workspace.redo(
+                expected_graph_revision=expected_graph_revision,
+                expected_definition_revision=expected_definition_revision)
+            if result["ok"] and not result["value"].get("replayed"):
+                value = result["value"]
+                self._events.append("graph.redone", value["revision"],
+                                    value.get("receipt"))
+                self._published_graph_revision = max(
+                    self._published_graph_revision,
+                    int(value["revision"].get("graphRevision") or 0))
+                self._flush_graph_commits_locked()
+                self._publish_condition.notify_all()
+        return result
+
+    def history(self) -> dict:
+        closed = self._require_open("history")
+        if closed is not None:
+            return closed
+        return self._workspace.history()
 
     # -- project file IO -------------------------------------------------
 

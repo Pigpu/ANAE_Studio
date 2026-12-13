@@ -239,12 +239,15 @@ def free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-def start_service(sessions: Path) -> tuple:
+def start_service(sessions: Path, *, ui: bool = False) -> tuple:
     port = free_port()
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(ROOT / "packages" / "anae-core" / "python")
     environment["ANAE_SESSIONS_DIR"] = str(sessions)
-    environment.pop("ANAE_API_UI_DIR", None)
+    if ui:
+        environment["ANAE_API_UI_DIR"] = str(ROOT / "apps" / "anae-editor" / "dist")
+    else:
+        environment.pop("ANAE_API_UI_DIR", None)
     log = sessions.parent / "service.log"
     handle = log.open("w", encoding="utf-8")
     process = subprocess.Popen(
