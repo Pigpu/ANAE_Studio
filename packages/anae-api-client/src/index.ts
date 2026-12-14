@@ -721,6 +721,195 @@ export interface AgentConversationMessage {
   readonly usage: AgentTokenUsage | null;
   readonly error: AgentMessageError | null;
   readonly attachments: readonly AgentAttachmentRef[];
+  /** M3-02c: structured sound draft produced by a host task (summary only). */
+  readonly draft?: AgentDraftSummary | null;
+}
+
+/** One conversation as persisted in a project's creative history (M3-02b). */
+export interface ProjectHistoryMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly status: string;
+  readonly runId?: string | null;
+  readonly model?: string | null;
+  readonly provider?: string | null;
+  /** Persisted usage uses camelCase counters (no provider metadata). */
+  readonly usage?: Readonly<Record<string, number | null>> | null;
+  readonly attachments: readonly AgentAttachmentRef[];
+  readonly draft?: AgentDraftSummary | null;
+}
+
+export interface ProjectHistoryConversation {
+  readonly id: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly ProjectHistoryMessage[];
+}
+
+export interface ProjectHistoryRunSummary {
+  readonly runId: string;
+  readonly conversationId: string;
+  readonly status: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly startedAt?: string;
+  readonly finishedAt?: string | null;
+  readonly latencyMs?: number | null;
+  readonly firstTokenMs?: number | null;
+  readonly usage?: Readonly<Record<string, number | null>> | null;
+  readonly errorCode?: string | null;
+}
+
+export interface ProjectHistoryDraft {
+  readonly draftId: string;
+  readonly conversationId: string;
+  readonly baseGraphRevision: number | null;
+  readonly status: "created" | "applied" | "discarded" | "expired";
+  readonly createdAt: string;
+  readonly summary?: string;
+  readonly operationCount: number;
+  readonly code?: string | null;
+  readonly diagnostics?: readonly Readonly<Record<string, unknown>>[];
+  readonly instruction?: string;
+  readonly operations?: readonly Readonly<Record<string, unknown>>[];
+  readonly draftGraphRevision?: number | null;
+  readonly model?: string | null;
+  readonly provider?: string | null;
+  readonly usage?: Readonly<Record<string, number | null>> | null;
+  readonly latencyMs?: number | null;
+}
+
+/** The persisted creative history of one project (`.anae/history/...`). */
+export interface ProjectHistoryBundle {
+  readonly format: "anae-project-history";
+  readonly version: 1;
+  readonly project: {
+    readonly key: string;
+    readonly path: string;
+    readonly fileName: string;
+    readonly graphId: string | null;
+    readonly createdAt: string;
+    readonly fileSha256?: string | null;
+  };
+  readonly savedAt: string;
+  readonly conversations: readonly ProjectHistoryConversation[];
+  readonly runs: readonly ProjectHistoryRunSummary[];
+  readonly drafts: readonly ProjectHistoryDraft[];
+  readonly checkpoints: readonly Readonly<Record<string, unknown>>[];
+}
+
+export interface ProjectHistoryStatus {
+  readonly state: "ok" | "missing" | "invalid" | "mismatch" | "unsaved";
+  readonly message: string;
+  readonly savedAt: string | null;
+}
+
+export interface ProjectHistorySnapshot {
+  readonly bundle: ProjectHistoryBundle;
+  readonly status: ProjectHistoryStatus;
+}
+
+export interface ProjectHistorySaved {
+  readonly savedAt: string;
+  readonly path: string;
+  readonly projectKey: string;
+  readonly bytes: number;
+  readonly conversations: number;
+  readonly drafts: number;
+  readonly runs: number;
+}
+
+export interface AgentDraftSummary {
+  readonly draftId: string;
+  readonly summary: string;
+  readonly operationCount: number;
+  readonly baseGraphRevision: number | null;
+  readonly status: "created" | "applied" | "discarded" | "expired";
+}
+
+export interface AgentSoundDraftDiff {
+  readonly addedNodes: readonly { readonly id: string; readonly moduleId: string }[];
+  readonly removedNodes: readonly { readonly id: string; readonly moduleId: string }[];
+  readonly addedConnections: readonly Readonly<Record<string, unknown>>[];
+  readonly removedConnections: readonly { readonly id: string }[];
+  readonly changedParameters: readonly {
+    readonly nodeId: string;
+    readonly parameterId: string;
+    readonly before: unknown;
+    readonly after: unknown;
+  }[];
+  readonly outputChanged: boolean;
+  readonly outputBefore: unknown;
+  readonly outputAfter: unknown;
+}
+
+export interface AgentSoundDraft {
+  readonly draftId: string;
+  readonly conversationId: string | null;
+  readonly instruction: string;
+  readonly summary: string;
+  readonly operations: readonly Readonly<Record<string, unknown>>[];
+  readonly operationCount: number;
+  readonly code: string | null;
+  readonly diff: AgentSoundDraftDiff | null;
+  readonly baseGraphRevision: number | null;
+  readonly draftGraphRevision: number | null;
+  readonly model: string | null;
+  readonly provider: string | null;
+  readonly usage: AgentTokenUsage | null;
+  readonly latencyMs: number | null;
+  readonly createdAt: string;
+  readonly status: "created" | "applied" | "discarded" | "expired";
+}
+
+export interface AgentDraftTaskStart {
+  readonly taskId: string;
+  readonly conversationId: string;
+  readonly sessionId: string;
+}
+
+export interface AgentDraftTaskEvent {
+  readonly sequence: number;
+  readonly type:
+    | "draft.started"
+    | "context.prepared"
+    | "model.requested"
+    | "model.completed"
+    | "validation.started"
+    | "validation.failed"
+    | "draft.building"
+    | "draft.created"
+    | "draft.completed"
+    | "draft.failed"
+    | "draft.cancelled";
+  readonly timestamp: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+export interface AgentDraftCreated {
+  readonly draft: AgentSoundDraft;
+  readonly conversation: AgentConversation | null;
+  readonly events: readonly {
+    readonly type: string;
+    readonly at: string;
+    readonly payload: Readonly<Record<string, unknown>>;
+  }[];
+  readonly model: string | null;
+  readonly provider: string | null;
+  readonly usage: AgentTokenUsage | null;
+  readonly latencyMs: number | null;
+}
+
+export interface AgentDraftApplied {
+  readonly draftId: string;
+  readonly status: "applied";
+  readonly revision: Revision;
+  readonly graph: SoundGraph;
+  readonly receipt: unknown;
+  readonly history: unknown;
 }
 
 export interface AgentConversation {
@@ -835,6 +1024,19 @@ export interface AgentMessageInput {
   readonly profileId?: string;
   /** Per-message override for the service thinking switch. */
   readonly thinking?: boolean;
+  /** Read-only project context prepared by the unified router. */
+  readonly context?: string;
+}
+
+export interface AgentRouteResult {
+  readonly action: "chat" | "project" | "draft";
+  readonly instruction: string;
+  readonly reason: string;
+  readonly context: string;
+  readonly model: string | null;
+  readonly provider: string | null;
+  readonly usage: AgentTokenUsage | null;
+  readonly latencyMs: number | null;
 }
 
 export interface AgentStreamOptions {
@@ -913,6 +1115,51 @@ export interface AneApiClient {
   agentRunSnapshot(runId: string): Promise<AgentRunSnapshot>;
   /** Follow one run's SSE stream until a terminal event arrives. */
   streamAgentRun(runId: string, options: AgentStreamOptions): Promise<void>;
+
+  /* M3-02b Project creative history ----------------------------------- */
+
+  projectHistory(sessionId: string): Promise<ProjectHistorySnapshot>;
+  saveProjectHistory(sessionId: string, bundle: ProjectHistoryBundle,
+                     expectedSavedAt?: string | null): Promise<ProjectHistorySaved>;
+  clearProjectHistory(sessionId: string): Promise<{ readonly removed: boolean }>;
+  importAgentConversation(payload: {
+    readonly id?: string;
+    readonly title?: string;
+    readonly createdAt?: string;
+    readonly updatedAt?: string;
+    readonly messages: readonly ProjectHistoryMessage[];
+  }): Promise<AgentConversation>;
+
+  /* M3-02c SDK programming drafts -------------------------------------- */
+
+  createSoundDraft(sessionId: string, request: {
+    readonly instruction: string;
+    readonly conversationId?: string;
+    readonly profileId?: string;
+    readonly expectedGraphRevision?: number;
+  }): Promise<AgentDraftCreated>;
+  /** Unified agent entry: let the model choose chat / project question / draft. */
+  routeAgentMessage(sessionId: string, request: {
+    readonly text: string;
+    readonly conversationId?: string;
+  }): Promise<AgentRouteResult>;
+  startSoundDraftTask(sessionId: string, request: {
+    readonly instruction: string;
+    readonly conversationId?: string;
+    readonly profileId?: string;
+    readonly expectedGraphRevision?: number;
+    readonly repairDiagnostics?: readonly Readonly<Record<string, unknown>>[];
+    readonly repairOperations?: readonly Readonly<Record<string, unknown>>[];
+  }): Promise<AgentDraftTaskStart>;
+  streamSoundDraftTask(taskId: string, sessionId: string, options: {
+    readonly after?: number;
+    readonly signal?: AbortSignal;
+    readonly onEvent: (event: AgentDraftTaskEvent) => void;
+  }): Promise<void>;
+  cancelSoundDraftTask(sessionId: string, taskId: string): Promise<{ readonly taskId: string; readonly cancelled: boolean }>;
+  applySoundDraft(sessionId: string, draftId: string,
+                  request?: { readonly expectedGraphRevision?: number }): Promise<AgentDraftApplied>;
+  discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }>;
 }
 
 /** Header names carrying the composite revision. */
@@ -1004,7 +1251,7 @@ function expectArray(value: unknown, context: string): readonly unknown[] {
 /* ------------------------------------------------------------------ */
 
 type JsonRequest = {
-  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly body?: unknown;
 };
 
@@ -1563,6 +1810,170 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
 
     streamAgentRun(runId: string, options: AgentStreamOptions): Promise<void> {
       return streamAgentEvents(runId, options);
+    },
+
+    async projectHistory(sessionId: string): Promise<ProjectHistorySnapshot> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/project-history?t=${Date.now()}`, { method: "GET" }),
+        "projectHistory");
+      expectRecord(value["bundle"], "projectHistory.bundle");
+      expectRecord(value["status"], "projectHistory.status");
+      return value as unknown as ProjectHistorySnapshot;
+    },
+
+    async saveProjectHistory(sessionId: string,
+                             bundle: ProjectHistoryBundle,
+                             expectedSavedAt?: string | null): Promise<ProjectHistorySaved> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/project-history`,
+        { method: "PUT", body: { bundle, expectedSavedAt: expectedSavedAt ?? null } }),
+        "saveProjectHistory");
+      return value as unknown as ProjectHistorySaved;
+    },
+
+    async clearProjectHistory(sessionId: string): Promise<{ readonly removed: boolean }> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/project-history`, { method: "DELETE" }),
+        "clearProjectHistory");
+      return value as unknown as { readonly removed: boolean };
+    },
+
+    async importAgentConversation(payload: {
+      readonly id?: string;
+      readonly title?: string;
+      readonly createdAt?: string;
+      readonly updatedAt?: string;
+      readonly messages: readonly ProjectHistoryMessage[];
+    }): Promise<AgentConversation> {
+      const value = expectRecord(await requestValue<unknown>(
+        "/agent/conversations/import", { method: "POST", body: payload }),
+        "importAgentConversation");
+      expectArray(value["messages"], "importAgentConversation.messages");
+      return value as unknown as AgentConversation;
+    },
+
+    async createSoundDraft(sessionId: string, request: {
+      readonly instruction: string;
+      readonly conversationId?: string;
+      readonly profileId?: string;
+      readonly expectedGraphRevision?: number;
+    }): Promise<AgentDraftCreated> {
+      if (typeof request.instruction !== "string" || request.instruction.trim() === "") {
+        throw new TypeError("createSoundDraft needs a non-empty instruction.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/draft`,
+        { method: "POST", body: request }), "createSoundDraft");
+      expectRecord(value["draft"], "createSoundDraft.draft");
+      return value as unknown as AgentDraftCreated;
+    },
+
+    async routeAgentMessage(sessionId: string, request: {
+      readonly text: string;
+      readonly conversationId?: string;
+    }): Promise<AgentRouteResult> {
+      if (typeof request.text !== "string" || request.text.trim() === "") {
+        throw new TypeError("routeAgentMessage needs non-empty text.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/route`,
+        { method: "POST", body: request }), "routeAgentMessage");
+      const action = value["action"];
+      if (action !== "chat" && action !== "project" && action !== "draft") {
+        throw protocolFailure("Malformed route response: unknown action.");
+      }
+      return value as unknown as AgentRouteResult;
+    },
+
+    async startSoundDraftTask(sessionId: string, request: {
+      readonly instruction: string;
+      readonly conversationId?: string;
+      readonly profileId?: string;
+      readonly expectedGraphRevision?: number;
+      readonly repairDiagnostics?: readonly Readonly<Record<string, unknown>>[];
+      readonly repairOperations?: readonly Readonly<Record<string, unknown>>[];
+    }): Promise<AgentDraftTaskStart> {
+      if (typeof request.instruction !== "string" || request.instruction.trim() === "") {
+        throw new TypeError("startSoundDraftTask needs a non-empty instruction.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/draft/tasks`,
+        { method: "POST", body: request }), "startSoundDraftTask");
+      if (typeof value["taskId"] !== "string" || typeof value["conversationId"] !== "string") {
+        throw protocolFailure("Malformed draft task response.");
+      }
+      return value as unknown as AgentDraftTaskStart;
+    },
+
+    async streamSoundDraftTask(taskId: string, sessionId: string, options: {
+      readonly after?: number;
+      readonly signal?: AbortSignal;
+      readonly onEvent: (event: AgentDraftTaskEvent) => void;
+    }): Promise<void> {
+      const after = options.after ?? 0;
+      const response = await fetch(
+        `${baseUrl}/projects/${encodeURIComponent(sessionId)}/agent/draft/tasks/`
+        + `${encodeURIComponent(taskId)}/events?after=${after}`,
+        { headers: { Accept: "text/event-stream" }, ...(options.signal ? { signal: options.signal } : {}) });
+      if (!response.ok) throw new Error(`draft task stream failed: HTTP ${response.status}`);
+      if (response.body === null) return;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finished = false;
+      const handleFrame = (frame: string): void => {
+        const data = frame.split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data === "") return;
+        const event = JSON.parse(data) as AgentDraftTaskEvent;
+        if (event.sequence <= after) return;
+        options.onEvent(event);
+        if (["draft.completed", "draft.failed", "draft.cancelled"].includes(event.type)) {
+          finished = true;
+        }
+      };
+      try {
+        while (!finished) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (;;) {
+            const boundary = buffer.indexOf("\n\n");
+            if (boundary < 0) break;
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            handleFrame(frame);
+            if (finished) break;
+          }
+        }
+        if (!finished && buffer.trim() !== "") handleFrame(buffer);
+      } finally {
+        reader.cancel().catch(() => undefined);
+      }
+    },
+
+    async cancelSoundDraftTask(sessionId: string, taskId: string): Promise<{ readonly taskId: string; readonly cancelled: boolean }> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/draft/tasks/${encodeURIComponent(taskId)}/cancel`,
+        { method: "POST" }), "cancelSoundDraftTask");
+      return value as unknown as { readonly taskId: string; readonly cancelled: boolean };
+    },
+
+    async applySoundDraft(sessionId: string, draftId: string,
+                          request: { readonly expectedGraphRevision?: number } = {}): Promise<AgentDraftApplied> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}/apply`,
+        { method: "POST", body: request }), "applySoundDraft");
+      return value as unknown as AgentDraftApplied;
+    },
+
+    async discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}`,
+        { method: "DELETE" }), "discardSoundDraft");
+      return value as unknown as { readonly draftId: string; readonly status: string };
     },
   };
 }

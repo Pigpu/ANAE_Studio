@@ -4202,7 +4202,10 @@ async function scenarioHistoryUi(cdp, context) {
  * and abort-for-cancel exactly as a real service would.
  */
 async function startFakeProviderServer() {
-  const state = { scenario: "fast", delay: 8, reasoning: false, requests: [] };
+  const state = {
+    scenario: "fast", delay: 8, reasoning: false,
+    draftContent: null, routeContent: null, requests: [],
+  };
   const server = createServer((req, res) => {
     let raw = "";
     req.setEncoding("utf8");
@@ -4232,15 +4235,27 @@ async function startFakeProviderServer() {
         return;
       }
       if (body !== null && body.stream !== true) {
+        const systemText = Array.isArray(body.messages)
+          ? body.messages.filter((item) => item.role === "system")
+            .map((item) => item.content ?? "").join("\n")
+          : "";
+        const isRouter = systemText.includes("调度器");
+        const content = isRouter
+          ? (state.routeContent ?? '{"action":"chat","reason":"default chat"}')
+          : (state.draftContent ?? "OK");
         res.writeHead(200, { "content-type": "application/json", "connection": "close" });
         res.end(JSON.stringify({
           model: "fake-chat",
-          choices: [{ message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
+          choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }],
           usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
         }));
         return;
       }
-      const pieces = state.scenario === "slow"
+      const pieces = state.scenario === "plan"
+        ? [JSON.stringify({durationSeconds:2, summary:"雨声", layers:[{id:"rain",name:"雨滴",role:"前景",motion:"渐弱",modules:["noise"]}]})]
+        : state.scenario === "markdown"
+        ? ["**加粗**", " 和 `代码`", "\n\n- 一", "\n- 二"]
+        : state.scenario === "slow"
         ? ["slow-", "stream-", "one-", "two-", "three-", "four-", "five-", "six-", "seven-", "done"]
         : ["AGENT ", "REAL ", "STREAM ", "OK"];
       res.writeHead(200, {
@@ -4318,6 +4333,7 @@ async function scenarioAgent(cdp, context) {
   const rec = context.recorder;
   const group = "M3-01 Model Provider";
   const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({ action: "chat", reason: "普通对话" });
   const textOf = (selector) => evaluate(cdp, `(() => {
     const element = document.querySelector(${JSON.stringify(selector)});
     return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
@@ -4486,7 +4502,16 @@ async function scenarioAgent(cdp, context) {
       await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 20_000 });
       await waitAura(false, 15_000);
       const body = fake.lastChatBody();
-      if (body?.enable_thinking !== true) throw new Error("enable_thinking not sent: " + JSON.stringify(body));
+      if (body?.enable_thinking !== true) {
+        const recent = fake.chatRequests().slice(-3).map((item) => ({
+          stream: item.body?.stream,
+          enable: item.body?.enable_thinking,
+          last: String(item.body?.messages?.at?.(-1)?.content ?? "").slice(0, 24),
+        }));
+        throw new Error("enable_thinking not sent: " + JSON.stringify(body)
+          + " recent=" + JSON.stringify(recent)
+          + " lastInput=" + JSON.stringify(await evaluate(cdp, "window.__lastAgentSendInput ?? null")));
+      }
       await clickSelector(cdp, toggle);
       await sleep(250);
       const turnsBefore = await countOf(".chat-turn");
@@ -4515,6 +4540,30 @@ async function scenarioAgent(cdp, context) {
       return "reply streamed and rendered: " + reply;
     });
 
+    await rec.run(group, "agent.markdown", "Model output is rendered as formatted Markdown", async () => {
+      fake.state.scenario = "markdown";
+      fake.state.delay = 8;
+      await sendMessage("请用 Markdown 回答：加粗、代码和列表");
+      await waitFor(cdp, `(() => {
+        const strong = document.querySelector(".chat-turn .assistant-bubble .md-body strong");
+        return strong !== null && (strong.textContent || "").includes("加粗");
+      })()`, { timeout: 20_000 });
+      await waitFor(cdp,
+        'document.querySelectorAll(".chat-turn .assistant-bubble .md-body li").length >= 2',
+        { timeout: 20_000 });
+      await waitAura(false, 10_000);
+      const html = await evaluate(cdp, `(() => {
+        const body = [...document.querySelectorAll(".chat-turn .assistant-bubble .md-body")].at(-1);
+        return body === undefined ? "" : body.innerHTML;
+      })()`);
+      if (!html.includes("<strong>") || !html.includes("<code>") || !html.includes("<li>")) {
+        throw new Error("markdown elements missing: " + String(html).slice(0, 300));
+      }
+      fake.state.scenario = "fast";
+      await screenshotNamed(cdp, shotsDir, "agent-13-markdown");
+      return "bold, inline code and list rendered from the streamed reply";
+    });
+
     await rec.run(group, "agent.stream-incremental", "Reply text grows incrementally while streaming", async () => {
       fake.state.scenario = "slow";
       fake.state.delay = 150;
@@ -4541,6 +4590,9 @@ async function scenarioAgent(cdp, context) {
       await waitAura(true, 10_000);
       const during = await countOf(".canvas-viewport.agent-active");
       await waitFor(cdp, 'document.querySelectorAll(".active-turn .stop-run").length >= 1', { timeout: 8000 });
+      await waitFor(cdp, 'document.querySelector(".active-turn .assistant-text")?.textContent.includes("slow-")');
+      await waitFor(cdp, 'Array.from(document.querySelectorAll(".chat-turn .user-bubble")).filter(el => el.textContent.includes("第三问：光效生命周期")).length === 1', {timeout: 500});
+      if (await countOf(".active-turn .run-dot.lit") !== 3) throw new Error("Missing progress lights");
       if (await countOf(".active-turn .assistant-bubble") !== 1 || await countOf(".agent-chat-card") !== 0) {
         throw new Error("Expected one streaming assistant bubble without an extra progress card");
       }
@@ -4598,7 +4650,8 @@ async function scenarioAgent(cdp, context) {
       await typeInto(cdp, ".capsule-input", "重复点击不应发送", { enter: true });
       await sleep(400);
       const after = fake.chatRequests().length;
-      if (after !== before + 1) throw new Error("duplicate request reached the provider: " + before + "→" + after);
+      // One unified send performs a router call plus the streaming answer.
+      if (after !== before + 2) throw new Error("duplicate request reached the provider: " + before + "→" + after);
       const userTurns = await countOf(".chat-turn .user-bubble");
       await clickText(cdp, ".active-turn .stop-run", "停止");
       await waitAura(false, 8000);
@@ -4637,18 +4690,35 @@ async function scenarioAgent(cdp, context) {
       return "revision=" + revisionAfter + " nodes=" + nodesAfter + " unchanged across all agent runs";
     });
 
-    await rec.run(group, "agent.refresh-restores-conversation", "Refreshing the page restores the conversation", async () => {
-      const turnsBefore = await countOf(".chat-turn");
-      await navigate(cdp, base + "/");
-      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
-        { timeout: 40_000 });
-      await sleep(1200);
-      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 15_000 });
-      const turnsAfter = await countOf(".chat-turn");
-      if (turnsAfter !== turnsBefore) {
-        throw new Error("turns before=" + turnsBefore + " after refresh=" + turnsAfter);
-      }
-      return turnsAfter + " turns survived a page reload";
+    for (const action of ["new-project", "hard-reload"]) {
+      await rec.run(group, "agent.reset-" + action, "Clear visible and model history on " + action, async () => {
+        if (!(await countOf(".chat-turn"))) throw new Error("missing prior conversation");
+        const before = await evaluate(cdp, "window.__migrationState.sessionId");
+        if (action === "new-project") {
+          await chooseFileMenuItem(cdp, "new");
+          await waitFor(cdp, "window.__migrationState.sessionId && window.__migrationState.sessionId !== " + JSON.stringify(before));
+        } else {
+          await cdp.send("Page.reload", { ignoreCache: true });
+          await waitFor(cdp, "window.__migrationState?.sessionId && document.querySelector('.agent-empty')", { timeout: 40000 });
+        }
+        await waitFor(cdp, 'document.querySelector(".agent-empty") && !document.querySelector(".chat-turn")');
+        const prompt = "fresh-" + action;
+        await sendMessage(prompt);
+        await waitText(".chat-turn .assistant-text", "AGENT REAL STREAM OK", 10000);
+        const messages = fake.lastChatBody().messages.filter(m => m.role !== "system");
+        if (messages.length !== 1 || messages[0].content !== prompt) throw new Error("old context after " + action);
+        await waitAura(false, 8000);
+        return "empty panel and only the new prompt sent";
+      });
+    }
+
+    await rec.run(group, "agent.sound-plan", "Structured plan renders layers", async () => {
+      fake.state.scenario = "plan";
+      try {
+        await sendMessage("SoundPlan");
+        await waitText(".sound-plan .sound-layer", "雨滴", 8000);
+        return "validated plan rendered";
+      } finally { fake.state.scenario = "fast"; }
     });
 
     await rec.run(group, "agent.new-conversation", "New conversation clears the panel and starts clean", async () => {
@@ -4657,6 +4727,10 @@ async function scenarioAgent(cdp, context) {
       const empty = await countOf(".agent-empty");
       await typeInto(cdp, ".capsule-input", "新对话里的第一问", { enter: true });
       await waitText(".chat-turn .assistant-bubble .assistant-text", "AGENT REAL STREAM OK", 20_000);
+      // finalizeRun refreshes the conversation once: wait until the live
+      // (active-turn) bubble is replaced by the settled turn.
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn:not(.active-turn)").length >= 1',
+        { timeout: 8_000 });
       const turns = await countOf(".chat-turn");
       if (turns !== 1) throw new Error("new conversation turns=" + turns);
       return "cleared, empty state=" + empty + ", one new turn";
@@ -4759,7 +4833,342 @@ async function main() {
   const width = Number(values.width);
   const height = Number(values.height);
   const scenario = values.scenario;
-  const isolatedScenarios = {
+async function scenarioAgentDraft(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-02 工程历史与 SDK 编程";
+  const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({
+    action: "draft", instruction: "帮我制作一声清脆的金属碰撞音效",
+    reason: "用户要创作声音",
+  });
+  // A unique file per run: the shared service keeps earlier sessions open.
+  const projectFile = "metal-hit-" + Date.now() + ".soundgraph";
+  const envelope = {
+    summary: "金属碰撞：噪声瞬态经带通裂声，三组模态共振逐渐衰减",
+    operations: [
+      { type: "node.add", node: { id: "hit-burst", moduleId: "anae.noise-burst",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.012 } } },
+      { type: "node.add", node: { id: "crack", moduleId: "anae.bandpass",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 5200, q: 1.2 } } },
+      { type: "node.add", node: { id: "metal-low", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 900, decay: 0.30, gain: 0.8 } } },
+      { type: "node.add", node: { id: "metal-mid", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 1420, decay: 0.42, gain: 0.7 } } },
+      { type: "node.add", node: { id: "metal-high", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 1900, decay: 0.55, gain: 0.6 } } },
+      { type: "node.add", node: { id: "metal-mix", moduleId: "anae.mixer",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { inputs: 4 } } },
+      { type: "node.add", node: { id: "metal-bus", moduleId: "anae.gain",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { gain: 0.5 } } },
+      { type: "node.add", node: { id: "metal-limiter", moduleId: "anae.limiter",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { ceiling: -1 } } },
+      { type: "connection.add", connection: { id: "burst-crack",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "crack", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-low",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-low", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-mid",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-mid", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-high",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-high", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "crack-mix",
+        from: { nodeId: "crack", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in1" } } },
+      { type: "connection.add", connection: { id: "low-mix",
+        from: { nodeId: "metal-low", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in2" } } },
+      { type: "connection.add", connection: { id: "mid-mix",
+        from: { nodeId: "metal-mid", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in3" } } },
+      { type: "connection.add", connection: { id: "high-mix",
+        from: { nodeId: "metal-high", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in4" } } },
+      { type: "connection.add", connection: { id: "mix-bus",
+        from: { nodeId: "metal-mix", portId: "audioOut" },
+        to: { nodeId: "metal-bus", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "bus-limit",
+        from: { nodeId: "metal-bus", portId: "audioOut" },
+        to: { nodeId: "metal-limiter", portId: "audioIn" } } },
+      { type: "output.set", output: { nodeId: "metal-limiter", portId: "audioOut" } },
+    ],
+  };
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const waitText = (selector, needle, timeout = 20_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+
+    await rec.run(group, "m3-02.draft-generate",
+      "A sound request produces a validated SDK draft with code and a diff", async () => {
+        fake.state.draftContent = JSON.stringify(envelope);
+        await typeInto(cdp, ".capsule-input",
+          "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。", { enter: true });
+        try {
+          await waitFor(cdp, 'document.querySelector(".draft-card") !== null', { timeout: 25_000 });
+        } catch (error) {
+          const requests = fake.state.requests.map((item) => ({
+            url: item.url,
+            stream: item.body?.stream,
+            system: String((item.body?.messages ?? []).find((message) =>
+              message.role === "system")?.content ?? "").slice(0, 40),
+            assistant: String(item.body?.messages?.at?.(-1)?.content ?? "").slice(0, 40),
+          }));
+          const status = await readStatus(cdp);
+          const panel = await textOf(".thinking-stream");
+          throw new Error(error.message + " requests=" + JSON.stringify(requests)
+            + " status=" + status + " panel=" + String(panel).slice(0, 400));
+        }
+        const card = await textOf(".draft-card");
+        if (!(card ?? "").includes("金属碰撞")) throw new Error("draft summary missing: " + card);
+        if (!(card ?? "").includes("19 条图操作")) throw new Error("operation count missing: " + card);
+        const code = await textOf(".draft-card .draft-code code");
+        if (!(code ?? "").includes("duration=0.012") || !(code ?? "").includes("frequency=1900")) {
+          throw new Error("generated code missing metal design: " + code);
+        }
+        const events = await evaluate(cdp, 'document.querySelectorAll(".draft-card .draft-events li").length');
+        if (events < 3) throw new Error("draft events missing: " + events);
+        const diff = await textOf(".draft-card .draft-diff");
+        if (!(diff ?? "").includes("hit-burst") || !(diff ?? "").includes("metal-high")) {
+          throw new Error("diff missing added nodes: " + diff);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-30-draft");
+        return "draft with 19 operations, readable Python and " + events + " real execution steps";
+      });
+
+    await rec.run(group, "m3-02.draft-apply",
+      "Confirming the draft writes it to the project as one undoable edit", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        await clickText(cdp, ".draft-card .mini-btn.primary", "应用到工程");
+        await waitFor(cdp, `window.__migrationState.revision > ${before}`, { timeout: 20_000 });
+        const graph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph)");
+        const expected = ["hit-burst", "crack", "metal-low", "metal-mid", "metal-high",
+                          "metal-mix", "metal-bus", "metal-limiter"];
+        if (!expected.every((id) => graph.nodes.some((node) => node.id === id))) {
+          throw new Error("applied draft did not reach the canvas: " + JSON.stringify(graph.nodes));
+        }
+        if (graph.output?.nodeId !== "metal-limiter") throw new Error("draft output was not applied");
+        await waitFor(cdp, 'document.querySelector(".draft-card.applied") !== null', { timeout: 10_000 });
+        return "graph revision " + before + " → " + (await evaluate(cdp, "window.__migrationState.revision"))
+          + "; 8 metal nodes and 10 wires are live on the canvas";
+      });
+
+    let metalSha = null;
+    await rec.run(group, "m3-02.render-metrics",
+      "The applied metal design renders a real transient with decay and no clipping", async () => {
+        const metrics = await evaluate(cdp, `(async () => {
+          const client = window.__migrationClient;
+          const sid = window.__migrationState.sessionId;
+          const first = await client.renderWav(sid, { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          const second = await client.renderWav(sid, { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          async function samples(blob) {
+            const buffer = await blob.arrayBuffer();
+            const view = new DataView(buffer);
+            let offset = 12;
+            while (offset + 8 <= buffer.byteLength) {
+              const id = String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1),
+                                             view.getUint8(offset + 2), view.getUint8(offset + 3));
+              const size = view.getUint32(offset + 4, true);
+              if (id === "data") {
+                return new Int16Array(buffer, offset + 8, Math.floor(size / 2));
+              }
+              offset += 8 + size + (size % 2);
+            }
+            throw new Error("no data chunk in rendered WAV");
+          }
+          function rms(data, start, end) {
+            let sum = 0;
+            for (let i = start; i < end; i += 1) sum += data[i] * data[i];
+            return Math.sqrt(sum / Math.max(1, end - start));
+          }
+          const a = await samples(first.wav);
+          const b = await samples(second.wav);
+          let peak = 0;
+          for (let i = 0; i < a.length; i += 1) peak = Math.max(peak, Math.abs(a[i]));
+          const windowSize = 4800;
+          const early = rms(a, 0, windowSize);
+          const late = rms(a, a.length - windowSize, a.length);
+          let same = a.length === b.length;
+          if (same) for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) { same = false; break; }
+          return { sha: first.wavSha256, early, late, peak, same, frames: a.length };
+        })()`);
+        metalSha = metrics.sha;
+        if (metrics.frames < 47000) throw new Error("render too short: " + JSON.stringify(metrics));
+        if (!(metrics.peak > 2000)) throw new Error("silent render: " + JSON.stringify(metrics));
+        if (!(metrics.peak < 32000)) throw new Error("clipping render: " + JSON.stringify(metrics));
+        if (!(metrics.early > metrics.late * 4)) {
+          throw new Error("no transient/decay: " + JSON.stringify(metrics));
+        }
+        if (!metrics.same) throw new Error("render is not deterministic");
+        await screenshotNamed(cdp, shotsDir, "agent-30-render");
+        return "earlyRMS=" + Math.round(metrics.early) + " lateRMS=" + Math.round(metrics.late)
+          + " peak=" + metrics.peak + " deterministic=" + metrics.same;
+      });
+
+    await rec.run(group, "m3-02.invalid-and-regenerate",
+      "A rejected draft shows node, value and range, and can be repaired", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        fake.state.draftContent = JSON.stringify({
+          summary: "错误参数",
+          operations: [
+            { type: "node.add", node: { id: "bad-metal", moduleId: "anae.modal-resonator",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 9000 } } },
+            { type: "output.set", output: { nodeId: "bad-metal", portId: "audioOut" } },
+          ],
+        });
+        await typeInto(cdp, ".capsule-input", "再做一次金属碰撞", { enter: true });
+        await waitFor(cdp, 'document.querySelector(".draft-error-card") !== null',
+          { timeout: 25_000 });
+        const error = await textOf(".draft-error-card");
+        if (!(error ?? "").includes("9000") || !(error ?? "").includes("40")
+            || !(error ?? "").includes("2000")) {
+          throw new Error("diagnostic lacks value/range: " + error);
+        }
+        if (!(error ?? "").includes("bad-metal")) {
+          throw new Error("diagnostic lacks node id: " + error);
+        }
+        if ((await evaluate(cdp, "window.__migrationState.revision")) !== before) {
+          throw new Error("a rejected draft changed the project");
+        }
+        fake.state.draftContent = JSON.stringify({
+          summary: "修正后的金属碰撞",
+          operations: [
+            { type: "node.add", node: { id: "repair-burst", moduleId: "anae.noise-burst",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.014 } } },
+            { type: "node.add", node: { id: "repair-metal",
+              moduleId: "anae.modal-resonator", moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 1600, decay: 0.4, gain: 0.7 } } },
+            { type: "connection.add", connection: { id: "repair-wire",
+              from: { nodeId: "repair-burst", portId: "audioOut" },
+              to: { nodeId: "repair-metal", portId: "audioIn" } } },
+            { type: "output.set", output: { nodeId: "repair-metal",
+                                            portId: "audioOut" } },
+          ],
+        });
+        await clickText(cdp, ".draft-error-card .mini-btn.primary", "修正并重新生成");
+        try {
+          await waitFor(cdp, 'document.querySelector(".draft-card") !== null', { timeout: 25_000 });
+        } catch (error) {
+          const panel = await textOf(".thinking-stream");
+          throw new Error(error.message + " status=" + (await readStatus(cdp))
+            + " panel=" + String(panel).slice(0, 600));
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-33-diagnostics");
+        return "invalid 9000 Hz rejected with range 40–2000; repair draft created";
+      });
+
+    await rec.run(group, "m3-02.script-view",
+      "The script workspace shows the Python generated for the draft", async () => {
+        await clickText(cdp, ".canvas-mode-switch button", "脚本");
+        await waitText(".script-stage", "frequency", 15_000);
+        const script = await textOf(".script-stage");
+        if (!(script ?? "").includes("duration=0.012")) {
+          throw new Error("script view lacks the draft parameter: " + script);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-31-script");
+        await clickText(cdp, ".canvas-mode-switch button", "画布");
+        return "script workspace renders the draft's Python";
+      });
+
+    await rec.run(group, "m3-02.history-save",
+      "Saving the project writes the conversation and draft next to it", async () => {
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        try {
+          await waitFor(cdp, `(async () => {
+            const value = await window.__migrationClient.projectHistory(window.__migrationState.sessionId);
+            return value.status.state === "ok";
+          })()`, { timeout: 15_000 });
+        } catch (error) {
+          throw new Error((await readStatus(cdp)) + " / " + error.message);
+        }
+        const snapshot = await evaluate(cdp,
+          "window.__migrationClient.projectHistory(window.__migrationState.sessionId)");
+        if (snapshot.status.state !== "ok") throw new Error("history not saved: " + JSON.stringify(snapshot.status));
+        if (snapshot.bundle.conversations.length < 1) throw new Error("history has no conversation");
+        if (snapshot.bundle.drafts.length < 1) throw new Error("history has no draft record");
+        if (snapshot.bundle.conversations[0].messages.some((message) => message.reasoning)) {
+          throw new Error("history persisted hidden reasoning");
+        }
+        return "history saved beside the project with " + snapshot.bundle.drafts.length + " draft record(s)";
+      });
+
+    await rec.run(group, "m3-02.reload-restore",
+      "Reloading the saved project restores its conversation and code", async () => {
+        const savedUrl = await evaluate(cdp, "window.location.href");
+        if (!savedUrl.includes("project=")) throw new Error("the saved project is not in the URL: " + savedUrl);
+        await navigate(cdp, savedUrl);
+        await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 20_000 });
+        const restored = await textOf(".thinking-stream");
+        if (!(restored ?? "").includes("金属碰撞")) throw new Error("conversation not restored: " + restored);
+        await clickText(cdp, ".canvas-mode-switch button", "脚本");
+        await waitText(".script-stage", "duration=0.012", 15_000);
+        await clickText(cdp, ".canvas-mode-switch button", "画布");
+        const reopenedSha = await evaluate(cdp, `(async () => {
+          const value = await window.__migrationClient.renderWav(
+            window.__migrationState.sessionId,
+            { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          return value.wavSha256;
+        })()`);
+        if (metalSha !== null && reopenedSha !== metalSha) {
+          throw new Error("render changed after reopen: " + metalSha + " vs " + reopenedSha);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-32-reopened");
+        return "project reopened; WAV SHA is identical (" + String(reopenedSha).slice(0, 12) + ")";
+      });
+
+    await rec.run(group, "m3-02.draft-roundtrip",
+      "Saving the reopened project keeps the full draft code and operations", async () => {
+        await evaluate(cdp, "window.__studioSaveProject(window.__migrationState.projectPath)");
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        await waitFor(cdp, `(async () => {
+          const value = await window.__migrationClient.projectHistory(window.__migrationState.sessionId);
+          return value.status.state === "ok";
+        })()`, { timeout: 15_000 });
+        const snapshot = await evaluate(cdp,
+          "window.__migrationClient.projectHistory(window.__migrationState.sessionId)");
+        const metalDraft = snapshot.bundle.drafts.find((draft) =>
+          Array.isArray(draft.operations) && draft.operations.length === 19
+          && draft.status === "applied");
+        if (metalDraft === undefined) throw new Error("draft record lost after reload");
+        if (typeof metalDraft.code !== "string" || metalDraft.code.length < 300) {
+          throw new Error("draft code lost after reload: " + JSON.stringify(metalDraft).slice(0, 300));
+        }
+        if (metalDraft.status !== "applied") throw new Error("draft status wrong: " + metalDraft.status);
+        return "draft code kept across reload + resave (" + metalDraft.code.length + " chars)";
+      });
+  } finally {
+    await fake.close();
+  }
+}
+
+const isolatedScenarios = {
     basic: scenarioBasic,
     connections: scenarioWire,
     wire: scenarioWire,
@@ -4785,6 +5194,7 @@ async function main() {
     "history-ui": scenarioHistoryUi,
     "recovery-ui": scenarioRecoveryUi,
   agent: scenarioAgent,
+  "agent-draft": scenarioAgentDraft,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {

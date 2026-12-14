@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .config import SettingsStore
 from .contracts import ModelRequest, ChatMessage, ProfileConfig
@@ -194,6 +194,14 @@ class AgentService:
     def conversation(self, conversation_id: str) -> Dict[str, Any]:
         return self.runs.conversation(conversation_id)
 
+    def import_conversation(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.runs.import_conversation(payload)
+
+    def record_exchange(self, conversation_id: str, user_text: str,
+                        assistant_text: str, **options: Any) -> Dict[str, Any]:
+        return self.runs.record_exchange(conversation_id, user_text,
+                                         assistant_text, **options)
+
     def send_message(self, conversation_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
         text = body.get("text")
         if not isinstance(text, str):
@@ -207,8 +215,14 @@ class AgentService:
         thinking = body.get("thinking")
         if thinking is not None and not isinstance(thinking, bool):
             raise AgentError("INVALID_REQUEST", "thinking 必须是布尔值。")
+        context = body.get("context")
+        if context is not None:
+            if not isinstance(context, str):
+                raise AgentError("INVALID_REQUEST", "context 必须是字符串。")
+            if len(context) > 12_000:
+                raise AgentError("INVALID_REQUEST", "context 不能超过 12000 个字符。")
         return self.runs.start_run(conversation_id, text, attachments, profile_id,
-                                   thinking=thinking)
+                                   thinking=thinking, context=context)
 
     def cancel_run(self, run_id: str) -> Dict[str, Any]:
         return self.runs.cancel(run_id)
@@ -218,6 +232,79 @@ class AgentService:
 
     def stats(self) -> Dict[str, Any]:
         return self.runs.stats()
+
+    # -- one-shot structured generation (M3-02c) ------------------------
+
+    def generate_once(self, messages: Sequence[Mapping[str, Any]], *,
+                      profile_id: Optional[str] = None,
+                      max_tokens: int = 1_600,
+                      temperature: Optional[float] = 0.2,
+                      timeout_ms: int = 90_000,
+                      cancel_event: Optional[threading.Event] = None,
+                      provider_ref: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Exactly one non-streaming completion for a structured host task.
+
+        The caller (the SDK-programming route) owns parsing and validation; this
+        method only resolves the active profile, sends one request and reports
+        genuine usage/latency. No retry happens here.
+        """
+
+        if not isinstance(messages, list) and not isinstance(messages, tuple):
+            raise AgentError("INVALID_REQUEST", "messages 必须是数组。")
+        if cancel_event is not None and cancel_event.is_set():
+            raise AgentError("CANCELLED", "草稿生成已取消。")
+        resolved = self.settings.resolve(profile_id)
+        provider = create_provider(resolved)
+        if provider_ref is not None:
+            provider_ref["provider"] = provider
+            provider_ref["cancel"] = provider.cancel
+        system: Optional[str] = None
+        chat: list[ChatMessage] = []
+        for item in messages:
+            if not isinstance(item, Mapping):
+                raise AgentError("INVALID_REQUEST", "每条 message 必须是对象。")
+            role = item.get("role")
+            content = item.get("content")
+            if role not in ("system", "user", "assistant") or not isinstance(content, str):
+                raise AgentError("INVALID_REQUEST", "message 需要 role 与 content。")
+            if role == "system" and system is None:
+                system = content
+            else:
+                chat.append(ChatMessage(role=role, content=content))
+        options = getattr(resolved, "options", None)
+        request = ModelRequest(
+            model=resolved.config.model_id,
+            messages=chat,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+            timeout_ms=timeout_ms,
+            thinking=getattr(options, "thinking", None),
+        )
+        try:
+            response = provider.generate(request)
+        except AgentError as error:
+            if cancel_event is not None and cancel_event.is_set():
+                raise AgentError("CANCELLED", "草稿生成已取消。") from None
+            raise
+        except Exception as error:  # noqa: BLE001 - provider adapters raise their own errors
+            if cancel_event is not None and cancel_event.is_set():
+                raise AgentError("CANCELLED", "草稿生成已取消。") from None
+            raise AgentError("PROVIDER_ERROR",
+                             f"模型调用失败：{type(error).__name__}: {error}") from None
+        if cancel_event is not None and cancel_event.is_set():
+            raise AgentError("CANCELLED", "草稿生成已取消。")
+        return {
+            "content": response.content,
+            "model": response.model or resolved.config.model_id,
+            "provider": response.provider or resolved.provider_label,
+            "finishReason": response.finish_reason,
+            "usage": None if response.usage is None else response.usage.to_dict(),
+            "latencyMs": response.latency_ms,
+            "firstTokenMs": response.first_token_ms,
+            "profileId": resolved.id,
+        }
 
 
 def _candidate_capabilities(kind: str, model: str) -> Dict[str, Any]:

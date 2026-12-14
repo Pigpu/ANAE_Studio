@@ -19,6 +19,8 @@ M3-01 起，模型调用与 Agent 执行事件的现行合同是
 | EngineCommand、EngineEvent | 一条 `graph.apply` 包含唯一命令 ID、目标图、期望修订号和非空操作批次。提交事件携带同一次变更的修订号和操作。`node.lock.set` 切换单节点锁；锁定和解锁各提交一次。锁定操作和带锁的新节点只对显式授权的宿主开放。 |
 | AgentExecutionEvent | 同一任务发布开始、计划、工具开始与结果、评价、优化迭代及最终状态。图编辑、参数包络和渲染事件来自 Engine，使用同一任务流。 |
 | Agent Model Provider API（M3-01） | `/api/anae/v1/agent`：Provider 模板、BYOK 脱敏配置、连接测试、模型列表与能力、会话、运行、SSE 事件、取消与调用统计。密钥只留在后端；错误码与 HTTP 映射见单独合同。 |
+| Agent Project History（M3-02b） | 工程旁 `.anae/history/<project-key>/project-history.v1.json`；版本、绑定、会话/运行/草稿摘要、隐私白名单与损坏容错；路由 `/projects/{sid}/project-history`。 |
+| Agent SDK Programming（M3-02c） | 模型只输出 `node.add` / `connection.add` / `parameter.set` / `output.set`，单轮 ≤128 条；宿主经公开 Python SDK 校验并生成草稿，用户确认才应用；`/projects/{sid}/agent/draft`。 |
 | Agent Execution Events（M3-01） | 信封 `eventId / runId / conversationId / sequence / timestamp / type / payload`；本轮九类事件为 `agent.started`、`model.requested`、`model.delta`、`model.reasoning`、`model.usage`、`model.completed`、`agent.completed`、`agent.cancelled`、`agent.failed`；节点/连线/渲染等事件保留名称与语义，尚未发射。 |
 | Renderer | 输入已验证的图快照、目标秒数、采样率 Hz 和声道数。离线返回版本关联的产物引用。实时试听接收线性增益并返回可幂等停止的句柄，完成或取消后释放节点。 |
 | DawAdapter | `describe` 声明已验证的目标版本和可用导出格式，目标版本为空表示尚未验证绑定。 `export` 接收图快照、可选目标版本和已渲染产物，返回产物引用和诊断信息。草案格式为 WAV 分轨和参数 JSON。 |

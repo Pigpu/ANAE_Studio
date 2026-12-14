@@ -15,13 +15,14 @@ import os
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from fastapi import Body, FastAPI, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -155,6 +156,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         sys.path.insert(0, str(SERVICE_DIR))
     from anae_agent.routes import create_agent_router
     from anae_agent.service import AgentService
+    from anae_agent import history as project_history
+    from anae_agent import programming as sdk_programming
+    from anae_agent.history import HistoryError
     from anae_sdk import create_sdk
     from anae_sdk.module_catalog import DEFAULT_CATALOG, load_module_catalog
 
@@ -168,6 +172,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     root = Path(sessions_root or os.environ.get("ANAE_SESSIONS_DIR", "")).expanduser() if (
         sessions_root or os.environ.get("ANAE_SESSIONS_DIR")) else None
     sessions: dict = {}
+    # M3-02c: confirmed-only drafts produced by the SDK programming skill.
+    project_drafts: Dict[str, Dict[str, Any]] = {}
+    drafts_lock = threading.RLock()
+    draft_tasks: Dict[str, Dict[str, Any]] = {}
+    draft_tasks_lock = threading.RLock()
     # M2.5-08a: one authoritative open/save session per canonical project path.
     path_owners: Dict[str, str] = {}
     path_locks: Dict[str, threading.RLock] = {}
@@ -229,7 +238,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     async def validation_error(_request, _error):
         return result_response({"ok": False, "error": {
             "code": "INVALID_SCHEMA",
-            "message": "Malformed request; expected the documented JSON envelope.",
+            "message": "Malformed request; expected the documented JSON envelope."
+            + f" [{_error.errors()}]",
         }})
 
     @app.exception_handler(StarletteHTTPException)
@@ -708,6 +718,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return path_error
         key = canonical_path(resolved)
         session = entry["session"]
+        previous_path = session.path
         with path_lock_for(key):
             owner_id = path_owner(key)
             if owner_id is not None and owner_id != session.session_id:
@@ -725,7 +736,617 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     del path_owners[old_key]
                 path_owners[saved_key] = session.session_id
                 entry["pathKey"] = saved_key
-        return value_response(saved["value"], revision_headers(saved["value"]["revision"]))
+        value = dict(saved["value"])
+        # M3-02b: a save-as starts a new project identity; copy the creative
+        # history beside the new file too. A failure never rolls back the save.
+        if isinstance(previous_path, str) and previous_path and isinstance(raw_path, str) \
+                and canonical_path(previous_path) != saved_key:
+            graph_id = session.revision().get("graphId")
+            try:
+                copied = project_history.copy_history(previous_path, raw_path, graph_id)
+                value["historyCopied"] = bool(copied.get("copied"))
+                value["historyCopyReason"] = copied.get("reason")
+            except (HistoryError, OSError) as error:
+                value["historyCopied"] = False
+                value["historyCopyReason"] = str(getattr(error, "message", error))
+        return value_response(value, revision_headers(saved["value"]["revision"]))
+
+    # -- M3-02b: project-side creative history ---------------------------
+
+    def history_failure(error: HistoryError) -> JSONResponse:
+        return result_response({"ok": False, "error": error.to_dict()})
+
+    @app.get("/api/anae/v1/projects/{session_id}/project-history")
+    def get_project_history(session_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        graph_id = session.revision().get("graphId")
+        path = session.path
+        if not isinstance(path, str) or not path:
+            return value_response({
+                "bundle": project_history.empty_bundle(str(ROOT / "untitled.soundgraph"),
+                                                       graph_id),
+                "status": {"state": "unsaved",
+                           "message": "this project has not been saved yet",
+                           "savedAt": None},
+            })
+        return value_response(project_history.snapshot_for_api(path, graph_id))
+
+    @app.put("/api/anae/v1/projects/{session_id}/project-history")
+    def save_project_history(session_id: str,
+                             body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        path = session.path
+        if not isinstance(path, str) or not path:
+            return history_failure(HistoryError(
+                "HISTORY_UNSAVED", "Save the project before saving its history."))
+        bundle = body.get("bundle")
+        if not isinstance(bundle, dict):
+            return _bad_request("history needs a bundle object.")
+        expected_saved_at = body.get("expectedSavedAt")
+        if expected_saved_at is not None and not isinstance(expected_saved_at, str):
+            return _bad_request("expectedSavedAt must be a string or null.")
+        graph_id = session.revision().get("graphId")
+        try:
+            with session_lock(entry):
+                written = project_history.write_history(
+                    path, graph_id, bundle, expected_saved_at=expected_saved_at)
+        except HistoryError as error:
+            return history_failure(error)
+        return value_response(written)
+
+    @app.delete("/api/anae/v1/projects/{session_id}/project-history")
+    def clear_project_history(session_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        path = session.path
+        if not isinstance(path, str) or not path:
+            return value_response({"removed": False})
+        try:
+            cleared = project_history.clear_history(path)
+        except HistoryError as error:
+            return history_failure(error)
+        return value_response(cleared)
+
+    # -- M3-02c: SDK-programming drafts --------------------------------
+
+    def programming_failure(error: "sdk_programming.ProgrammingError") -> JSONResponse:
+        return result_response({"ok": False, "error": error.to_dict()})
+
+    def trim_drafts() -> None:
+        with drafts_lock:
+            if len(project_drafts) <= 50:
+                return
+            for draft_id in list(project_drafts)[:len(project_drafts) - 50]:
+                project_drafts.pop(draft_id, None)
+
+    # -- progressive draft tasks (real stages, elapsed time, cancellation) --
+
+    def draft_task_event(task: dict, event_type: str, payload: dict) -> None:
+        with task["condition"]:
+            sequence = len(task["events"]) + 1
+            task["events"].append({
+                "sequence": sequence,
+                "type": event_type,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "payload": payload,
+            })
+            if event_type in ("draft.completed", "draft.failed", "draft.cancelled"):
+                task["status"] = event_type.split(".", 1)[1]
+            task["condition"].notify_all()
+
+    def draft_task_failure(task: dict, error: Any) -> None:
+        payload = error.to_dict() if callable(getattr(error, "to_dict", None)) else {
+            "code": "INTERNAL", "message": str(error)}
+        draft_task_event(task, "draft.failed", {
+            "error": payload,
+            "diagnostics": payload.get("diagnostics") or [],
+        })
+
+    def run_draft_task(task: dict, entry: dict, body: dict) -> None:
+        session = entry["session"]
+        instruction = body["instruction"].strip()
+        profile_id = body.get("profileId")
+        task["startedAtEpoch"] = time.time()
+        try:
+            draft_task_event(task, "draft.started", {
+                "stage": "started", "label": "准备工程上下文"})
+            with session_lock(entry):
+                revision = session.revision()
+                graph = session.read_graph()
+                document = session.read_document()
+                catalog = sdk_programming.module_catalog(session)
+            draft_task_event(task, "context.prepared", {
+                "stage": "context", "label": "已读取真实模块目录与工程",
+                "modules": len(catalog), "nodes": len(graph.get("nodes") or []),
+                "graphRevision": revision.get("graphRevision")})
+            if task["cancel"].is_set():
+                raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
+            repair_diagnostics = body.get("repairDiagnostics")
+            repair_operations = body.get("repairOperations")
+            messages = sdk_programming.build_prompt(
+                instruction, catalog, graph,
+                diagnostics=repair_diagnostics if isinstance(repair_diagnostics, list) else None,
+                previous_operations=repair_operations if isinstance(repair_operations, list) else None)
+            draft_task_event(task, "model.requested", {
+                "stage": "model", "label": "请求模型生成受限图操作"})
+            generated = agent.generate_once(
+                messages, profile_id=profile_id, max_tokens=2_400, temperature=0.2,
+                cancel_event=task["cancel"], provider_ref=task["providerRef"])
+            draft_task_event(task, "model.completed", {
+                "stage": "model", "label": "模型已返回",
+                "model": generated.get("model"), "provider": generated.get("provider"),
+                "latencyMs": generated.get("latencyMs"), "usage": generated.get("usage")})
+            if task["cancel"].is_set():
+                raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
+            draft_task_event(task, "validation.started", {
+                "stage": "validation", "label": "校验操作、参数与端口"})
+            try:
+                summary, operations = sdk_programming.parse_envelope(generated["content"])
+                diagnostics = sdk_programming.validate_operations(
+                    session, catalog, graph, operations)
+                if diagnostics:
+                    raise sdk_programming.ProgrammingError(
+                        "DRAFT_VALIDATION_FAILED",
+                        "草稿操作没有通过宿主校验，请按诊断修正。",
+                        diagnostics=diagnostics)
+            except sdk_programming.ProgrammingError as error:
+                draft_task_event(task, "validation.failed", {
+                    "error": error.to_dict(),
+                    "diagnostics": error.diagnostics,
+                    "operations": locals().get("operations") or [],
+                    "summary": locals().get("summary") or "",
+                })
+                draft_task_event(task, "draft.failed", {
+                    "error": error.to_dict(),
+                    "diagnostics": error.diagnostics,
+                    "operations": locals().get("operations") or [],
+                    "summary": locals().get("summary") or "",
+                })
+                return
+            draft_task_event(task, "draft.building", {
+                "stage": "building", "label": "通过公开 Python SDK 构造草稿"})
+
+            def code_for(draft_session: Any) -> str:
+                return facade_for(draft_session).to_code()
+
+            try:
+                built = sdk_programming.apply_operations(
+                    sdk, document, operations, code_builder=code_for)
+            except sdk_programming.ProgrammingError as error:
+                draft_task_event(task, "validation.failed", {
+                    "error": error.to_dict(), "diagnostics": error.diagnostics,
+                    "operations": list(operations), "summary": summary})
+                draft_task_event(task, "draft.failed", {
+                    "error": error.to_dict(), "diagnostics": error.diagnostics,
+                    "operations": list(operations), "summary": summary})
+                return
+            diff = sdk_programming.graph_diff(graph, built["graph"])
+            draft_id = "draft-" + uuid.uuid4().hex[:16]
+            created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            record = {
+                "draftId": draft_id, "sessionId": entry["session"].session_id,
+                "conversationId": task["conversationId"], "instruction": instruction,
+                "summary": summary, "operations": list(operations),
+                "operationCount": len(operations), "code": built.get("code"),
+                "diff": diff, "baseGraphRevision": revision.get("graphRevision"),
+                "draftGraphRevision": (built.get("revision") or {}).get("graphRevision"),
+                "model": generated.get("model"), "provider": generated.get("provider"),
+                "usage": generated.get("usage"), "latencyMs": generated.get("latencyMs"),
+                "createdAt": created_at, "status": "created",
+            }
+            with drafts_lock:
+                project_drafts[draft_id] = record
+            trim_drafts()
+            conversation = None
+            try:
+                conversation = agent.record_exchange(
+                    task["conversationId"], instruction, summary,
+                    draft={"draftId": draft_id, "summary": summary,
+                           "operationCount": len(operations),
+                           "baseGraphRevision": record["baseGraphRevision"],
+                           "status": "created"},
+                    model=generated.get("model"), provider=generated.get("provider"),
+                    usage=generated.get("usage"))
+            except Exception:  # noqa: BLE001 - history linkage must not lose the draft
+                conversation = None
+            draft_task_event(task, "draft.created", {
+                "stage": "created", "label": "草稿已生成",
+                "draft": record, "diff": diff, "conversation": conversation})
+            draft_task_event(task, "draft.completed", {
+                "stage": "completed", "draftId": draft_id,
+                "conversationId": task["conversationId"]})
+        except sdk_programming.ProgrammingError as error:
+            if error.code == "CANCELLED":
+                draft_task_event(task, "draft.cancelled", {"stage": "cancelled"})
+            else:
+                draft_task_failure(task, error)
+        except Exception as error:  # noqa: BLE001 - public task envelope
+            failure = getattr(error, "to_dict", None)
+            if callable(failure):
+                payload = failure()
+                if payload.get("code") == "CANCELLED":
+                    draft_task_event(task, "draft.cancelled", {"stage": "cancelled"})
+                else:
+                    draft_task_event(task, "draft.failed", {"error": payload,
+                                                            "diagnostics": payload.get("diagnostics") or []})
+            else:
+                draft_task_event(task, "draft.failed", {"error": {
+                    "code": "INTERNAL", "message": f"{type(error).__name__}: {error}"},
+                    "diagnostics": []})
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/route")
+    def route_agent_message(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        text = body.get("text")
+        if not isinstance(text, str) or text.strip() == "":
+            return _bad_request("route needs a non-empty text.")
+        if len(text) > 8_000:
+            return _bad_request("text is too long.")
+        conversation_id = body.get("conversationId")
+        recent: list = []
+        if isinstance(conversation_id, str) and conversation_id:
+            try:
+                recent = list(agent.conversation(conversation_id).get("messages") or [])
+            except Exception:  # noqa: BLE001 - a stale conversation simply has no history
+                recent = []
+        session = entry["session"]
+        try:
+            with session_lock(entry):
+                summary = sdk_programming.router_project_summary(session)
+                messages = sdk_programming.build_router_prompt(text, recent, summary)
+        except sdk_programming.ProgrammingError as error:
+            return programming_failure(error)
+        started = time.monotonic()
+        try:
+            generated = agent.generate_once(messages, max_tokens=220, temperature=0)
+        except Exception as error:  # noqa: BLE001 - AgentError carries the public code
+            failure = getattr(error, "to_dict", None)
+            if callable(failure):
+                return result_response({"ok": False, "error": failure()})
+            return result_response({"ok": False, "error": {
+                "code": "PROVIDER_ERROR", "message": str(error)}})
+        try:
+            decision = sdk_programming.parse_router(generated["content"])
+        except sdk_programming.ProgrammingError as error:
+            # A broken router reply must never trigger an unrequested draft.
+            decision = {"action": "chat", "instruction": "",
+                        "reason": f"router fallback: {error.message}"}
+        context = ""
+        if decision["action"] != "draft":
+            try:
+                context = sdk_programming.context_for_action(session, decision["action"])
+            except Exception:  # noqa: BLE001 - context is best effort
+                context = ""
+        return value_response({
+            "action": decision["action"],
+            "instruction": decision["instruction"] or text.strip(),
+            "reason": decision["reason"],
+            "context": context,
+            "model": generated.get("model"),
+            "provider": generated.get("provider"),
+            "usage": generated.get("usage"),
+            "latencyMs": generated.get("latencyMs") if generated.get("latencyMs") is not None
+            else int((time.monotonic() - started) * 1000),
+        })
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/draft/tasks")
+    def start_draft_task(session_id: str, body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        instruction = body.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            return _bad_request("agent draft needs a non-empty instruction.")
+        if len(instruction) > sdk_programming.MAX_INSTRUCTION_CHARS:
+            return _bad_request("instruction is too long.")
+        expected = body.get("expectedGraphRevision")
+        session = entry["session"]
+        with session_lock(entry):
+            revision = session.revision()
+            if expected is not None and expected != revision.get("graphRevision"):
+                return result_response({"ok": False, "error": {
+                    "code": "REVISION_CONFLICT",
+                    "message": "工程已更新，请基于最新修订重新生成草稿。"}})
+        if agent.settings_status().get("configured") is not True:
+            return result_response({"ok": False, "error": {
+                "code": "PROVIDER_NOT_CONFIGURED",
+                "message": "尚未配置模型。"}})
+        conversation_id = body.get("conversationId")
+        if not isinstance(conversation_id, str) or not conversation_id:
+            conversation_id = agent.create_conversation(instruction.strip()[:60])["id"]
+        else:
+            try:
+                agent.conversation(conversation_id)
+            except Exception:  # noqa: BLE001 - stale conversation is recreated
+                conversation_id = agent.create_conversation(instruction.strip()[:60])["id"]
+        task_id = "draft-task-" + uuid.uuid4().hex[:16]
+        task = {
+            "id": task_id, "sessionId": session_id,
+            "conversationId": conversation_id, "status": "running",
+            "events": [], "condition": threading.Condition(threading.RLock()),
+            "cancel": threading.Event(), "providerRef": {},
+            "createdAt": time.time(),
+        }
+        with draft_tasks_lock:
+            draft_tasks[task_id] = task
+            while len(draft_tasks) > 30:
+                draft_tasks.pop(next(iter(draft_tasks)))
+        body_copy = {**body, "instruction": instruction,
+                     "conversationId": conversation_id}
+        threading.Thread(target=run_draft_task, args=(task, entry, body_copy),
+                         daemon=True, name=f"draft-{task_id}").start()
+        return value_response({"taskId": task_id,
+                               "conversationId": conversation_id,
+                               "sessionId": session_id})
+
+    @app.get("/api/anae/v1/projects/{session_id}/agent/draft/tasks/{task_id}/events")
+    def draft_task_events(session_id: str, task_id: str,
+                          after: int = Query(default=0)) -> Any:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        with draft_tasks_lock:
+            task = draft_tasks.get(task_id)
+        if task is None or task["sessionId"] != session_id:
+            return _not_found(f"draft task {task_id} is not open in this project.")
+
+        def stream() -> Any:
+            index = max(0, after)
+            while True:
+                with task["condition"]:
+                    if index >= len(task["events"]):
+                        task["condition"].wait(timeout=10)
+                    pending = task["events"][index:]
+                    terminal = task["status"] != "running"
+                for event in pending:
+                    index += 1
+                    yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+                if terminal and index >= len(task["events"]):
+                    break
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store",
+                                          "Connection": "keep-alive"})
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/draft/tasks/{task_id}/cancel")
+    def cancel_draft_task(session_id: str, task_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        with draft_tasks_lock:
+            task = draft_tasks.get(task_id)
+        if task is None or task["sessionId"] != session_id:
+            return _not_found(f"draft task {task_id} is not open in this project.")
+        task["cancel"].set()
+        cancel_provider = task["providerRef"].get("cancel")
+        if callable(cancel_provider):
+            try:
+                cancel_provider()
+            except Exception:  # noqa: BLE001 - best effort cancellation
+                pass
+        return value_response({"taskId": task_id, "cancelled": True})
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/draft")
+    def create_sound_draft(session_id: str,
+                           body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        instruction = body.get("instruction")
+        if not isinstance(instruction, str) or instruction.strip() == "":
+            return _bad_request("agent draft needs a non-empty instruction.")
+        conversation_id = body.get("conversationId")
+        if conversation_id is not None and not isinstance(conversation_id, str):
+            return _bad_request("conversationId must be a string.")
+        profile_id = body.get("profileId")
+        if profile_id is not None and not isinstance(profile_id, str):
+            return _bad_request("profileId must be a string.")
+        expected = body.get("expectedGraphRevision")
+        with session_lock(entry):
+            revision = session.revision()
+            if expected is not None and expected != revision.get("graphRevision"):
+                return result_response({"ok": False, "error": {
+                    "code": "REVISION_CONFLICT",
+                    "message": "工程已更新，请基于最新修订重新生成草稿。"}})
+            try:
+                messages = sdk_programming.build_prompt(
+                    instruction,
+                    sdk_programming.module_catalog(session),
+                    session.read_graph(),
+                    diagnostics=body.get("repairDiagnostics")
+                    if isinstance(body.get("repairDiagnostics"), list) else None,
+                    previous_operations=body.get("repairOperations")
+                    if isinstance(body.get("repairOperations"), list) else None,
+                )
+            except sdk_programming.ProgrammingError as error:
+                return programming_failure(error)
+        started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            generated = agent.generate_once(
+                messages, profile_id=profile_id, max_tokens=2_400, temperature=0.2)
+        except Exception as error:  # noqa: BLE001 - AgentError carries the public code
+            failure = getattr(error, "to_dict", None)
+            if callable(failure):
+                return result_response({"ok": False, "error": failure()})
+            return result_response({"ok": False, "error": {
+                "code": "PROVIDER_ERROR", "message": str(error)}})
+        requested_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            summary, operations = sdk_programming.parse_envelope(generated["content"])
+        except sdk_programming.ProgrammingError as error:
+            return programming_failure(error)
+        diagnostics = sdk_programming.validate_operations(
+            session, sdk_programming.module_catalog(session),
+            session.read_graph(), operations)
+        if diagnostics:
+            return programming_failure(sdk_programming.ProgrammingError(
+                "DRAFT_VALIDATION_FAILED",
+                "草稿操作没有通过宿主校验，请按诊断修正。",
+                diagnostics=diagnostics))
+        document = session.read_document()
+
+        def code_for(draft_session: Any) -> str:
+            return facade_for(draft_session).to_code()
+
+        try:
+            built = sdk_programming.apply_operations(sdk, document, operations,
+                                                    code_builder=code_for)
+        except sdk_programming.ProgrammingError as error:
+            return programming_failure(error)
+        diff = sdk_programming.graph_diff(session.read_graph(), built["graph"])
+        draft_id = "draft-" + uuid.uuid4().hex[:16]
+        created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        record = {
+            "draftId": draft_id,
+            "sessionId": session_id,
+            "conversationId": conversation_id,
+            "instruction": instruction,
+            "summary": summary,
+            "operations": list(operations),
+            "operationCount": len(operations),
+            "code": built.get("code"),
+            "diff": diff,
+            "baseGraphRevision": revision.get("graphRevision"),
+            "draftGraphRevision": (built.get("revision") or {}).get("graphRevision"),
+            "model": generated.get("model"),
+            "provider": generated.get("provider"),
+            "usage": generated.get("usage"),
+            "latencyMs": generated.get("latencyMs"),
+            "createdAt": created_at,
+            "status": "created",
+        }
+        with drafts_lock:
+            project_drafts[draft_id] = record
+        trim_drafts()
+        conversation = None
+        try:
+            if isinstance(conversation_id, str) and conversation_id:
+                conversation = agent.record_exchange(
+                    conversation_id, instruction.strip(), summary,
+                    draft={"draftId": draft_id, "summary": summary,
+                           "operationCount": len(operations),
+                           "baseGraphRevision": record["baseGraphRevision"],
+                           "status": "created"},
+                    model=generated.get("model"), provider=generated.get("provider"),
+                    usage=generated.get("usage"))
+            else:
+                created = agent.create_conversation(instruction.strip()[:60])
+                conversation = agent.record_exchange(
+                    created["id"], instruction.strip(), summary,
+                    draft={"draftId": draft_id, "summary": summary,
+                           "operationCount": len(operations),
+                           "baseGraphRevision": record["baseGraphRevision"],
+                           "status": "created"},
+                    model=generated.get("model"), provider=generated.get("provider"),
+                    usage=generated.get("usage"))
+                record["conversationId"] = conversation["id"]
+        except Exception:  # noqa: BLE001 - history linkage must not lose the draft
+            conversation = None
+        events = [
+            {"type": "agent.started", "at": started_at,
+             "payload": {"sessionId": session_id, "conversationId": record["conversationId"]}},
+            {"type": "model.requested", "at": started_at,
+             "payload": {"model": generated.get("model"),
+                         "provider": generated.get("provider")}},
+            {"type": "model.completed", "at": requested_at,
+             "payload": {"latencyMs": generated.get("latencyMs"),
+                         "usage": generated.get("usage")}},
+            {"type": "draft.created", "at": created_at,
+             "payload": {"draftId": draft_id, "operationCount": len(operations),
+                         "baseGraphRevision": record["baseGraphRevision"]}},
+        ]
+        return value_response({
+            "draft": record,
+            "conversation": conversation,
+            "events": events,
+            "model": generated.get("model"),
+            "provider": generated.get("provider"),
+            "usage": generated.get("usage"),
+            "latencyMs": generated.get("latencyMs"),
+            "eventsAt": {"requested": requested_at, "created": created_at},
+        })
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}/apply")
+    def apply_sound_draft(session_id: str, draft_id: str,
+                          body: dict = Body(default={})) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        with drafts_lock:
+            record = project_drafts.get(draft_id)
+        if record is None or record.get("sessionId") != session_id:
+            return _not_found(f"draft {draft_id} is not open in this project.")
+        if record.get("status") != "created":
+            return result_response({"ok": False, "error": {
+                "code": "DRAFT_NOT_PENDING",
+                "message": "草稿已经应用或已丢弃。"}})
+        expected = body.get("expectedGraphRevision")
+        with session_lock(entry):
+            current = session.revision()
+            if current.get("graphRevision") != record.get("baseGraphRevision"):
+                with drafts_lock:
+                    record["status"] = "expired"
+                return result_response({"ok": False, "error": {
+                    "code": "REVISION_CONFLICT",
+                    "message": "工程在草稿生成后已更新，本次草稿已过期，不能覆盖最新工程。"}})
+            if expected is not None and expected != current.get("graphRevision"):
+                return result_response({"ok": False, "error": {
+                    "code": "REVISION_CONFLICT",
+                    "message": "客户端修订已过期，请刷新后重试。"}})
+            applied = session.apply_operations(
+                record["operations"],
+                command_id=f"agent-draft-{draft_id}",
+                expected_revision=current.get("graphRevision"),
+                record_history=True,
+            )
+            if not applied.get("ok"):
+                error = applied.get("error") or {}
+                return result_response({"ok": False, "error": {
+                    "code": error.get("code", "INVALID_GRAPH"),
+                    "message": error.get("message", "草稿没有通过工程校验。")}})
+            value = applied.get("value") or {}
+            revision = session.revision()
+            graph = value.get("graph") if isinstance(value, Mapping) and "graph" in value \
+                else value
+            if not isinstance(graph, Mapping) or "nodes" not in graph:
+                graph = session.read_graph()
+        with drafts_lock:
+            record["status"] = "applied"
+            record["appliedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            record["appliedGraphRevision"] = revision.get("graphRevision")
+        return value_response({
+            "draftId": draft_id,
+            "status": "applied",
+            "revision": revision,
+            "graph": graph,
+            "receipt": value.get("receipt"),
+            "history": value.get("history"),
+        }, revision_headers(revision))
+
+    @app.delete("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}")
+    def discard_sound_draft(session_id: str, draft_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        with drafts_lock:
+            record = project_drafts.get(draft_id)
+            if record is None or record.get("sessionId") != session_id:
+                return _not_found(f"draft {draft_id} is not open in this project.")
+            if record.get("status") == "created":
+                record["status"] = "discarded"
+        return value_response({"draftId": draft_id, "status": record["status"]})
 
     def _native_dialog(kind: str, suggested: str | None = None) -> tuple[str | None, dict | None]:
         """Ask the local desktop for a path. The service runs on the user's machine."""

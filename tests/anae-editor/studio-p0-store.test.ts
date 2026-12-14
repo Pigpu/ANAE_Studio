@@ -73,6 +73,17 @@ const agentStubs = {
   async cancelAgentRun(): Promise<never> { throw new Error("agent surface not used"); },
   async agentRunSnapshot(): Promise<never> { throw new Error("agent surface not used"); },
   async streamAgentRun(): Promise<never> { throw new Error("agent surface not used"); },
+  async projectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async saveProjectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async clearProjectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async importAgentConversation(): Promise<never> { throw new Error("agent surface not used"); },
+  async createSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async applySoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async discardSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async startSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async streamSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async cancelSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async routeAgentMessage(): Promise<never> { throw new Error("agent surface not used"); },
 };
 
 function deferred<T>() {

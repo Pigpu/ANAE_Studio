@@ -18,6 +18,7 @@ appended after a terminal event.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 import threading
 import time
 import uuid
@@ -77,6 +78,12 @@ def _conversation_id() -> str:
     return "conv-" + uuid.uuid4().hex
 
 
+def _optional_int(value: Any) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
 @dataclass
 class ConversationMessage:
     id: str
@@ -92,6 +99,9 @@ class ConversationMessage:
     usage: Optional[ModelUsage] = None
     error: Optional[Dict[str, Any]] = None
     attachments: List[Dict[str, Any]] = field(default_factory=list)
+    #: Structured M3-02c draft summary attached to the assistant message (the
+    #: code/operations stay in the project history draft record, not the chat).
+    draft: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -107,6 +117,7 @@ class ConversationMessage:
             "usage": None if self.usage is None else self.usage.to_dict(),
             "error": self.error,
             "attachments": list(self.attachments),
+            "draft": self.draft,
         }
 
 
@@ -262,6 +273,103 @@ class ConversationRuns:
                 self._conversations.pop(removed, None)
         return conversation.to_dict()
 
+    def import_conversation(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """Restore a saved conversation into this process (M3-02b).
+
+        Persisted history is the only source; the caller has already validated
+        the bundle. Messages are display data: importing never re-runs a model.
+        """
+
+        if not isinstance(payload, Mapping):
+            raise AgentError("INVALID_REQUEST", "导入的对话必须是对象。")
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            raise AgentError("INVALID_REQUEST", "导入的对话需要 messages 数组。")
+        if len(messages) > 200:
+            raise AgentError("INVALID_REQUEST", "导入的对话超过 200 条消息。")
+        conversation_id = payload.get("id")
+        if not isinstance(conversation_id, str) or not re.match(
+                r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$", conversation_id):
+            conversation_id = _conversation_id()
+        with self._lock:
+            if conversation_id in self._conversations:
+                conversation_id = _conversation_id()
+            conversation = Conversation(
+                id=conversation_id,
+                title=str(payload.get("title") or "")[:120],
+                created_at=str(payload.get("createdAt") or _now()),
+                updated_at=str(payload.get("updatedAt") or _now()),
+            )
+            for item in messages:
+                if not isinstance(item, Mapping):
+                    raise AgentError("INVALID_REQUEST", "导入的消息必须是对象。")
+                role = item.get("role")
+                text = item.get("text")
+                if role not in ("user", "assistant") or not isinstance(text, str):
+                    raise AgentError("INVALID_REQUEST", "导入的消息需要 role 与 text。")
+                usage = None
+                if isinstance(item.get("usage"), Mapping):
+                    raw_usage = item["usage"]
+                    usage = ModelUsage(
+                        input_tokens=_optional_int(raw_usage.get("inputTokens")),
+                        output_tokens=_optional_int(raw_usage.get("outputTokens")),
+                        total_tokens=_optional_int(raw_usage.get("totalTokens")),
+                        reported=True,
+                    )
+                conversation.messages.append(ConversationMessage(
+                    id=str(item.get("id") or _message_id()),
+                    role=role,
+                    text=text,
+                    created_at=str(item.get("createdAt") or _now()),
+                    run_id=item.get("runId") if isinstance(item.get("runId"), str) else None,
+                    status=str(item.get("status") or "completed"),
+                    model=item.get("model") if isinstance(item.get("model"), str) else None,
+                    provider=item.get("provider") if isinstance(item.get("provider"), str) else None,
+                    usage=usage,
+                    error=None,
+                    attachments=list(item.get("attachments") or []),
+                    draft=dict(item["draft"]) if isinstance(item.get("draft"), Mapping) else None,
+                ))
+            self._conversations[conversation.id] = conversation
+            self._order.append(conversation.id)
+            while len(self._order) > MAX_CONVERSATIONS:
+                removed = self._order.pop(0)
+                self._conversations.pop(removed, None)
+            return conversation.to_dict()
+
+    def record_exchange(self, conversation_id: str, user_text: str,
+                        assistant_text: str, *,
+                        draft: Optional[Mapping[str, Any]] = None,
+                        model: Optional[str] = None,
+                        provider: Optional[str] = None,
+                        usage: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """Append a completed user/assistant exchange produced by a host task."""
+
+        with self._lock:
+            conversation = self._conversations.get(conversation_id)
+            if conversation is None:
+                raise AgentError("CONVERSATION_NOT_FOUND",
+                                 f"找不到对话 {conversation_id}，可能服务已重启。")
+            parsed_usage = None
+            if isinstance(usage, Mapping):
+                parsed_usage = ModelUsage(
+                    input_tokens=_optional_int(usage.get("inputTokens")),
+                    output_tokens=_optional_int(usage.get("outputTokens")),
+                    total_tokens=_optional_int(usage.get("totalTokens")),
+                    reported=True,
+                )
+            conversation.messages.append(ConversationMessage(
+                id=_message_id(), role="user", text=user_text, status="completed"))
+            conversation.messages.append(ConversationMessage(
+                id=_message_id(), role="assistant", text=assistant_text,
+                status="completed", model=model, provider=provider,
+                usage=parsed_usage,
+                draft=dict(draft) if draft is not None else None))
+            conversation.updated_at = _now()
+            if not conversation.title and user_text:
+                conversation.title = user_text.strip()[:60]
+            return conversation.to_dict()
+
     def conversation(self, conversation_id: str) -> Dict[str, Any]:
         with self._lock:
             conversation = self._conversations.get(conversation_id)
@@ -280,7 +388,8 @@ class ConversationRuns:
     def start_run(self, conversation_id: str, text: str,
                   attachments: Optional[Sequence[Mapping[str, Any]]] = None,
                   profile_id: Optional[str] = None,
-                  thinking: Optional[bool] = None) -> Dict[str, Any]:
+                  thinking: Optional[bool] = None,
+                  context: Optional[str] = None) -> Dict[str, Any]:
         instruction = (text or "").strip()
         if not instruction:
             raise AgentError("INVALID_REQUEST", "消息不能为空。")
@@ -322,7 +431,7 @@ class ConversationRuns:
                     self._runs.pop(oldest, None)
             self._stats_runs["total"] += 1
         thread = threading.Thread(target=self._execute, args=(run, conversation, provider,
-                                                              profile, thinking),
+                                                              profile, thinking, context),
                                   name=f"anae-agent-{run.id}", daemon=True)
         thread.start()
         return {
@@ -425,7 +534,8 @@ class ConversationRuns:
     # -- worker ----------------------------------------------------------
 
     def _execute(self, run: Run, conversation: Conversation, provider: ModelProvider,
-                 profile: ResolvedProfile, thinking: Optional[bool] = None) -> None:
+                 profile: ResolvedProfile, thinking: Optional[bool] = None,
+                 context: Optional[str] = None) -> None:
         started = time.monotonic()
         try:
             options: ProfileOptions = profile.config.options
@@ -437,11 +547,15 @@ class ConversationRuns:
                 "model": run.model,
                 "mock": run.kind == "mock",
             })
-            context, context_info = build_context(conversation.messages, run.id)
+            context_messages, context_info = build_context(conversation.messages, run.id)
+            system = build_system_prompt(self._system_prompt)
+            if context:
+                system = (system or "") + (
+                    "\n\n当前工程只读上下文（供回答参考，不写入对话）：\n" + context)
             request = ModelRequest(
                 model=run.model,
-                messages=context,
-                system=build_system_prompt(self._system_prompt),
+                messages=context_messages,
+                system=system,
                 temperature=options.temperature,
                 top_p=options.top_p,
                 max_tokens=options.max_output_tokens,
@@ -454,7 +568,7 @@ class ConversationRuns:
                 "providerId": run.provider_id,
                 "kind": run.kind,
                 "model": run.model,
-                "messageCount": len(context),
+                "messageCount": len(context_messages),
                 "context": context_info,
                 "stream": True,
                 "parameters": _parameter_payload(request),

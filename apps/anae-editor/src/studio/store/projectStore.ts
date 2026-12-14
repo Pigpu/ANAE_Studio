@@ -181,6 +181,10 @@ export interface StudioControllerOptions {
    */
   readonly allowSwitch?: () => boolean;
   readonly autoStartProject?: boolean;
+  /** M3-02b: called after a project file was written successfully. */
+  readonly onProjectSaved?: (path: string) => void | Promise<void>;
+  /** M3-02b: called after an existing project file was opened successfully. */
+  readonly onProjectOpened?: (path: string) => void;
 }
 
 export interface StudioController {
@@ -384,6 +388,28 @@ export function createStudioController(options: StudioControllerOptions): Studio
   const sha256Fn = options.sha256Hex ?? defaultSha256Hex;
   const downloadFn = options.downloadBlob;
   const autoStartProject = options.autoStartProject !== false;
+  // M3-02b: remember the last saved project so a refresh can reopen it (and
+  // then restore its creative history). The project is identified in the URL
+  // (`?project=...`), so a refresh reopens it while a fresh tab stays blank and
+  // automated scenarios that open the bare URL never inherit another project.
+  const PROJECT_QUERY = "project";
+  const readLastProject = (): string | null => {
+    try {
+      return new URLSearchParams(window.location.search).get(PROJECT_QUERY);
+    } catch {
+      return null;
+    }
+  };
+  const writeLastProject = (path: string | null): void => {
+    try {
+      const url = new URL(window.location.href);
+      if (path === null) url.searchParams.delete(PROJECT_QUERY);
+      else url.searchParams.set(PROJECT_QUERY, path);
+      window.history.replaceState(null, "", url);
+    } catch {
+      // History API can be unavailable; the session still works without reopening.
+    }
+  };
 
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
@@ -1347,6 +1373,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }),
       };
       emit();
+      writeLastProject(targetPath);
+      await options.onProjectSaved?.(targetPath);
     });
   }
 
@@ -1833,6 +1861,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
       diagnosticsCount > 0 ? t("status.action.diagnosticsSuffix", { count: diagnosticsCount }) : "";
     ephemeral = { ...ephemeral, status: `${baseStatus}${diagSuffix}` };
     emit();
+    writeLastProject(path);
+    options.onProjectOpened?.(path);
   }
 
   return {
@@ -2045,6 +2075,15 @@ export function createStudioController(options: StudioControllerOptions): Studio
         // Studio always boots into a usable project so the draw canvas and preview playback work immediately.
         if (!autoStartProject) return;
         if (authoritative.sessionId !== null) return;
+        const remembered = readLastProject();
+        if (remembered !== null) {
+          try {
+            await openPathInternal(remembered, true);
+            return;
+          } catch {
+            writeLastProject(null);
+          }
+        }
         const created = await createProjectSession({ graphId: "untitled", seed: 42 });
         const startupOperations: GraphOperation[] = [
           {
@@ -2081,6 +2120,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           status: t("status.action.createdPlain", { rev: committed.revision.graphRevision }),
         };
         emit();
+        writeLastProject(null);
       });
     },
     async createPlainProject(): Promise<void> {

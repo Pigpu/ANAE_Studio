@@ -9,3 +9,6 @@ __pycache__/
 /AGENTS.override.md
 /work/
 /.migration-local/
+
+# Project-side creative history (M3-02b) never belongs in git
+.anae/

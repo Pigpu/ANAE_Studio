@@ -42,6 +42,10 @@ type HarnessWindow = Window & {
   __migrationState?: HarnessState;
   __migrationClient?: AneApiClient;
   __migrationApiBase?: string;
+  /** Test-only hooks: drive the same controller methods the UI uses. */
+  __studioSaveProject?: (path: string) => Promise<void>;
+  __studioOpenProject?: (path: string) => Promise<void>;
+  __studioResync?: () => Promise<void>;
 };
 
 function resolveApiBase(): string {
@@ -62,7 +66,10 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
+export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?: {
+  readonly onProjectSaved?: (path: string) => void | Promise<void>;
+  readonly onProjectOpened?: (path: string) => void;
+}) {
   const apiBase = resolveApiBase();
   const client: AneApiClient = apiBase === "" ? createAneApiClient() : createAneApiClient({ baseUrl: apiBase });
   const audioHost = createBrowserAudioHost(() => previewAudioRef.value);
@@ -95,6 +102,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     initialLocale,
     allowSwitch: () => !scriptDirty.value || window.confirm(t("edit.discard")),
     downloadBlob: triggerBrowserDownload,
+    ...(hooks?.onProjectSaved ? { onProjectSaved: hooks.onProjectSaved } : {}),
+    ...(hooks?.onProjectOpened ? { onProjectOpened: hooks.onProjectOpened } : {}),
   });
 
   const snapshot = ref<StudioStateSnapshot>(controller.snapshot());
@@ -203,6 +212,9 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>) {
     document.documentElement.lang = snapshot.value.locale;
     harnessWindow.__migrationClient = client;
     harnessWindow.__migrationApiBase = client.baseUrl;
+    harnessWindow.__studioSaveProject = (path: string) => controller.saveProject(path);
+    harnessWindow.__studioOpenProject = (path: string) => controller.openProjectPath(path);
+    harnessWindow.__studioResync = () => controller.resyncProject();
     publishHarnessState(snapshot.value);
     void controller.bootstrap();
   });

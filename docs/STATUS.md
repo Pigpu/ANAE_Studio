@@ -1,6 +1,8 @@
 # ANAE Studio 当前状态
 
-2026-12-13 · [本轮证据](PROGRESS.md) · [下一步](development/tasks/README.md) · [路线图](ROADMAP.md) · [文件导航](MODULES.md)
+2026-12-14 · M3-02 第一轮返修复验未通过，待修复同秒旧写覆盖和另存为历史冲突。M3-03 未启动。
+
+2026-12-14 · [本轮证据](PROGRESS.md) · [下一步](development/tasks/README.md) · [路线图](ROADMAP.md) · [文件导航](MODULES.md)
 
 **M2.5 技术验收通过。M3-01 Model Provider 模拟服务技术复验通过，真实云端及本地模型待实测。**
 10j、10k 无重大阻塞。[M3 执行草案](development/m3-execution-review.md)待项目负责人审查；

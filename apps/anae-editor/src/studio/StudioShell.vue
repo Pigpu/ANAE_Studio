@@ -58,7 +58,10 @@ const activeModal = ref<ActiveModalKind>(null);
 const canvasMode = ref<CanvasViewMode>("draw");
 const scriptViewSource = ref<"graph" | "agent">("graph");
 
-const studio = useStudio(previewPlayer);
+const studio = useStudio(previewPlayer, {
+  onProjectSaved: (path) => { void onAgentProjectSaved(path); },
+  onProjectOpened: () => { void syncAgentProjectScope(); },
+});
 provide("scriptStudio", studio);
 provide("scriptMode", canvasMode);
 const transport = ref<InstanceType<typeof TransportStrip> | null>(null);
@@ -73,10 +76,11 @@ function stopPlayback() {
   transport.value?.reset();
   studio.stopPreview();
 }
-watch(() => studio.snapshot.value.authoritative.sessionId, () => {
+watch(() => studio.snapshot.value.authoritative.sessionId, (_, previous) => {
   clearedThrough.value = 0;
   seconds.value = 5;
   transport.value?.reset();
+  void syncAgentProjectScope();
 });
 watch(() => studio.snapshot.value.authoritative.projectPath, path => {
   if (!path) return;
@@ -191,7 +195,38 @@ function rememberRecentPath(path: string): void {
 }
 
 /* ── Agent chat: one composable owns real runs, streams and settings ── */
-const agent = useAgentChat({ onPhase: (next) => setAgentPhase(next) });
+const agent = useAgentChat({
+  onPhase: (next) => setAgentPhase(next),
+  onDraftApplied: () => { void studio.resyncProject(); },
+});
+function syncAgentProjectScope(): void {
+  const authoritative = studio.snapshot.value.authoritative;
+  const sessionId = authoritative.sessionId;
+  if (sessionId === null) {
+    void agent.setProjectScope(null);
+    return;
+  }
+  void agent.setProjectScope({
+    sessionId,
+    path: authoritative.projectPath,
+    graphRevision: authoritative.revision?.graphRevision ?? 0,
+  });
+}
+async function onAgentProjectSaved(path: string): Promise<void> {
+  const authoritative = studio.snapshot.value.authoritative;
+  if (authoritative.sessionId === null) return;
+  await agent.saveProjectHistory(path);
+  if (agent.historyError.value !== null) {
+    setStatusNote(`历史保存失败：${agent.historyError.value}（工程已保存，可在 Agent 面板重试）`);
+  }
+}
+watch(() => studio.snapshot.value.authoritative.revision?.graphRevision, (value) => {
+  if (typeof value === "number") agent.updateGraphRevision(value);
+});
+watch(() => agent.soundDraft.value, (draft) => {
+  if (draft?.code) scriptViewSource.value = "agent";
+  else if (scriptViewSource.value === "agent") scriptViewSource.value = "graph";
+});
 const agentMode = computed<AgentMode>(() => agent.mode.value);
 
 // Keep recent list synced when authoritative projectPath updates
@@ -809,7 +844,7 @@ function onBottomTabSelect(id: string): void {
           :agent-phase="snapshot.animation.agentPhase"
           :aura-origin="auraOrigin"
           :agent-button-status="agentButtonStatus"
-          :agent-generated-script="''"
+          :agent-generated-script="agent.soundDraft.value?.code ?? ''"
           :t="t"
           :module-label="moduleLabel"
           :module-definition-for="moduleDefinitionFor"

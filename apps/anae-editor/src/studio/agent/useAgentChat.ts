@@ -14,6 +14,7 @@ import {
   createAneApiClient,
   type AneApiClient,
   type AgentCapabilities,
+  type AgentConversationMessage,
   type AgentConnectionTestInput,
   type AgentConnectionTestResult,
   type AgentConversation,
@@ -23,6 +24,13 @@ import {
   type AgentProfileInput,
   type AgentProviderPreset,
   type AgentSettingsStatus,
+  type AgentDraftApplied,
+  type AgentDraftCreated,
+  type AgentSoundDraft,
+  type ProjectHistoryBundle,
+  type ProjectHistoryConversation,
+  type ProjectHistoryMessage,
+  type ProjectHistoryStatus,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import type { AgentVisualPhase } from "../store/projectStore.ts";
 import {
@@ -48,6 +56,8 @@ const LEGACY_SETTINGS_KEY = "anae.agentSettings";
 export interface AgentChatOptions {
   readonly client?: AneApiClient;
   readonly onPhase?: (phase: AgentVisualPhase) => void;
+  /** M3-02c: the authoritative project accepted a confirmed draft. */
+  readonly onDraftApplied?: (applied: AgentDraftApplied) => void;
 }
 
 export interface AgentSendInput {
@@ -119,6 +129,36 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   const initialized = ref(false);
   const mode = ref<AgentWorkMode>(loadWorkMode());
   const lastSend = ref<AgentSendInput | null>(null);
+  // M3-02b/02c: project-scoped creative history and the pending sound draft.
+  const project = ref<{ sessionId: string; path: string | null; graphRevision: number } | null>(null);
+  const historyConversations = ref<readonly ProjectHistoryConversation[]>([]);
+  const historyStatus = ref<ProjectHistoryStatus | null>(null);
+  const historyLoading = ref(false);
+  const historySaving = ref(false);
+  const historyError = ref<string | null>(null);
+  const soundDraft = ref<AgentSoundDraft | null>(null);
+  const draftArchive = ref<readonly AgentSoundDraft[]>([]);
+  const runArchive = ref<readonly ProjectHistoryBundle["runs"][number][]>([]);
+  const draftEvents = ref<readonly { type: string; at: string; payload: Readonly<Record<string, unknown>> }[]>([]);
+  const drafting = ref(false);
+  const draftTaskId = ref<string | null>(null);
+  const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation" | "building" | "completed" | "failed" | "cancelled">("idle");
+  const draftTaskLabel = ref("");
+  const draftTaskStartedAt = ref<number | null>(null);
+  const draftElapsed = ref(0);
+  const draftError = ref<{
+    message: string;
+    diagnostics: readonly Readonly<Record<string, unknown>>[];
+    operations: readonly Readonly<Record<string, unknown>>[];
+    instruction: string;
+  } | null>(null);
+  // Unified entry: the model chooses chat / project question / draft.
+  const routing = ref(false);
+  const lastRouteAction = ref<"chat" | "project" | "draft" | null>(null);
+  let scopeEpoch = 0;
+  let draftStreamController: AbortController | null = null;
+  let draftTimer: ReturnType<typeof setInterval> | null = null;
+  let historySaveToken = 0;
 
   const turns = computed<readonly AgentTurn[]>(() =>
     conversation.value === null ? [] : groupTurns(conversation.value.messages));
@@ -234,33 +274,10 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     }
   }
 
-  async function createConversation(): Promise<void> {
-    const created = await client.createAgentConversation();
-    conversation.value = created;
-    writeStorage(CONVERSATION_KEY, created.id);
-  }
-
-  async function restoreConversation(): Promise<void> {
-    const stored = readStorage(CONVERSATION_KEY);
-    if (stored === null) {
-      await createConversation();
-      return;
-    }
-    try {
-      conversation.value = await client.getAgentConversation(stored);
-    } catch (error) {
-      if (error instanceof AneApiError && error.status === 404) {
-        // The service restarted: the old in-memory conversation is gone. Start
-        // a new one instead of pretending the history still exists.
-        await createConversation();
-        return;
-      }
-      throw error;
-    }
-  }
-
   async function initialize(): Promise<void> {
     if (initialized.value) return;
+    // Discard the former cross-project pointer, keeping model settings and mode.
+    writeStorage(CONVERSATION_KEY, null);
     loading.value = true;
     try {
       const [catalog, status] = await Promise.all([
@@ -272,7 +289,6 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       capabilityNote.value = catalog.capabilityNote;
       settings.value = status;
       await refreshCapabilities();
-      await restoreConversation();
       agentError.value = null;
     } catch (error) {
       agentError.value = errorFrom(error);
@@ -283,23 +299,592 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     }
   }
 
-  async function newConversation(): Promise<void> {
+  function archiveCurrentConversation(): void {
+    const current = conversation.value;
+    if (current === null || current.messages.length === 0) return;
+    const archived = conversationAsHistory(current);
+    const rest = historyConversations.value.filter((item) => item.id !== archived.id);
+    historyConversations.value = [archived, ...rest];
+  }
+
+  function newConversation(): void {
+    archiveCurrentConversation();
+    const previous = run.value;
     generation += 1;
     abortStream();
     stopClock();
     cancelIdleTimer();
+    conversation.value = null;
     run.value = createAgentRunView();
     emitPhase("idle");
     agentError.value = null;
     lastSend.value = null;
-    try {
-      await createConversation();
-    } catch (error) {
-      agentError.value = errorFrom(error);
+    if (draftTaskId.value !== null && project.value !== null) {
+      void client.cancelSoundDraftTask(project.value.sessionId, draftTaskId.value)
+        .catch(() => undefined);
+    }
+    resetDraftState();
+    if (previous.runId !== null && isWorking(previous.phase)) {
+      void client.cancelAgentRun(previous.runId).catch(() => undefined);
     }
   }
 
-  async function send(input: AgentSendInput): Promise<boolean> {
+  // -- M3-02b: project-scoped creative history -------------------------
+
+  function usageToHistory(usage: AgentConversationMessage["usage"]):
+    Readonly<Record<string, number | null>> | null {
+    if (usage === null || usage === undefined) return null;
+    return {
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+      totalTokens: usage.total_tokens,
+    };
+  }
+
+  function usageFromHistory(usage: ProjectHistoryBundle["runs"][number]["usage"]):
+    AgentConversationMessage["usage"] {
+    if (usage === null || usage === undefined) return null;
+    return {
+      input_tokens: usage.inputTokens ?? null,
+      output_tokens: usage.outputTokens ?? null,
+      total_tokens: usage.totalTokens ?? null,
+      reported: true,
+      synthetic: false,
+    };
+  }
+
+  function messageAsHistory(message: AgentConversationMessage): ProjectHistoryMessage {
+    const status = message.status === "cancelled" || message.status === "failed"
+      ? message.status : "completed";
+    return {
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      createdAt: message.createdAt,
+      status,
+      runId: message.runId,
+      model: message.model,
+      provider: message.provider,
+      usage: usageToHistory(message.usage),
+      attachments: message.attachments,
+      ...(message.draft ? { draft: message.draft } : {}),
+    };
+  }
+
+  function conversationAsHistory(value: AgentConversation): ProjectHistoryConversation {
+    return {
+      id: value.id,
+      title: value.title,
+      createdAt: value.createdAt,
+      updatedAt: value.updatedAt,
+      messages: value.messages.map(messageAsHistory),
+    };
+  }
+
+  function draftAsHistory(archived: AgentSoundDraft): ProjectHistoryBundle["drafts"][number] {
+    return {
+      draftId: archived.draftId,
+      conversationId: archived.conversationId ?? `conv-${archived.draftId}`,
+      baseGraphRevision: archived.baseGraphRevision,
+      status: archived.status,
+      createdAt: archived.createdAt,
+      summary: archived.summary,
+      operationCount: archived.operationCount,
+      code: archived.code,
+      diagnostics: [],
+      instruction: archived.instruction,
+      operations: archived.operations,
+      draftGraphRevision: archived.draftGraphRevision,
+      model: archived.model,
+      provider: archived.provider,
+      usage: usageToHistory(archived.usage),
+      latencyMs: archived.latencyMs,
+    };
+  }
+
+  function draftFromHistory(record: ProjectHistoryBundle["drafts"][number]): AgentSoundDraft {
+    return {
+      draftId: record.draftId,
+      conversationId: record.conversationId,
+      instruction: record.instruction ?? "",
+      summary: record.summary ?? "",
+      operations: record.operations ?? [],
+      operationCount: record.operationCount,
+      code: record.code ?? null,
+      diff: null,
+      baseGraphRevision: record.baseGraphRevision,
+      draftGraphRevision: record.draftGraphRevision ?? null,
+      model: record.model ?? null,
+      provider: record.provider ?? null,
+      usage: usageFromHistory(record.usage),
+      latencyMs: record.latencyMs ?? null,
+      createdAt: record.createdAt,
+      status: record.status,
+    };
+  }
+
+  function buildHistoryBundle(path: string): ProjectHistoryBundle {
+    const current = conversation.value;
+    const conversations = [
+      ...(current !== null && current.messages.length > 0 ? [conversationAsHistory(current)] : []),
+      ...historyConversations.value.filter((item) => item.id !== current?.id),
+    ];
+    // Runs and drafts come from records captured when they really happened; the
+    // chat text is never used to reconstruct times or measurements.
+    const runs = [...runArchive.value];
+    const drafts = draftArchive.value.map(draftAsHistory);
+    return {
+      format: "anae-project-history",
+      version: 1,
+      project: {
+        key: "",
+        path,
+        fileName: path.split(/[\\/]/).pop() ?? path,
+        graphId: null,
+        createdAt: new Date().toISOString(),
+        fileSha256: null,
+      },
+      savedAt: new Date().toISOString(),
+      conversations,
+      runs,
+      drafts,
+      checkpoints: [],
+    };
+  }
+
+  function isCurrentScope(epoch: number,
+                          scope: { sessionId: string; path: string | null }): boolean {
+    return epoch === scopeEpoch && project.value !== null
+      && project.value.sessionId === scope.sessionId
+      && project.value.path === scope.path;
+  }
+
+  function stopDraftTimer(): void {
+    if (draftTimer !== null) {
+      clearInterval(draftTimer);
+      draftTimer = null;
+    }
+  }
+
+  function cancelDraftStream(): void {
+    if (draftStreamController !== null) {
+      draftStreamController.abort();
+      draftStreamController = null;
+    }
+    stopDraftTimer();
+  }
+
+  function resetDraftState(): void {
+    cancelDraftStream();
+    soundDraft.value = null;
+    draftArchive.value = [];
+    runArchive.value = [];
+    draftEvents.value = [];
+    draftError.value = null;
+    draftTaskId.value = null;
+    draftTaskPhase.value = "idle";
+    draftTaskLabel.value = "";
+    draftTaskStartedAt.value = null;
+    draftElapsed.value = 0;
+    drafting.value = false;
+  }
+
+  function resetAgentTemporaryState(): void {
+    generation += 1;
+    abortStream();
+    resetDraftState();
+    conversation.value = null;
+    historyConversations.value = [];
+    historyStatus.value = null;
+    historyLoading.value = false;
+    historySaving.value = false;
+    historyError.value = null;
+    run.value = createAgentRunView();
+    agentError.value = null;
+    testResult.value = null;
+    lastSend.value = null;
+    emitPhase("idle");
+  }
+
+  async function importConversation(payload: ProjectHistoryConversation,
+                                    epoch: number,
+                                    scope: { sessionId: string; path: string | null }): Promise<boolean> {
+    const imported = await client.importAgentConversation(payload);
+    if (!isCurrentScope(epoch, scope)) return false;
+    conversation.value = imported;
+    run.value = createAgentRunView();
+    emitPhase("idle");
+    agentError.value = null;
+    return true;
+  }
+
+  async function loadProjectHistory(epoch: number,
+                                    scope: { sessionId: string; path: string | null }): Promise<void> {
+    if (!isCurrentScope(epoch, scope) || scope.path === null) return;
+    historyLoading.value = true;
+    try {
+      const snapshot = await client.projectHistory(scope.sessionId);
+      if (!isCurrentScope(epoch, scope)) return;
+      historyStatus.value = snapshot.status;
+      if (snapshot.status.state !== "ok") {
+        conversation.value = null;
+        return;
+      }
+      historyConversations.value = snapshot.bundle.conversations;
+      runArchive.value = snapshot.bundle.runs;
+      draftArchive.value = snapshot.bundle.drafts.map(draftFromHistory);
+      const latest = snapshot.bundle.conversations[0];
+      if (latest === undefined) {
+        conversation.value = null;
+        return;
+      }
+      const imported = await importConversation(latest, epoch, scope);
+      if (!imported || !isCurrentScope(epoch, scope)) return;
+      historyConversations.value = snapshot.bundle.conversations.filter(
+        (item) => item.id !== latest.id);
+    } catch (error) {
+      if (!isCurrentScope(epoch, scope)) return;
+      historyStatus.value = { state: "invalid", message: errorFrom(error).message, savedAt: null };
+      conversation.value = null;
+    } finally {
+      if (isCurrentScope(epoch, scope)) historyLoading.value = false;
+    }
+  }
+
+  async function setProjectScope(next: { sessionId: string; path: string | null;
+                                          graphRevision: number } | null): Promise<void> {
+    const changed = project.value?.sessionId !== next?.sessionId
+      || project.value?.path !== next?.path;
+    if (!changed) {
+      project.value = next;
+      return;
+    }
+    const previousScope = project.value;
+    const previousTask = draftTaskId.value;
+    scopeEpoch += 1;
+    const epoch = scopeEpoch;
+    project.value = next;
+    if (previousTask !== null && previousScope !== null) {
+      void client.cancelSoundDraftTask(previousScope.sessionId, previousTask)
+        .catch(() => undefined);
+    }
+    resetAgentTemporaryState();
+    if (next !== null && next.path !== null) {
+      await loadProjectHistory(epoch, next);
+    }
+  }
+
+  function updateGraphRevision(graphRevision: number): void {
+    if (project.value !== null) project.value = { ...project.value, graphRevision };
+  }
+
+  async function saveProjectHistory(path: string): Promise<boolean> {
+    const scope = project.value;
+    if (scope === null) {
+      historyError.value = "project scope is not bound";
+      return false;
+    }
+    const epoch = scopeEpoch;
+    const token = ++historySaveToken;
+    const expectedSavedAt = historyStatus.value?.savedAt ?? null;
+    const bundle = buildHistoryBundle(path);
+    historySaving.value = true;
+    historyError.value = null;
+    try {
+      const saved = await client.saveProjectHistory(scope.sessionId, bundle, expectedSavedAt);
+      if (!isCurrentScope(epoch, scope) || token !== historySaveToken) return false;
+      historyStatus.value = { state: "ok",
+        message: `saved ${saved.conversations} conversation(s)`,
+        savedAt: saved.savedAt };
+      return true;
+    } catch (error) {
+      if (!isCurrentScope(epoch, scope) || token !== historySaveToken) return false;
+      historyError.value = errorFrom(error).message;
+      historyStatus.value = { state: "invalid", message: historyError.value, savedAt: null };
+      return false;
+    } finally {
+      if (isCurrentScope(epoch, scope) && token === historySaveToken) {
+        historySaving.value = false;
+      }
+    }
+  }
+
+  async function clearProjectHistory(): Promise<boolean> {
+    const scope = project.value;
+    if (scope === null) return false;
+    const epoch = scopeEpoch;
+    historySaving.value = true;
+    historyError.value = null;
+    try {
+      await client.clearProjectHistory(scope.sessionId);
+      if (!isCurrentScope(epoch, scope)) return false;
+      historyConversations.value = [];
+      historyStatus.value = { state: "missing", message: "history cleared", savedAt: null };
+      resetDraftState();
+      conversation.value = null;
+      run.value = createAgentRunView();
+      emitPhase("idle");
+      return true;
+    } catch (error) {
+      if (!isCurrentScope(epoch, scope)) return false;
+      historyError.value = errorFrom(error).message;
+      return false;
+    } finally {
+      if (isCurrentScope(epoch, scope)) historySaving.value = false;
+    }
+  }
+
+  async function openHistoryConversation(id: string): Promise<void> {
+    const scope = project.value;
+    if (scope === null) return;
+    const epoch = scopeEpoch;
+    const saved = historyConversations.value.find((item) => item.id === id);
+    if (saved === undefined) return;
+    archiveCurrentConversation();
+    historyConversations.value = historyConversations.value.filter((item) => item.id !== id);
+    resetDraftState();
+    await importConversation(saved, epoch, scope);
+  }
+
+  // -- M3-02c: SDK-programming drafts ----------------------------------
+
+  function draftPhaseFor(eventType: string, stage: unknown):
+    typeof draftTaskPhase.value {
+    if (stage === "context") return "context";
+    if (stage === "model") return "model";
+    if (stage === "validation") return "validation";
+    if (stage === "building") return "building";
+    if (eventType === "draft.created") return "building";
+    if (eventType === "draft.completed") return "completed";
+    if (eventType === "draft.cancelled") return "cancelled";
+    if (eventType === "draft.failed") return "failed";
+    return "starting";
+  }
+
+  function applyDraftTaskEvent(event: {
+    type: string; timestamp: string; payload: Readonly<Record<string, unknown>>;
+  }, epoch: number, scope: { sessionId: string; path: string | null }): void {
+    if (!isCurrentScope(epoch, scope)) return;
+    draftEvents.value = [...draftEvents.value.slice(-39),
+      { type: event.type, at: event.timestamp, payload: event.payload }];
+    const stage = event.payload["stage"];
+    draftTaskPhase.value = draftPhaseFor(event.type, stage);
+    if (typeof event.payload["label"] === "string") {
+      draftTaskLabel.value = event.payload["label"];
+    }
+    if (event.type === "draft.created") {
+      const draft = event.payload["draft"] as AgentSoundDraft | undefined;
+      if (draft !== undefined) {
+        soundDraft.value = draft;
+        draftArchive.value = [draft,
+          ...draftArchive.value.filter((item) => item.draftId !== draft.draftId)];
+      }
+      const conversationPayload = event.payload["conversation"] as AgentConversation | undefined;
+      if (conversationPayload) conversation.value = conversationPayload;
+    }
+    if (event.type === "validation.failed" || event.type === "draft.failed") {
+      const error = (event.payload["error"] ?? {}) as Readonly<Record<string, unknown>>;
+      const diagnostics = (event.payload["diagnostics"] ?? []) as readonly Readonly<Record<string, unknown>>[];
+      const operations = (event.payload["operations"] ?? []) as readonly Readonly<Record<string, unknown>>[];
+      draftError.value = {
+        message: typeof error["message"] === "string" ? error["message"] : "草稿没有通过校验。",
+        diagnostics,
+        operations,
+        instruction: lastSend.value?.text ?? "",
+      };
+      if (typeof error["code"] === "string") {
+        agentError.value = { code: error["code"],
+                            message: typeof error["message"] === "string" ? error["message"] : "草稿失败。" };
+      }
+      drafting.value = false;
+      stopDraftTimer();
+    }
+    if (event.type === "draft.completed" || event.type === "draft.cancelled") {
+      drafting.value = false;
+      stopDraftTimer();
+    }
+  }
+
+  async function startDraft(instruction: string, repair: {
+    diagnostics: readonly Readonly<Record<string, unknown>>[];
+    operations: readonly Readonly<Record<string, unknown>>[];
+    instruction: string;
+  } | null): Promise<boolean> {
+    const text = instruction.trim();
+    if (text === "" || drafting.value || working.value) return false;
+    const scope = project.value;
+    if (scope === null) {
+      agentError.value = { code: "NO_PROJECT", message: "请先打开或新建一个工程。" };
+      return false;
+    }
+    if (!configured.value) {
+      agentError.value = {
+        code: "PROVIDER_NOT_CONFIGURED",
+        message: "尚未配置模型。请在「模型设置」中新建配置并测试连接。",
+      };
+      return false;
+    }
+    const epoch = scopeEpoch;
+    drafting.value = true;
+    agentError.value = null;
+    draftError.value = null;
+    soundDraft.value = null;
+    draftEvents.value = [];
+    draftTaskPhase.value = "starting";
+    draftTaskLabel.value = "准备工程上下文";
+    draftTaskStartedAt.value = Date.now();
+    draftElapsed.value = 0;
+    stopDraftTimer();
+    draftTimer = setInterval(() => {
+      if (epoch !== scopeEpoch) return;
+      draftElapsed.value = Math.max(0, Math.round((Date.now() - (draftTaskStartedAt.value ?? Date.now())) / 1000));
+    }, 200);
+    try {
+      let conversationId = conversation.value?.id;
+      if (conversationId === undefined) {
+        const created = await client.createAgentConversation(text.slice(0, 60));
+        if (epoch !== scopeEpoch) return false;
+        conversation.value = created;
+        conversationId = created.id;
+      }
+      const started = await client.startSoundDraftTask(scope.sessionId, {
+        instruction: text,
+        conversationId,
+        expectedGraphRevision: scope.graphRevision,
+        ...(repair !== null
+          ? { repairDiagnostics: repair.diagnostics, repairOperations: repair.operations }
+          : {}),
+      });
+      if (epoch !== scopeEpoch) {
+        void client.cancelSoundDraftTask(started.sessionId, started.taskId).catch(() => undefined);
+        return false;
+      }
+      draftTaskId.value = started.taskId;
+      draftTaskPhase.value = "context";
+      draftTaskLabel.value = "读取真实模块目录与工程";
+      lastSend.value = { text };
+      const controller = new AbortController();
+      draftStreamController = controller;
+      await client.streamSoundDraftTask(started.taskId, scope.sessionId, {
+        signal: controller.signal,
+        onEvent: (event) => applyDraftTaskEvent(event, epoch, scope),
+      });
+      if (epoch !== scopeEpoch) return false;
+      const phaseAfterStream: string = draftTaskPhase.value;
+      if (phaseAfterStream !== "failed" && phaseAfterStream !== "cancelled") {
+        draftTaskPhase.value = "completed";
+        drafting.value = false;
+        stopDraftTimer();
+      }
+      return draftTaskPhase.value === "completed" || soundDraft.value !== null;
+    } catch (error) {
+      if (epoch !== scopeEpoch) return false;
+      if (error instanceof DOMException && error.name === "AbortError") return false;
+      const failure = errorFrom(error);
+      agentError.value = failure;
+      draftError.value = {
+        message: failure.message,
+        diagnostics: [],
+        operations: [],
+        instruction: text,
+      };
+      draftTaskPhase.value = "failed";
+      drafting.value = false;
+      stopDraftTimer();
+      return false;
+    } finally {
+      if (epoch === scopeEpoch) {
+        draftStreamController = null;
+        const phaseAtFinally: string = draftTaskPhase.value;
+        if (phaseAtFinally === "failed" || phaseAtFinally === "cancelled") {
+          drafting.value = false;
+          stopDraftTimer();
+        }
+      }
+    }
+  }
+
+  async function generateSoundDraft(instruction: string): Promise<boolean> {
+    return startDraft(instruction, null);
+  }
+
+  async function regenerateDraft(): Promise<boolean> {
+    const failure = draftError.value;
+    if (failure === null) return false;
+    return startDraft(failure.instruction, failure);
+  }
+
+  async function cancelDraftTask(): Promise<boolean> {
+    const taskId = draftTaskId.value;
+    const scope = project.value;
+    if (taskId === null || scope === null) return false;
+    try {
+      await client.cancelSoundDraftTask(scope.sessionId, taskId);
+    } catch {
+      // The stream's cancelled event is authoritative; ignore the HTTP result.
+    }
+    draftTaskPhase.value = "cancelled";
+    draftTaskLabel.value = "已取消";
+    drafting.value = false;
+    stopDraftTimer();
+    draftStreamController?.abort();
+    draftStreamController = null;
+    return true;
+  }
+
+  async function applySoundDraft(): Promise<boolean> {
+    const draft = soundDraft.value;
+    const scope = project.value;
+    if (draft === null || scope === null) return false;
+    const epoch = scopeEpoch;
+    drafting.value = true;
+    try {
+      const applied = await client.applySoundDraft(scope.sessionId, draft.draftId, {
+        expectedGraphRevision: draft.baseGraphRevision ?? scope.graphRevision,
+      });
+      if (epoch !== scopeEpoch) return false;
+      soundDraft.value = { ...draft, status: "applied" };
+      draftArchive.value = draftArchive.value.map((item) =>
+        item.draftId === draft.draftId ? { ...item, status: "applied" } : item);
+      options.onDraftApplied?.(applied);
+      await refreshConversationQuietly();
+      return true;
+    } catch (error) {
+      if (epoch !== scopeEpoch) return false;
+      const failure = errorFrom(error);
+      agentError.value = failure;
+      if (failure.code === "REVISION_CONFLICT") {
+        draftArchive.value = draftArchive.value.map((item) =>
+          item.draftId === draft.draftId ? { ...item, status: "expired" } : item);
+        soundDraft.value = { ...draft, status: "expired" };
+      }
+      return false;
+    } finally {
+      if (epoch === scopeEpoch) drafting.value = false;
+    }
+  }
+
+  async function discardSoundDraft(): Promise<boolean> {
+    const draft = soundDraft.value;
+    const scope = project.value;
+    if (draft === null || scope === null) return false;
+    const epoch = scopeEpoch;
+    try {
+      await client.discardSoundDraft(scope.sessionId, draft.draftId);
+      if (epoch !== scopeEpoch) return false;
+      soundDraft.value = null;
+      draftArchive.value = draftArchive.value.map((item) =>
+        item.draftId === draft.draftId ? { ...item, status: "discarded" } : item);
+      draftEvents.value = [];
+      return true;
+    } catch (error) {
+      if (epoch !== scopeEpoch) return false;
+      agentError.value = errorFrom(error);
+      return false;
+    }
+  }
+
+  async function sendChat(input: AgentSendInput, context?: string): Promise<boolean> {
     const text = input.text.trim();
     if (text === "" || working.value) return false;
     if (!configured.value) {
@@ -324,13 +909,18 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     startClock();
     emitPhase("activating");
     try {
-      if (conversation.value === null) await createConversation();
+      if (conversation.value === null) {
+        const created = await client.createAgentConversation();
+        if (myGeneration !== generation) return false;
+        conversation.value = created;
+      }
       const current = conversation.value;
       if (current === null) throw new Error("conversation unavailable");
       const started = await client.sendAgentMessage(current.id, {
         text,
         attachments: (input.attachments ?? []).map((item) => ({ kind: item.kind, name: item.name })),
         ...(input.thinking === undefined ? {} : { thinking: input.thinking }),
+        ...(context === undefined || context === "" ? {} : { context }),
       });
       if (myGeneration !== generation) {
         // A stop or a newer send won the race; cancel the run we just created so
@@ -344,11 +934,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         model: started.model,
         provider: started.providerId,
       };
-      await refreshConversationQuietly();
-      if (myGeneration !== generation) {
-        void client.cancelAgentRun(started.runId).catch(() => undefined);
-        return false;
-      }
+      // The live turn owns this prompt until finalizeRun refreshes history.
       streamController = new AbortController();
       const controller = streamController;
       await client.streamAgentRun(started.runId, {
@@ -389,6 +975,65 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     }
   }
 
+  /**
+   * Unified Agent entry. One model call (the router) understands the intent;
+   * ordinary chat streams as before, "project" answers carry a read-only
+   * project snapshot, and "draft" starts the SDK programming task. The host
+   * never decides from keywords and a broken router reply only falls back to chat.
+   */
+  async function send(input: AgentSendInput): Promise<boolean> {
+    const text = input.text.trim();
+    if (text === "" || working.value || drafting.value || routing.value) return false;
+    const scope = project.value;
+    if (scope === null) {
+      agentError.value = { code: "NO_PROJECT", message: "请先打开或新建一个工程。" };
+      return false;
+    }
+    if (!configured.value) {
+      agentError.value = {
+        code: "PROVIDER_NOT_CONFIGURED",
+        message: "尚未配置模型。请在「模型设置」中新建配置并测试连接。",
+      };
+      return false;
+    }
+    // Chat attachments keep their existing chat path; the sound draft tool has
+    // no attachment capability yet.
+    if ((input.attachments?.length ?? 0) > 0) {
+      return sendChat(input);
+    }
+    const epoch = scopeEpoch;
+    routing.value = true;
+    agentError.value = null;
+    try {
+      let conversationId = conversation.value?.id;
+      if (conversationId === undefined) {
+        const created = await client.createAgentConversation(text.slice(0, 60));
+        if (epoch !== scopeEpoch) return false;
+        conversation.value = created;
+        conversationId = created.id;
+      }
+      const route = await client.routeAgentMessage(scope.sessionId, {
+        text,
+        conversationId,
+      });
+      if (epoch !== scopeEpoch) return false;
+      lastRouteAction.value = route.action;
+      routing.value = false;
+      if (route.action === "draft") {
+        return await startDraft(route.instruction || text, null);
+      }
+      return await sendChat({ ...input, text }, route.context);
+    } catch (error) {
+      if (epoch !== scopeEpoch) return false;
+      // A router failure must not block ordinary conversation: fall back to the
+      // chat path, which surfaces its own honest provider error if needed.
+      routing.value = false;
+      return await sendChat(input);
+    } finally {
+      if (epoch === scopeEpoch) routing.value = false;
+    }
+  }
+
   async function finalizeRun(myGeneration: number): Promise<void> {
     const current = run.value;
     stopClock();
@@ -412,16 +1057,39 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       ...run.value,
       phase: current.phase === "completed" ? "completed" : current.phase,
     };
+    // Persist only genuinely observed run metadata (never a rebuilt time).
+    if (current.runId !== null && current.startedAt > 0
+        && !runArchive.value.some((item) => item.runId === current.runId)) {
+      const status = current.phase === "completed" ? "completed"
+        : current.phase === "cancelled" ? "cancelled" : "failed";
+      const started = new Date(current.startedAt).toISOString();
+      const finished = new Date(current.finishedAt ?? Date.now()).toISOString();
+      runArchive.value = [{
+        runId: current.runId,
+        conversationId: conversation.value?.id ?? "",
+        status,
+        providerId: current.provider ?? "",
+        model: current.model ?? "",
+        startedAt: started,
+        finishedAt: finished,
+        latencyMs: current.latencyMs,
+        firstTokenMs: current.firstTokenMs,
+        usage: usageToHistory(current.usage),
+        errorCode: current.error?.code ?? null,
+      }, ...runArchive.value].slice(0, 200);
+    }
   }
 
   async function cancel(): Promise<void> {
     if (!working.value) return;
     const current = run.value;
+    const cancelling = generation;
     try {
       if (current.runId !== null) await client.cancelAgentRun(current.runId);
     } catch {
       // The SSE stream still ends with agent.cancelled; ignore the HTTP result.
     }
+    if (cancelling !== generation || !working.value) return;
     generation += 1;
     abortStream();
     stopClock();
@@ -584,6 +1252,25 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     modelsLoading,
     elapsed,
     mode,
+    project,
+    historyConversations,
+    historyStatus,
+    historyLoading,
+    historySaving,
+    historyError,
+    soundDraft,
+    draftArchive,
+    runArchive,
+    draftEvents,
+    drafting,
+    draftTaskId,
+    draftTaskPhase,
+    draftTaskLabel,
+    draftTaskStartedAt,
+    draftElapsed,
+    draftError,
+    routing,
+    lastRouteAction,
     // actions
     initialize,
     refreshSettings,
@@ -603,6 +1290,16 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     clearError,
     clearTestResult,
     lastSend,
+    setProjectScope,
+    updateGraphRevision,
+    saveProjectHistory,
+    clearProjectHistory,
+    openHistoryConversation,
+    generateSoundDraft,
+    regenerateDraft,
+    cancelDraftTask,
+    applySoundDraft,
+    discardSoundDraft,
   };
 }
 

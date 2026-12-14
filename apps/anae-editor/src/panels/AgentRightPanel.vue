@@ -19,6 +19,9 @@ import {
 } from "../studio/agent/chat-model.ts";
 import { formatAttachmentSize, type AgentAttachment } from "../studio/agent/types.ts";
 import type { AgentChat } from "../studio/agent/useAgentChat.ts";
+import AgentAnswer from "./AgentAnswer.vue";
+import AgentDraftCard from "./AgentDraftCard.vue";
+import MarkdownText from "./MarkdownText.vue";
 import ModelSettingsPanel from "./ModelSettingsPanel.vue";
 
 export type RightAgentTab = "thinking" | "model";
@@ -63,6 +66,9 @@ const pendingAttachments = computed<readonly AgentAttachment[]>(() => {
 
 const streamingText = computed(() => (working.value ? run.value.text : ""));
 const streamingReasoning = computed(() => (working.value ? run.value.reasoning : ""));
+
+const stages = ["agent.stepContext", "agent.stepRequest", "agent.stepStream"] as const;
+const stage = computed(() => streamingText.value ? 2 : run.value.phase === "requesting" ? 1 : 0);
 
 const errorText = computed(() => {
   const error = props.agent.agentError.value;
@@ -124,6 +130,71 @@ async function newConversation(): Promise<void> {
 function openModelTab(): void {
   emit("update:activeTab", "model");
 }
+
+const historyOpen = ref(false);
+const savedConversations = computed(() => props.agent.historyConversations.value);
+const historyState = computed(() => props.agent.historyStatus.value?.state ?? "unsaved");
+
+async function restoreConversation(id: string): Promise<void> {
+  await props.agent.openHistoryConversation(id);
+  historyOpen.value = false;
+  await nextTick();
+  scrollToBottom("auto");
+}
+
+async function clearHistory(): Promise<void> {
+  if (!window.confirm(props.t("agent.historyClearConfirm"))) return;
+  await props.agent.clearProjectHistory();
+  historyOpen.value = false;
+  await nextTick();
+  scrollToBottom("auto");
+}
+
+function applyDraft(): void {
+  void props.agent.applySoundDraft();
+}
+
+function discardDraft(): void {
+  void props.agent.discardSoundDraft();
+}
+const draftStages = [
+  "agent.draftStageContext",
+  "agent.draftStageModel",
+  "agent.draftStageValidation",
+  "agent.draftStageBuilding",
+] as const;
+const draftElapsed = computed(() => Math.max(0, props.agent.draftElapsed.value));
+const draftStageIndex = computed(() => {
+  const phase = props.agent.draftTaskPhase.value;
+  if (phase === "starting") return 0;
+  if (phase === "context") return 0;
+  if (phase === "model") return 1;
+  if (phase === "validation") return 2;
+  if (phase === "building") return 3;
+  return 3;
+});
+const draftDiagnostics = computed(() =>
+  (props.agent.draftError.value?.diagnostics ?? []).filter(
+    (item): item is Readonly<Record<string, unknown>> & {
+      nodeId?: string;
+      parameterId?: string;
+      value?: unknown;
+      allowedRange?: { minimum?: number; maximum?: number };
+      unit?: string;
+      message?: string;
+      suggestion?: string;
+    } => typeof item === "object" && item !== null,
+  ));
+function cancelDraft(): void {
+  void props.agent.cancelDraftTask();
+}
+function regenerateDraft(): void {
+  void props.agent.regenerateDraft();
+}
+function retryHistory(): void {
+  const path = props.agent.project.value?.path;
+  if (path) void props.agent.saveProjectHistory(path);
+}
 </script>
 
 <template>
@@ -155,6 +226,43 @@ function openModelTab(): void {
       <div v-if="activeTab === 'thinking'" ref="scrollBox" class="thinking-stream" @scroll="onScroll">
         <div v-if="mode === 'manual'" class="manual-banner">{{ t("agent.manualNotice") }}</div>
 
+        <div class="agent-toolbar-row">
+          <span v-if="agent.routing.value" class="route-status" role="status">
+            {{ t("agent.agentRouting") }}
+          </span>
+          <button type="button" class="history-toggle" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+            {{ t("agent.historyToggle") }}
+          </button>
+        </div>
+
+        <div v-if="historyOpen" class="history-panel">
+          <p v-if="savedConversations.length === 0" class="history-empty">{{ t("agent.historyEmpty") }}</p>
+          <button
+            v-for="item in savedConversations"
+            :key="item.id"
+            type="button"
+            class="history-item"
+            @click="restoreConversation(item.id)"
+          >
+            <span>{{ item.title || t("agent.historyUntitled") }}</span>
+            <small>{{ item.messages.length }} · {{ item.updatedAt.slice(0, 16).replace("T", " ") }}</small>
+          </button>
+          <button type="button" class="mini-btn danger" :disabled="agent.historySaving.value" @click="clearHistory">
+            {{ t("agent.historyClear") }}
+          </button>
+          <p v-if="agent.historyError.value" class="history-error">{{ agent.historyError.value }}</p>
+          <button
+            v-if="agent.historyError.value && agent.project.value?.path"
+            type="button"
+            class="mini-btn"
+            :disabled="agent.historySaving.value"
+            @click="retryHistory"
+          >
+            {{ t("agent.historyRetry") }}
+          </button>
+          <p v-else-if="historyState === 'invalid'" class="history-error">{{ t("agent.historyCorrupt") }}</p>
+        </div>
+
         <div v-if="!configured && settingsReady" class="config-banner" role="status">
           <strong>{{ t("agent.notConfiguredTitle") }}</strong>
           <p>{{ t("agent.notConfiguredHint") }}</p>
@@ -181,7 +289,7 @@ function openModelTab(): void {
                 </summary>
                 <div class="reasoning-text">{{ turn.reasoning }}</div>
               </details>
-              <div v-if="turn.reply" class="assistant-text">{{ turn.reply }}</div>
+              <AgentAnswer v-if="turn.reply" :text="turn.reply" :complete="turn.status === 'completed'" />
               <div v-else class="assistant-empty">{{ t("agent.emptyReply") }}</div>
               <div class="assistant-meta">
                 <span v-if="statusLabel(turn)" class="meta-warn">{{ statusLabel(turn) }}</span>
@@ -191,6 +299,64 @@ function openModelTab(): void {
               <div v-if="turn.error" class="turn-error">{{ turn.error.message }}</div>
             </div>
           </div>
+        </div>
+
+        <div v-if="agent.drafting.value" class="draft-progress-card" role="status">
+          <div class="draft-progress-head">
+            <strong>{{ t("agent.draftProgressTitle") }}</strong>
+            <span class="draft-elapsed">{{ draftElapsed }}s</span>
+            <button type="button" class="mini-btn stop-run" @click="cancelDraft">
+              {{ t("agent.draftCancel") }}
+            </button>
+          </div>
+          <ol class="draft-stages">
+            <li v-for="(stage, index) in draftStages" :key="stage"
+                :class="{ lit: index <= draftStageIndex, current: index === draftStageIndex }">
+              {{ t(stage) }}
+            </li>
+          </ol>
+          <p class="draft-current">
+            {{ agent.draftTaskLabel.value || t("agent.draftGenerating") }}
+          </p>
+        </div>
+
+        <div v-if="agent.draftError.value" class="draft-error-card" role="alert">
+          <strong>{{ t("agent.draftErrorTitle") }}</strong>
+          <p>{{ agent.draftError.value.message }}</p>
+          <ul v-if="draftDiagnostics.length > 0" class="draft-diagnostics">
+            <li v-for="(diagnostic, index) in draftDiagnostics" :key="index">
+              <div class="diag-target">
+                <span v-if="diagnostic.nodeId">{{ t("agent.draftNode") }} {{ diagnostic.nodeId }}</span>
+                <span v-if="diagnostic.parameterId"> · {{ diagnostic.parameterId }}</span>
+                <span v-if="diagnostic.value !== undefined && diagnostic.value !== null">
+                  = {{ diagnostic.value }}
+                </span>
+                <span v-if="diagnostic.allowedRange">
+                  （允许 {{ diagnostic.allowedRange.minimum }}–{{ diagnostic.allowedRange.maximum }}
+                  {{ diagnostic.unit || "" }}）
+                </span>
+              </div>
+              <div>{{ diagnostic.message }}</div>
+              <div v-if="diagnostic.suggestion" class="diag-suggestion">
+                {{ t("agent.draftSuggestion") }}{{ diagnostic.suggestion }}
+              </div>
+            </li>
+          </ul>
+          <button type="button" class="mini-btn primary" :disabled="agent.drafting.value"
+                  @click="regenerateDraft">
+            {{ t("agent.draftRegenerate") }}
+          </button>
+        </div>
+
+        <div v-if="agent.soundDraft.value" class="draft-wrap">
+          <AgentDraftCard
+            :draft="agent.soundDraft.value"
+            :events="agent.draftEvents.value"
+            :busy="agent.drafting.value"
+            :t="t"
+            @apply="applyDraft"
+            @discard="discardDraft"
+          />
         </div>
 
         <div v-if="working" class="chat-turn active-turn">
@@ -209,16 +375,20 @@ function openModelTab(): void {
           </div>
           <div class="assistant-row">
             <div class="assistant-bubble streaming">
+              <div class="run-lights" role="status">
+                <span v-for="(label, i) in stages" :key="label" :title="t(label)"
+                      class="run-dot" :class="{ lit: i <= stage, current: i === stage }" aria-hidden="true"></span>
+                {{ t(stages[stage]) }}
+              </div>
               <details v-if="streamingReasoning" class="reasoning-box active">
                 <summary class="reasoning-summary">
-                  <span class="reasoning-title">{{ t(streamingText ? "agent.reasoningTitle" : "agent.reasoningActive") }}</span>
+                  <span class="reasoning-title">{{ t("agent.reasoningTitle") }}</span>
                 </summary>
                 <div class="reasoning-text">{{ streamingReasoning }}</div>
               </details>
-              <div v-if="streamingText || !streamingReasoning" class="assistant-text">
-                <template v-if="streamingText">{{ streamingText }}</template>
-                <span v-else class="thinking-placeholder">{{ t("agent.waitingFirstToken") }}</span>
-                <span v-if="streamingText" class="stream-cursor" aria-hidden="true"></span>
+              <div v-if="streamingText" class="assistant-text streaming-markdown">
+                <MarkdownText :text="streamingText" />
+                <span class="stream-cursor" aria-hidden="true"></span>
               </div>
               <div class="assistant-meta">
                 <span class="meta-item">{{ run.model ?? "—" }}</span>
@@ -437,6 +607,10 @@ function openModelTab(): void {
   word-break: break-word;
 }
 
+.run-lights { display:flex; align-items:center; gap:6px; font-size:12px; margin-bottom:8px; }
+.run-dot { width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.2; }
+.run-dot.lit { opacity:1; background:var(--accent, #16ad97); }
+.run-dot.current { box-shadow:0 0 7px var(--accent, #16ad97); margin-right:2px; }
 .reasoning-box {
   border-radius: var(--anae-radius-sm);
   border: 1px solid var(--anae-border-subtle);
@@ -601,4 +775,102 @@ function openModelTab(): void {
     opacity: 0;
   }
 }
+
+.agent-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 2px 0 6px;
+  background: linear-gradient(var(--anae-bg-panel) 70%, transparent);
+}
+
+.route-status {
+  font-size: 10px;
+  color: var(--anae-accent-primary);
+}
+
+.history-toggle {
+  margin-inline-start: auto;
+  border: 1px solid var(--anae-glass-pill-border);
+  background: var(--anae-glass-pill);
+  color: var(--anae-text-secondary);
+  border-radius: var(--anae-radius-pill);
+  font-size: 10px;
+  padding: 4px 10px;
+}
+
+.history-panel {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  margin-bottom: 6px;
+  border-radius: var(--anae-radius-md);
+  border: 1px solid var(--anae-glass-pill-border);
+  background: var(--anae-glass-pill-active);
+}
+
+.history-empty,
+.history-error {
+  margin: 0;
+  font-size: 10px;
+  color: var(--anae-text-muted);
+}
+
+.history-error { color: var(--anae-accent-danger); }
+
+.history-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: start;
+  border: 1px solid transparent;
+  border-radius: var(--anae-radius-sm);
+  background: transparent;
+  color: var(--anae-text-primary);
+  font-size: 10.5px;
+  padding: 4px 6px;
+}
+
+.history-item:hover { background: color-mix(in srgb, var(--anae-text-primary) 6%, transparent); }
+.history-item small { color: var(--anae-text-muted); white-space: nowrap; }
+
+.draft-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  color: var(--anae-text-secondary);
+  padding: 6px 2px;
+}
+
+.draft-wrap { margin-bottom: 8px; }
+
+.draft-progress-card,
+.draft-error-card {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--anae-radius-md);
+  border: 1px solid var(--anae-glass-pill-border);
+  background: var(--anae-glass-pill-active);
+}
+
+.draft-error-card { border-color: color-mix(in srgb, var(--anae-accent-danger) 45%, transparent); }
+.draft-progress-head { display: flex; align-items: center; gap: 8px; }
+.draft-elapsed { margin-inline-start: auto; font-family: var(--anae-font-mono); font-size: 10px; color: var(--anae-text-muted); }
+.draft-stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 0; font-size: 9.5px; color: var(--anae-text-muted); }
+.draft-stages li::before { content: "○ "; }
+.draft-stages li.lit { color: var(--anae-accent-primary); }
+.draft-stages li.lit::before { content: "● "; }
+.draft-stages li.current { font-weight: 600; }
+.draft-current { margin: 0; font-size: 10px; color: var(--anae-text-secondary); }
+.draft-error-card > p { margin: 0; font-size: 10.5px; line-height: 1.5; color: var(--anae-text-secondary); }
+.draft-diagnostics { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.draft-diagnostics li { font-size: 10px; line-height: 1.45; padding: 5px 6px; border-radius: var(--anae-radius-sm); background: rgba(255, 69, 58, 0.06); }
+.diag-target { color: var(--anae-text-primary); font-weight: 600; overflow-wrap: anywhere; }
+.diag-suggestion { color: var(--anae-text-muted); }
 </style>

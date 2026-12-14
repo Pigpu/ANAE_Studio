@@ -118,6 +118,10 @@ def create_agent_router(service: AgentService) -> APIRouter:
             raise AgentError("INVALID_REQUEST", "title 必须是字符串。")
         return _guard(service.create_conversation, title)
 
+    @router.post("/conversations/import")
+    def import_conversation(body: Any = Body(default=None)) -> JSONResponse:
+        return _guard(service.import_conversation, _body_dict(body))
+
     @router.get("/conversations")
     def list_conversations() -> JSONResponse:
         return _guard(lambda: {"conversations": service.list_conversations()})
