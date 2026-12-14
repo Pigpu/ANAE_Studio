@@ -4,15 +4,23 @@
 
 ## 接下来做什么
 
-[M3 单人开发顺序和演示目标](../m3-execution-review.md)待审查。
+本轮由 Tech Leader 调整任务索引、M3/M5 计划、执行顺序和进度记录。依据 M3-01 当前行为及工程读写契约，核对任务依赖与交接链接。
 
-Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验。下一阶段是 M3。下表为规划，新增公共字段先交契约评审。
+[M3 单人开发顺序和演示目标](../m3-execution-review.md)已更新。M3-01 模拟服务技术复验通过，真实云端及本地模型待实测。
+
+M3-02f（I-010）和 M3-03a（I-011）复验通过，M3-03 技术验收通过。M3-02g（I-013 同路径编辑保存后的历史恢复）已通过 Tech Leader 定向复验。 [M3-02g 任务卡](m3-02g-history-save.md) · [M3-02g 报告](../m3-02g-history-save.md) · [上轮报告](../m3-02-m3-03-targeted-repair.md)
+
+返修编号沿用主任务号，按小写字母顺延，各主任务独立计数。一次返修涉及多个主任务时分别编号。保留历史编号，不复用已占用后缀。M3-02a 至 c 是原开发子任务，d 为首次返修，e 为同秒写入和另存为，f 为历史冲突，g 为同路径保存。M3-03a 为隔离失败处理。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
+| 技术验收通过（M3-04a） | [M3-04 Sound Planning](m3-04-sound-planning.md) | 版本化 SoundPlan 契约与宿主校验、计划驱动的受限 SDK 编程、计划↔候选工程映射核对、`plan.*` 事件与 Studio 计划卡、按运行的 `.anae` 历史计划恢复。独立验收发现 I-019（P1 映射误报）、I-020（Schema 偏差）、I-021（试听后应用超时）；M3-04a 已修复前两项、判定第三项为自动化缺陷。Programmer 自测通过：[M3-04a 报告](../m3-04a-sound-planning-repair.md) · [M3-04 报告](../m3-04-sound-planning.md) · [契约](../../contracts/sound-plan.md) · [ADR 0013](../../adr/0013-sound-plan-driven-authoring.md)。 |
+| 技术复验通过 | [M3-02 工程创作历史与 SDK 编程](m3-02-sdk-programming.md) | 02a 契约 → 02b 持久化 → 02c SDK 草稿；第二轮 P0 同秒历史覆盖、P1 另存为历史同步已修复并覆盖真实 HTTP/磁盘/浏览器。 |
+| 技术复验通过 | [M3-03 Script Execution](m3-03-script-execution.md) | 隔离执行进程（AppContainer + Job Object）、宿主二次校验、结构化诊断与有限自动修复、真实事件执行面板、草稿试听与确认应用。Python 915 运行、Node 817、agent-draft 浏览器 12/12、隔离与宿主复核专项 13/13。 |
+| 部分通过 | [M3-01 Model Provider](../m3-01-model-provider.md) | 统一 Provider 接口、BYOK 配置、真实流式对话、执行事件、深度思考与 Studio 集成。Programmer 自测：Provider 76 项、前端 39 项、浏览器 agent 场景 23/23 功能通过，原有 1419 项回归通过。[技术复验](../../PROGRESS.md)通过，真实模型待测。 |
 | 已验收 | [M2.5-10j](../m2-5-10j-recovery-history-repair.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。未知结果进入恢复/未同步状态，一致性快照后采纳，不重发写入；`recordHistory:false` 仅空历史基线。独立复验通过。 |
 | 已验收 | [M2.5-10k](../m2-5-10k-evidence-audio-integrity.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。证据结构校验、定义修订阶段断言、真实下载+独立渲染核对、K01–K30 反例、八组真实 UI 8/8。独立复验通过。 |
-| 下一阶段 | [M3-01 至 12](plan/m3.md) | Agent 自主创作、试听、评价与修改。先定评测和动态接口，再接模型与分析器。 |
+| 总览 | [M3-01 至 12](plan/m3.md) | 创作、试听、评价、修改、交付可用声音程序。 |
 | 规划 | [M4-01 至 07](plan/m4.md) | 图片和参考音频指导声音设计。 |
 | 规划 | [M5-01 至 10](plan/m5.md) | Electron 桌面创作、协同与交付。 |
 
@@ -62,3 +70,9 @@ Tech Leader 依托本地原生库、API 与浏览器复测历史边界、失败�
 ## 10j / 10k 收尾与 M3 评审
 
 Tech Leader 用本地原生库、API 和浏览器复验四项问题及核心回归。范围为 docs 和 work/tl-jk-review。M3 只规划，不开发。
+
+## M3-01 技术复验
+
+Tech Leader 复验 Provider、会话、取消、生成状态与回归。使用独立设置、模拟服务和浏览器，仅处理展示问题、测试及验收文档。
+本轮修正提示词重复，恢复事件进度灯和 SoundPlan 展示。范围为编辑器、浏览器验证和记录。按会话事件及已有计划校验器复验。
+会话隔离修正。编辑器按工程会话清空对话，刷新不恢复旧 ID。浏览器验证新建、强刷和首条模型请求。M3 计划记录思考面板最终验收目标。

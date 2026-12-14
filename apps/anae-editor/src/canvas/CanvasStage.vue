@@ -104,7 +104,12 @@ const emit = defineEmits<{
   (e: "update:canvasMode", mode: CanvasViewMode): void;
   (
     e: "trigger-agent-preview",
-    payload: { prompt: string; attachments: readonly AgentAttachment[]; origin?: ActionButtonClickPayload },
+    payload: {
+      prompt: string;
+      attachments: readonly AgentAttachment[];
+      origin?: ActionButtonClickPayload;
+      thinking: boolean;
+    },
   ): void;
   (e: "connect-ports", payload: { from: { nodeId: string; portId: string }; to: { nodeId: string; portId: string } }): void;
   (e: "add-node-at", payload: { moduleId: string; x: number; y: number }): void;
@@ -121,7 +126,26 @@ const imageInputRef = ref<HTMLInputElement | null>(null);
 const audioInputRef = ref<HTMLInputElement | null>(null);
 const attachMenuOpen = ref(false);
 const pendingAttachments = ref<AgentAttachment[]>([]);
+const THINKING_STORAGE_KEY = "anae.agentThinking";
+const thinkingEnabled = ref<boolean>(
+  (() => {
+    try {
+      return window.localStorage.getItem(THINKING_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })(),
+);
 let attachmentCounter = 0;
+
+function setThinking(value: boolean): void {
+  thinkingEnabled.value = value;
+  try {
+    window.localStorage.setItem(THINKING_STORAGE_KEY, thinkingEnabled.value ? "1" : "0");
+  } catch {
+    // Storage may be unavailable; the toggle still works for this session.
+  }
+}
 
 // Infinite pan / zoom viewport state (reuses canvas-interaction.ts)
 const view = ref<ViewState>({ pan: { x: 48, y: 36 }, zoom: 1 });
@@ -1338,6 +1362,7 @@ function submitAgentPreview(origin?: ActionButtonClickPayload): void {
   emit("trigger-agent-preview", {
     prompt: text,
     attachments: handedOver,
+    thinking: thinkingEnabled.value,
     ...(resolvedOrigin === undefined ? {} : { origin: resolvedOrigin }),
   });
 }
@@ -1798,7 +1823,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 
       <!-- Floating Liquid Glass Agent Input Capsule (hidden automatically in Manual mode) -->
       <Transition name="chat-rise">
-        <div v-if="showAgentBar" class="agent-capsule-wrap" @wheel.stop>
+        <div v-show="showAgentBar && canvasMode === 'draw'" :inert="!showAgentBar || canvasMode !== 'draw'" class="agent-capsule-wrap" @wheel.stop>
           <div class="agent-dock-stack">
             <div
               ref="capsuleRef"
@@ -1945,6 +1970,26 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
                 :placeholder="t('agent.capsulePlaceholder')"
                 @keydown.enter.prevent="submitAgentPreview()"
               />
+              <button
+                type="button"
+                class="thinking-toggle"
+                :class="{ on: thinkingEnabled }"
+                :aria-pressed="thinkingEnabled ? 'true' : 'false'"
+                :aria-label="t('agent.thinkingButton')"
+                :title="t('agent.thinkingButtonHint')"
+                @click="setThinking(!thinkingEnabled)"
+              >
+                <span class="thinking-led" aria-hidden="true"></span>
+                <svg class="thinking-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 1.9 9.5 6.5 14.1 8 9.5 9.5 8 14.1 6.5 9.5 1.9 8 6.5 6.5 8 1.9Z"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="thinking-label">{{ t("agent.thinkingButton") }}</span>
+              </button>
               <LiquidActionButton
                 compact
                 :label="t('agent.send')"
@@ -2687,6 +2732,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 /* Floating Liquid Glass Agent Command Capsule + Progress Stack (stays pinned inside Canvas) */
 .agent-capsule-wrap {
   position: absolute;
+  transform-origin: center bottom;
   bottom: 14px;
   left: 0;
   right: 0;
@@ -2717,7 +2763,10 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 .chat-rise-enter-from,
 .chat-rise-leave-to {
   opacity: 0;
-  transform: translateY(10px) scale(0.985);
+  transform: translateY(28px) scale(0.78, 0.36);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-rise-enter-active, .chat-rise-leave-active { transition: none; }
 }
 
 .agent-composer {
@@ -2846,6 +2895,68 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   align-items: center;
   gap: 9px;
   width: 100%;
+}
+
+/* Deep-thinking toggle: one glass pill, lit while enabled. */
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--anae-radius-pill);
+  border: 1px solid var(--anae-glass-pill-border);
+  background: var(--anae-glass-pill-active);
+  color: var(--anae-text-secondary);
+  box-shadow: var(--anae-glass-rim-top), 0 2px 8px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(18px) saturate(160%);
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    box-shadow 0.25s ease;
+}
+
+.thinking-toggle:hover {
+  color: var(--anae-text-primary);
+  border-color: var(--anae-border-strong);
+}
+
+.thinking-toggle.on {
+  color: var(--anae-accent-primary);
+  border-color: color-mix(in srgb, var(--anae-accent-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--anae-accent-primary) 16%, var(--anae-glass-pill-active));
+  box-shadow:
+    var(--anae-glass-rim-top),
+    0 0 14px color-mix(in srgb, var(--anae-accent-primary) 38%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--anae-accent-primary) 14%, transparent);
+}
+
+.thinking-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--anae-text-muted);
+  transition: background-color 0.2s ease, box-shadow 0.25s ease;
+}
+
+.thinking-toggle.on .thinking-led {
+  background: var(--anae-accent-primary);
+  box-shadow: 0 0 8px var(--anae-accent-primary);
+}
+
+.thinking-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+.thinking-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 /* Circular Liquid Glass + Attachment Trigger & Popover */

@@ -2,6 +2,7 @@
 import type { EventRecord } from "../../../../packages/anae-api-client/src/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
+const emit = defineEmits<{ clear: [] }>();
 defineProps<{
   events: readonly EventRecord[];
   cursor: number;
@@ -16,6 +17,7 @@ defineProps<{
         <span class="events-label">{{ t("events.title") }}</span>
         <code class="events-cursor">{{ t("events.cursor", { cursor }) }}</code>
       </div>
+      <button type="button" id="clear-events" :disabled="!events.length" @click="emit('clear')">{{ t("edit.clear") }}</button>
     </div>
 
     <ol id="event-log" class="event-log">
@@ -30,6 +32,8 @@ defineProps<{
 </template>
 
 <style scoped>
+#clear-events {border:1px solid var(--anae-border-subtle);border-radius:var(--anae-radius-pill);background:var(--anae-bg-control);color:var(--anae-text-secondary);padding:4px 10px;cursor:pointer;font-size:11px}
+#clear-events:disabled {opacity:.45;cursor:default}
 .events-panel {
   display: flex;
   flex-direction: column;

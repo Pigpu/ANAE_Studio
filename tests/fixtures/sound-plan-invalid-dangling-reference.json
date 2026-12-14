@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "引用不存在声层的无效计划",
+    "requestText": "测试悬空声层引用",
+    "designType": "oneshot",
+    "durationSeconds": 0.2
+  },
+  "layers": [
+    {
+      "layerId": "tone",
+      "name": "提示音",
+      "role": "短促提示",
+      "relations": [
+        {
+          "layerId": "ghost",
+          "kind": "feeds"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,420 @@
+{
+  "schemaVersion": "1.0",
+  "planId": "plan-0123456789abcdef",
+  "planRevision": 1,
+  "createdAt": "2026-12-14T09:30:00Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "session-metal",
+    "graphId": "graph-metal",
+    "fileName": "metal-collision.soundgraph"
+  },
+  "conversationId": "conv-metal-01",
+  "requestId": "req-0123456789abcdef",
+  "taskId": "draft-task-0123456789abcdef",
+  "runId": "run-0123456789abcdef",
+  "baseGraphRevision": 3,
+  "baseDefinitionRevision": 0,
+  "draftId": "draft-0123456789abcdef",
+  "appliedRevision": null,
+  "appliedAt": null,
+  "model": {
+    "model": "plan-model",
+    "provider": "scripted",
+    "route": "plan",
+    "latencyMs": 812,
+    "usage": {
+      "inputTokens": 900,
+      "outputTokens": 420,
+      "totalTokens": 1320
+    }
+  },
+  "intent": {
+    "summary": "清脆的金属碰撞一次性音效",
+    "requestText": "帮我做一个清脆的金属碰撞音效，要有明显瞬态",
+    "designType": "oneshot",
+    "durationSeconds": 1.4,
+    "sources": [
+      "metal"
+    ],
+    "material": "steel",
+    "physicalBehavior": "被硬物短促敲击后自由衰减",
+    "useCase": "游戏交互反馈",
+    "style": "清脆、明亮",
+    "spatial": "近场，少量房间感",
+    "constraints": [
+      {
+        "kind": "hard",
+        "text": "必须有清晰瞬态",
+        "source": "user"
+      },
+      {
+        "kind": "soft",
+        "text": "不要过长的尾音",
+        "source": "model"
+      }
+    ],
+    "assumptions": [
+      {
+        "field": "material",
+        "value": "steel",
+        "reason": "用户只说了金属"
+      }
+    ]
+  },
+  "targets": {
+    "fundamentalHz": 1800,
+    "pitchMotion": "falling",
+    "pitchRangeSemitones": 2,
+    "spectrum": {
+      "lowHz": 200,
+      "highHz": 12000,
+      "centroidStartHz": 4200,
+      "centroidEndHz": 1800
+    },
+    "noiseRatio": 0.25,
+    "inharmonicity": 0.62,
+    "attackMs": 2,
+    "decayMs": 650,
+    "sustainMs": 0,
+    "releaseMs": 120,
+    "peakDbfs": -6,
+    "distanceMeters": 1.5,
+    "space": {
+      "kind": "room",
+      "wetRatio": 0.15
+    },
+    "randomness": {
+      "kind": "seeded",
+      "seed": 7,
+      "timingJitterMs": 0.5,
+      "levelJitterDb": 1.5,
+      "pitchJitterSemitones": 0.2
+    }
+  },
+  "layers": [
+    {
+      "layerId": "impact-transient",
+      "name": "冲击瞬态",
+      "role": "碰撞瞬间的短促宽频能量",
+      "designNote": "短噪声脉冲激励所有模态",
+      "sourceType": "noise burst",
+      "timbre": "尖锐、宽频",
+      "spectrumHz": {
+        "lowHz": 800,
+        "highHz": 12000
+      },
+      "transientMs": {
+        "attackMs": 0.5,
+        "decayMs": 25
+      },
+      "amplitude": {
+        "peakDbfs": -3,
+        "envelope": "percussive"
+      },
+      "time": {
+        "startSeconds": 0,
+        "durationSeconds": 0.06,
+        "loop": false
+      },
+      "relations": [
+        {
+          "layerId": "metal-resonance",
+          "kind": "feeds"
+        }
+      ],
+      "candidateModules": [
+        "anae.noise-burst@0.1.0"
+      ],
+      "nodes": [
+        {
+          "nodeId": "impact-burst",
+          "moduleId": "anae.noise-burst",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "duration": 0.012
+          },
+          "envelopes": {}
+        }
+      ],
+      "sharedNodeIds": [
+        "metal-mix"
+      ],
+      "support": "wired"
+    },
+    {
+      "layerId": "metal-resonance",
+      "name": "金属共振",
+      "role": "不同频率的非谐波模态共振",
+      "designNote": "一个共振节点负责主体金属音色",
+      "sourceType": "modal resonance",
+      "pitch": {
+        "fundamentalHz": 420,
+        "motion": "falling",
+        "rangeSemitones": 0
+      },
+      "timbre": "明亮、金属感",
+      "spectrumHz": {
+        "lowHz": 300,
+        "highHz": 9000
+      },
+      "transientMs": {
+        "attackMs": 1,
+        "decayMs": 700
+      },
+      "amplitude": {
+        "peakDbfs": -6,
+        "envelope": "percussive"
+      },
+      "time": {
+        "startSeconds": 0,
+        "durationSeconds": 1.4,
+        "loop": false
+      },
+      "relations": [
+        {
+          "layerId": "impact-transient",
+          "kind": "layers"
+        }
+      ],
+      "candidateModules": [
+        "anae.modal-resonator@0.1.0"
+      ],
+      "nodes": [
+        {
+          "nodeId": "metal-low",
+          "moduleId": "anae.modal-resonator",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "frequency": 420,
+            "decay": 0.5,
+            "gain": 0.7
+          },
+          "envelopes": {},
+          "label": "主体金属模态"
+        }
+      ],
+      "sharedNodeIds": [
+        "metal-mix"
+      ],
+      "support": "wired"
+    }
+  ],
+  "sharedNodes": [
+    {
+      "nodeId": "metal-mix",
+      "moduleId": "anae.gain",
+      "moduleVersion": "0.1.0",
+      "parameters": {
+        "gain": 0.6
+      },
+      "envelopes": {
+        "gain": [
+          {
+            "timeSeconds": 0,
+            "value": 0.9
+          },
+          {
+            "timeSeconds": 0.05,
+            "value": 0.6
+          },
+          {
+            "timeSeconds": 1.2,
+            "value": 0
+          }
+        ]
+      },
+      "label": "金属总线"
+    }
+  ],
+  "connections": [
+    {
+      "connectionId": "wire-burst-low",
+      "from": {
+        "nodeId": "impact-burst",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "metal-low",
+        "portId": "audioIn"
+      }
+    },
+    {
+      "connectionId": "wire-low-mix",
+      "from": {
+        "nodeId": "metal-low",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "metal-mix",
+        "portId": "audioIn"
+      }
+    }
+  ],
+  "output": {
+    "nodeId": "metal-mix",
+    "portId": "audioOut"
+  },
+  "timeline": [
+    {
+      "stageId": "strike",
+      "label": "敲击瞬间",
+      "startSeconds": 0,
+      "endSeconds": 0.06,
+      "layerIds": [
+        "impact-transient"
+      ]
+    },
+    {
+      "stageId": "ring",
+      "label": "金属余响",
+      "startSeconds": 0.06,
+      "endSeconds": 1.4,
+      "layerIds": [
+        "metal-resonance"
+      ]
+    }
+  ],
+  "controls": [],
+  "constraints": {
+    "hard": [
+      "必须有清晰瞬态"
+    ],
+    "soft": [
+      "不要过长的尾音"
+    ]
+  },
+  "procedural": null,
+  "support": {
+    "host": "anae-sound-plan/1",
+    "contract": "anae-sound-plan/1",
+    "features": {
+      "nodeAndConnectionGraph": {
+        "support": "wired",
+        "detail": "node.add / connection.add 由 Core 校验并落图。"
+      },
+      "staticParameters": {
+        "support": "wired",
+        "detail": "parameter.set 接受目录范围内的有限数值。"
+      },
+      "parameterEnvelopes": {
+        "support": "wired",
+        "detail": "envelope.set 写入参数包络；Core 校验时间点严格递增。"
+      },
+      "scheduledEvents": {
+        "support": "wired",
+        "detail": "event-source 模块与时间线触发事件可表达固定时刻的触发。"
+      },
+      "internalModulation": {
+        "support": "partial",
+        "detail": "anae.lfo 的 controlOut 可驱动 gain.modulationIn，速率与深度是静态参数。"
+      },
+      "externalContinuousControls": {
+        "support": "unsupported",
+        "detail": "受限操作集没有公开参数绑定；RPM/Throttle/Speed 等外部量无法写入工程。"
+      },
+      "externalEvents": {
+        "support": "unsupported",
+        "detail": "没有 Step/碰撞等外部事件入口；只能使用工程内 event-source 定时触发。"
+      },
+      "stateTransitions": {
+        "support": "unsupported",
+        "detail": "SoundGraph 没有状态机；状态与转换只在计划里描述。"
+      },
+      "deterministicSeed": {
+        "support": "partial",
+        "detail": "噪声模块的种子由工程决定，计划只能描述期望的随机幅度。"
+      }
+    },
+    "unsupported": [
+      {
+        "feature": "deterministicSeed",
+        "reason": "噪声模块的种子由工程决定，计划只能描述期望的随机幅度。"
+      }
+    ]
+  },
+  "diagnostics": [],
+  "mapping": {
+    "checkedAt": "2026-12-14T09:30:05Z",
+    "graphRevision": 4,
+    "draftId": "draft-0123456789abcdef",
+    "layers": [
+      {
+        "layerId": "impact-transient",
+        "status": "implemented",
+        "nodeIds": [
+          "impact-burst"
+        ],
+        "connectionIds": [
+          "wire-burst-low"
+        ],
+        "parameterTargets": [
+          {
+            "nodeId": "impact-burst",
+            "parameterId": "duration",
+            "plannedValue": 0.012,
+            "actualValue": 0.012,
+            "status": "matched"
+          }
+        ],
+        "outputPath": true,
+        "missingNodeIds": [],
+        "missingConnectionIds": [],
+        "reason": ""
+      },
+      {
+        "layerId": "metal-resonance",
+        "status": "implemented",
+        "nodeIds": [
+          "metal-low"
+        ],
+        "connectionIds": [
+          "wire-burst-low",
+          "wire-low-mix"
+        ],
+        "parameterTargets": [
+          {
+            "nodeId": "metal-low",
+            "parameterId": "frequency",
+            "plannedValue": 420,
+            "actualValue": 420,
+            "status": "matched"
+          },
+          {
+            "nodeId": "metal-low",
+            "parameterId": "decay",
+            "plannedValue": 0.5,
+            "actualValue": 0.5,
+            "status": "matched"
+          },
+          {
+            "nodeId": "metal-low",
+            "parameterId": "gain",
+            "plannedValue": 0.7,
+            "actualValue": 0.7,
+            "status": "matched"
+          }
+        ],
+        "outputPath": true,
+        "missingNodeIds": [],
+        "missingConnectionIds": [],
+        "reason": ""
+      }
+    ],
+    "shared": {
+      "nodeIds": [
+        "metal-mix"
+      ],
+      "status": "implemented"
+    },
+    "controls": [],
+    "summary": {
+      "implemented": 2,
+      "partial": 0,
+      "missing": 0,
+      "unsupported": 0,
+      "total": 2
+    },
+    "unmappedNodeIds": []
+  }
+}

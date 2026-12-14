@@ -1,0 +1,1911 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:anae:contract:sound-plan:v1",
+  "title": "ANAE SoundPlan v1",
+  "description": "ANAE SoundPlan v1（契约代号 anae-sound-plan/1，格式版本 schemaVersion=\"1.0\"）的完整持久化/传输形状。宿主先用 validate_plan() 校验模型的设计计划，再由 bind_host_identity() 绑定计划身份、capability_support()/apply_support_to_layers() 写入真实能力声明、map_plan_to_graph() 写入候选工程映射，得到的就是本 Schema 描述的对象；模型原始输出不是这个形状——planId、planRevision、createdAt、project、status、model、draftId、appliedRevision、appliedAt、taskId、runId、support、diagnostics、mapping 一律由宿主生成，模型写了也会被丢弃（docs/contracts/sound-plan.md §1）。schemaVersion 是计划格式版本，planRevision 是同一 planId 的内容修订，两者互不相干。\n\n本 Schema 只覆盖结构、枚举、单项数值范围与数组上限，不是完整的验收测试。以下跨字段规则只能由 Python 校验器（services/anae-api/anae_agent/soundplan.py 的 validate_plan）判定：① id 唯一性（layerId/nodeId/connectionId/stageId/controlId）；② relations/controls.affectsLayerIds/timeline.layerIds/procedural 状态与事件/连线端点的引用必须存在；③ moduleId@moduleVersion 必须存在于真实模块目录；④ 参数必须属于该模块且数值落在目录范围内，端口必须真实存在；⑤ 只有 automatable=true 的参数允许写包络；⑥ 包络时间点严格递增；⑦ spectrum.lowHz < spectrum.highHz、control.minimum < maximum 且 default 落在区间内；⑧ 时间阶段 startSeconds 递增、endSeconds > startSeconds 且不超出 intent.durationSeconds，声层时间也不得超出总时长；⑨ designType=\"procedural\" 必须给出 procedural 段与至少一个 controls，designType=\"oneshot\" 不得声明 controls；⑩ 节点总数 MAX_NODES_TOTAL=40、包络总数 MAX_ENVELOPES=24、计划序列化体积 MAX_PLAN_BYTES=192 KiB、投影图操作数 MAX_PROJECTED_OPERATIONS=128 这些跨数组预算；⑪ status 只能由宿主推进，被拒绝/取消的计划不持久化。plan 里的声学目标（targets）只是设计目标，不是已测得的声学事实。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "planId",
+    "planRevision",
+    "createdAt",
+    "project",
+    "conversationId",
+    "requestId",
+    "taskId",
+    "runId",
+    "baseGraphRevision",
+    "baseDefinitionRevision",
+    "draftId",
+    "appliedRevision",
+    "appliedAt",
+    "status",
+    "model",
+    "intent",
+    "targets",
+    "layers",
+    "sharedNodes",
+    "connections",
+    "output",
+    "timeline",
+    "controls",
+    "constraints",
+    "procedural",
+    "support",
+    "diagnostics",
+    "mapping"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0",
+      "description": "计划格式版本。只有破坏性形状变化才升，与 planRevision 无关；未知版本一律拒绝，不做猜测性升级（docs/contracts/sound-plan.md §14）。"
+    },
+    "planId": {
+      "type": "string",
+      "pattern": "^plan-[0-9a-f]{16}$",
+      "description": "宿主生成的计划身份（全局唯一，plan- + 16 位小写十六进制）。模型不得伪造；同一 planId 的多次写入用 planRevision 区分。"
+    },
+    "planRevision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "同一 planId 的第几次内容写入，从 1 开始，由宿主分配。"
+    },
+    "createdAt": {
+      "$ref": "#/$defs/utcTimestamp",
+      "description": "宿主写入计划的 UTC 时间。"
+    },
+    "project": {
+      "$ref": "#/$defs/project",
+      "description": "计划所属工程的身份。"
+    },
+    "conversationId": {
+      "$ref": "#/$defs/nullableHostId",
+      "description": "触发该计划的会话；null 表示没有会话上下文。"
+    },
+    "requestId": {
+      "$ref": "#/$defs/nullableHostId",
+      "description": "对应用户请求的 id（req-…）；null 表示未关联。"
+    },
+    "taskId": {
+      "$ref": "#/$defs/nullableHostId",
+      "description": "对应草稿任务的 id（draft-task-…）；null 表示计划尚未进入草稿任务。"
+    },
+    "runId": {
+      "$ref": "#/$defs/nullableHostId",
+      "description": "产出该计划的 Agent 运行 id；null 表示未知。"
+    },
+    "baseGraphRevision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "计划所基于的工程图修订号。只用于判断陈旧程度，工程修订真源仍是当前会话/工程文档。null 表示宿主没有报告。"
+    },
+    "baseDefinitionRevision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "计划所基于的模块/定义修订号；null 表示宿主没有报告。"
+    },
+    "draftId": {
+      "$ref": "#/$defs/nullableHostId",
+      "description": "由该计划生成的草稿 id（draft-…）；null 表示还没有草稿。"
+    },
+    "appliedRevision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "计划被应用后写入的工程修订号；null 表示尚未应用。"
+    },
+    "appliedAt": {
+      "$ref": "#/$defs/nullableUtcTimestamp",
+      "description": "计划被应用的 UTC 时间；null 表示尚未应用。"
+    },
+    "status": {
+      "enum": [
+        "validated",
+        "applied",
+        "discarded",
+        "expired"
+      ],
+      "description": "计划生命周期，只由宿主推进：校验通过即 validated，用户应用后 applied，丢弃或草稿过期后 discarded/expired。被拒绝或取消的计划不持久化，只出现在事件里（plan.failed/plan.cancelled）。"
+    },
+    "model": {
+      "$ref": "#/$defs/model",
+      "description": "产出该计划的真实模型调用信息；null 表示宿主没有报告（不是零值）。"
+    },
+    "intent": {
+      "$ref": "#/$defs/intent",
+      "description": "设计目标：这次应该做成什么样的声音。"
+    },
+    "targets": {
+      "$ref": "#/$defs/targets",
+      "description": "可选声学设计目标。全部字段按需选用；这些是目标，不是测量结果（真实音频分析属 M3-06）。"
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/layer"
+      },
+      "description": "1–8 个逻辑声层（MAX_LAYERS=8）。逻辑声层与 SoundGraph 的工程 layer 不要求一一对应；声层由模型按需求生成，禁止在生产代码里按关键词硬编码配方。"
+    },
+    "sharedNodes": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/node"
+      },
+      "description": "多个声层共用的候选节点（混音器、总线、后处理）。按契约常量 MAX_SHARED_NODES=8 限制；注意当前 Python 校验器复用单层节点预算 MAX_NODES_PER_LAYER=12 检查 sharedNodes，因此实现上会接受最多 12 个——这是校验器实现与常量之间的已知偏差，Schema 取合同声明的 8。"
+    },
+    "connections": {
+      "type": "array",
+      "maxItems": 56,
+      "items": {
+        "$ref": "#/$defs/connection"
+      },
+      "description": "计划提议建立的连线（MAX_CONNECTIONS=56）。端口方向与存在性、端点引用由校验器按真实模块目录核对。"
+    },
+    "output": {
+      "$ref": "#/$defs/nullableEndpoint",
+      "description": "计划的音频输出端点。声明了节点就必须给出 output；只有计划完全不含节点时才为 null。"
+    },
+    "timeline": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/timelineStage"
+      },
+      "description": "一次性音效的时间阶段（MAX_TIMELINE_STAGES=12）。校验器负责 startSeconds 单调递增、endSeconds > startSeconds、阶段与声层时间不超出 intent.durationSeconds、stageId 唯一、layerIds 引用真实声层。"
+    },
+    "controls": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/control"
+      },
+      "description": "程序化声音的外部控制量（MAX_CONTROLS=12）。当前受限操作集没有外部参数绑定，宿主会把 controls[].support 标成 unsupported：计划保留设计目标，但不得声称已实现实时控制。oneshot 计划必须为空。"
+    },
+    "constraints": {
+      "$ref": "#/$defs/constraintBuckets",
+      "description": "宿主归一化后的约束桶（hard/soft 字符串列表）。与 intent.constraints 分工：intent.constraints 带 kind/source 语义，这里是持久化的展示桶。"
+    },
+    "procedural": {
+      "$ref": "#/$defs/procedural",
+      "description": "程序化动态行为：试听窗口、状态/过渡/事件与随机策略。designType=procedural 时必须有；oneshot 时为 null。持续运行时长不是 previewSeconds。"
+    },
+    "support": {
+      "$ref": "#/$defs/support",
+      "description": "宿主对当前 SDK 真实能力的诚实声明，由 capability_support()/apply_support_to_layers() 写入，模型不能抬高。"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnostic"
+      },
+      "description": "宿主校验/映射过程中附加的诊断（JSON 路径 + 可读消息）。持久化的计划通常为空数组。"
+    },
+    "mapping": {
+      "$ref": "#/$defs/mapping",
+      "description": "候选工程映射核对结果，由 map_plan_to_graph() 写入；草稿尚未构建时为 null。映射只证明工程结构是否落实，不能替代音频分析与主观听评。"
+    }
+  },
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "maxLength": 32,
+      "description": "UTC ISO-8601 瞬时。本地偏移（+hh:mm）不合法；读取方还要拒绝不可能的日历值。"
+    },
+    "nullableUtcTimestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "maxLength": 32,
+      "description": "可为 null 的 UTC ISO-8601 瞬时，null 表示尚未发生或宿主没有报告。"
+    },
+    "slugId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$",
+      "description": "计划内的稳定逻辑 id：小写字母开头，只含小写字母、数字和连字符，长度 2–32。用于 layerId/stageId/controlId/stateId/relation 目标等。"
+    },
+    "nodeId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+      "description": "节点/连线/端点 id：字母或数字开头，只含字母、数字与 . _ : -，长度 1–64。节点 id 在整个计划内唯一（含 sharedNodes）。"
+    },
+    "moduleKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*@[0-9A-Za-z][0-9A-Za-z.+-]*$",
+      "description": "真实模块键 id@version，例如 anae.modal-resonator@0.1.0；必须精确命中宿主模块目录。"
+    },
+    "moduleId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "maxLength": 200,
+      "description": "模块 id（不含版本）。与 moduleVersion 拼成模块键后必须命中真实目录。"
+    },
+    "moduleVersion": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z][0-9A-Za-z.+-]*$",
+      "maxLength": 200,
+      "description": "模块版本（语义版本字符串）。与 moduleId 拼成模块键后必须命中真实目录。"
+    },
+    "nullableHostId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "宿主生成的不透明 id（conv-/req-/run-/draft-/draft-task- 前缀由宿主决定）；null 表示该关联不存在或宿主没有报告。本 Schema 不约束具体前缀，唯一性与归属由宿主保证。"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "graphId",
+        "fileName"
+      ],
+      "description": "计划所属工程的身份。宿主按当前会话/工程文档写入，模型提供的值一律丢弃。",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Studio 会话 id。"
+        },
+        "graphId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "工程 SoundGraph id。"
+        },
+        "fileName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "工程文件名；尚未保存的新工程为 null。"
+        }
+      }
+    },
+    "modelUsage": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Provider 报告的 token 计数。为 null 的计数表示“未报告”，不得渲染成 0；价格与凭据不属于契约。",
+      "properties": {
+        "inputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "totalTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reasoningTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "model": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "provider",
+        "route",
+        "latencyMs",
+        "usage"
+      ],
+      "description": "真实调用信息。null 表示宿主没有报告；字段 null 表示该 provider 没有报告该项。",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "route": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200,
+          "description": "产出计划的调用路径：意图路由携带的候选计划（route）或专用规划调用（plan）。"
+        },
+        "latencyMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "usage": {
+          "description": "真实调用计数；null 表示未报告。规范形状是 camelCase 计数，旧计划用下划线键。",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/modelUsage"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "M3-04 早期保存的计划沿用了 Provider 适配器的原始计数键（下划线命名，另带 reported/synthetic）。旧文件仍可读取，新计划一律写规范计数。",
+              "properties": {
+                "input_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "output_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "total_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "reasoning_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "reported": {
+                  "type": "boolean"
+                },
+                "synthetic": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "synthetic": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "true 表示这些计数来自确定性 Mock Provider（测试模式），不是真实账单；null 表示未报告。"
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "code",
+        "path",
+        "message",
+        "suggestion",
+        "repairable"
+      ],
+      "description": "一条公开校验诊断（JSON 路径 + 用户可见消息），不是 provider/网络原始日志。",
+      "properties": {
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$",
+          "description": "公开诊断码，例如 PLAN_INVALID、PLAN_DUPLICATE_LAYER、PLAN_OVER_BUDGET。"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "出错字段的 JSON 路径，例如 $.layers[0].nodes[1].parameters.gain。"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "suggestion": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "repairable": {
+          "type": "boolean",
+          "description": "是否可以通过补全字段/改数值修复；false 表示需要人工或宿主处理（例如 PLAN_LOCKED）。"
+        }
+      }
+    },
+    "constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "text",
+        "source"
+      ],
+      "description": "一条明确的设计约束条款。source 区分用户原话与模型补充的条款；模型补全的假设必须写进 intent.assumptions，不能伪装成用户要求。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "hard",
+            "soft"
+          ],
+          "description": "hard 表示不可违背；soft 表示偏好。"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "source": {
+          "enum": [
+            "user",
+            "model"
+          ]
+        }
+      }
+    },
+    "assumption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "value",
+        "reason"
+      ],
+      "description": "模型在需求未说明处补全的假设。禁止把假设写成已测得的声学事实；数值目标放 targets。",
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "为什么这样假设；宿主校验后为空字符串时表示模型没有给出理由。"
+        }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "requestText",
+        "designType"
+      ],
+      "description": "设计意图：一句话摘要、用户原话、设计类型与需求要素。requestText 由宿主回填用户原话，不是模型改写。",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "一句话设计摘要（宿主回填/校验后 ≤400 字符）。"
+        },
+        "requestText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "用户原话（MAX_REQUEST_TEXT=4000，宿主回填）。"
+        },
+        "designType": {
+          "enum": [
+            "oneshot",
+            "procedural"
+          ],
+          "description": "oneshot 为一次性音效，用 durationSeconds + 包络 + 时间阶段描述；procedural 为持续运行、受外部控制量驱动的程序化资产，必须给出 procedural 段与至少一个 controls。"
+        },
+        "durationSeconds": {
+          "type": "number",
+          "minimum": 0.02,
+          "maximum": 60,
+          "description": "一次性音效的总时长（秒）。procedural 计划通常省略：持续运行时长 ≠ 试听窗口。"
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "description": "需求提到的声源/材质关键词（≤6）。"
+        },
+        "material": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "physicalBehavior": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "物理行为的描述（例如“被硬物短促敲击后自由衰减”），不是测量结论。"
+        },
+        "useCase": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "style": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "spatial": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "constraints": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/constraint"
+          },
+          "description": "明确的设计约束条款（MAX_CONSTRAINTS=12）。"
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/assumption"
+          },
+          "description": "模型补全的假设（MAX_ASSUMPTIONS=8），与用户约束分开表达。"
+        }
+      }
+    },
+    "spectrum": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声学目标的主要频率区域与谱心漂移（Hz）。lowHz < highHz 由校验器检查。",
+      "properties": {
+        "lowHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        },
+        "highHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        },
+        "centroidStartHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        },
+        "centroidEndHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        }
+      }
+    },
+    "space": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "空间目标：空间类型 + 湿声比例（0–1）。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dry",
+            "room",
+            "hall",
+            "outdoor",
+            "custom"
+          ]
+        },
+        "wetRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "randomness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "description": "随机策略。kind=seeded 时必须给出确定性 seed（宿主校验器与规范化输出共同保证的不变式）。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "seeded"
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "timingJitterMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "levelJitterDb": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "pitchJitterSemitones": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 12
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "seeded"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "seed"
+            ]
+          }
+        }
+      ]
+    },
+    "targets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声学设计目标（全部字段可选）。数值都必须有限并落在声明范围内；单位写进字段名。这些是设计目标，不是测量结果。",
+      "properties": {
+        "fundamentalHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 8000
+        },
+        "pitchMotion": {
+          "enum": [
+            "steady",
+            "rising",
+            "falling",
+            "oscillating",
+            "random"
+          ]
+        },
+        "pitchRangeSemitones": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 48
+        },
+        "spectrum": {
+          "$ref": "#/$defs/spectrum"
+        },
+        "noiseRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "噪声成分占比（0–1）。"
+        },
+        "inharmonicity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "非谐波程度（0–1）。"
+        },
+        "attackMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "decayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "sustainMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "releaseMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "peakDbfs": {
+          "type": "number",
+          "minimum": -60,
+          "maximum": 0
+        },
+        "distanceMeters": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "space": {
+          "$ref": "#/$defs/space"
+        },
+        "randomness": {
+          "$ref": "#/$defs/randomness"
+        }
+      }
+    },
+    "pitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声层的音高/基频设计。",
+      "properties": {
+        "fundamentalHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 8000
+        },
+        "motion": {
+          "enum": [
+            "steady",
+            "rising",
+            "falling",
+            "oscillating",
+            "random"
+          ]
+        },
+        "rangeSemitones": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 48
+        }
+      }
+    },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "频率区域（Hz）。lowHz < highHz 由校验器检查。",
+      "properties": {
+        "lowHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        },
+        "highHz": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 20000
+        }
+      }
+    },
+    "transient": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声层的 ADSR 瞬态描述（毫秒，0–30000）。",
+      "properties": {
+        "attackMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "decayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "sustainMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "releaseMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30000
+        }
+      }
+    },
+    "amplitude": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声层的振幅设计：峰值（-60–0 dBFS）与包络形态。",
+      "properties": {
+        "peakDbfs": {
+          "type": "number",
+          "minimum": -60,
+          "maximum": 0
+        },
+        "envelope": {
+          "enum": [
+            "percussive",
+            "sustained",
+            "swell",
+            "gate",
+            "custom"
+          ]
+        }
+      }
+    },
+    "timeWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "声层在计划时间轴上的位置（秒）。校验器负责声层时间不超出 intent.durationSeconds。",
+      "properties": {
+        "startSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "durationSeconds": {
+          "type": "number",
+          "minimum": 0.005,
+          "maximum": 60
+        },
+        "loop": {
+          "type": "boolean"
+        }
+      }
+    },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layerId",
+        "kind"
+      ],
+      "description": "声层之间的关系。layerId 必须引用本计划里真实存在且不是自己的声层（校验器负责）。",
+      "properties": {
+        "layerId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "kind": {
+          "enum": [
+            "feeds",
+            "layers",
+            "modulates",
+            "decorates",
+            "shares-bus"
+          ]
+        }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layerId",
+        "name",
+        "role"
+      ],
+      "description": "一个逻辑声层（设计概念，不等于 SoundGraph 的工程 layer）。layerId 在全计划唯一；name/role 是必读的人类可读说明。校验器负责引用、时间、候选模块与节点/包络的语义校验。",
+      "properties": {
+        "layerId": {
+          "$ref": "#/$defs/slugId",
+          "description": "声层稳定 id（^[a-z][a-z0-9-]{1,31}$），计划内唯一。"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "这一层在整体声音里负责什么（设计意图，不是参数清单）。"
+        },
+        "designNote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "可见的设计说明（给用户看的思路摘要）。"
+        },
+        "sourceType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "声源类型描述，例如 seeded noise burst、modal resonance、sawtooth oscillator。"
+        },
+        "pitch": {
+          "$ref": "#/$defs/pitch"
+        },
+        "timbre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "spectrumHz": {
+          "$ref": "#/$defs/band",
+          "description": "该层主要频率区域（Hz）。"
+        },
+        "transientMs": {
+          "$ref": "#/$defs/transient"
+        },
+        "amplitude": {
+          "$ref": "#/$defs/amplitude"
+        },
+        "time": {
+          "$ref": "#/$defs/timeWindow"
+        },
+        "relations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/relation"
+          },
+          "description": "与其他逻辑声层的关系（≤MAX_RELATIONS=8）；目标必须存在且不能是自身（校验器负责）。"
+        },
+        "candidateModules": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/moduleKey"
+          },
+          "description": "该层用到的模块键 id@version（≤MAX_CANDIDATE_MODULES=12），必须来自真实模块目录。"
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/node"
+          },
+          "description": "该层的候选节点提议（≤MAX_NODES_PER_LAYER=12）；节点 id 在整个计划内唯一（含 sharedNodes）。"
+        },
+        "sharedNodeIds": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          },
+          "description": "该层引用的共用节点 id（≤MAX_SHARED_NODES=8），必须在本计划 sharedNodes 中声明过。"
+        },
+        "support": {
+          "enum": [
+            "wired",
+            "partial",
+            "unsupported"
+          ],
+          "description": "宿主写入的该层能力声明；模型不能抬高。"
+        },
+        "supportReason": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "envelopePoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timeSeconds",
+        "value"
+      ],
+      "description": "一个包络点。时间必须严格递增、数值必须落在参数目录范围内（由校验器按真实参数定义检查），并且只有 automatable=true 的参数允许包络。",
+      "properties": {
+        "timeSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "value": {
+          "type": "number"
+        }
+      }
+    },
+    "envelope": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/envelopePoint"
+      },
+      "description": "一条参数包络：非空、最多 MAX_ENVELOPE_POINTS=32 个点、时间严格递增。"
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeId",
+        "moduleId",
+        "moduleVersion",
+        "parameters",
+        "envelopes"
+      ],
+      "description": "一个候选节点提议。nodeId 在计划内唯一（含 sharedNodes）；模块与版本必须来自真实目录，参数必须属于该模块且落在范围内。",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "moduleId": {
+          "$ref": "#/$defs/moduleId"
+        },
+        "moduleVersion": {
+          "$ref": "#/$defs/moduleVersion"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "静态参数值。参数 id 必须是该模块目录声明过的参数，数值必须有限并落在目录范围内；这两点由校验器负责，Schema 无法枚举目录。"
+        },
+        "envelopes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/envelope"
+          },
+          "description": "参数包络：键为参数 id，值按时间严格递增的点数组。只有 automatable=true 的参数允许出现。"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeId",
+        "portId"
+      ],
+      "description": "连线或输出端点。nodeId 必须引用计划声明过的节点，portId 必须真实存在于该模块定义中（校验器负责）。",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "portId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "模块端口 id，例如 audioOut、audioIn、modulationIn、in1。"
+        }
+      }
+    },
+    "nullableEndpoint": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "nodeId",
+        "portId"
+      ],
+      "description": "可为 null 的输出端点。",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "portId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionId",
+        "from",
+        "to"
+      ],
+      "description": "一条计划提议的连线。connectionId 在计划内唯一；两端节点与端口必须真实存在且方向匹配（校验器负责）。",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "from": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "to": {
+          "$ref": "#/$defs/endpoint"
+        }
+      }
+    },
+    "timelineStage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stageId",
+        "startSeconds"
+      ],
+      "description": "时间轴上的一个阶段。stageId 唯一、startSeconds 单调递增、endSeconds > startSeconds 且不超出计划总时长、layerIds 引用真实声层，均由校验器检查。",
+      "properties": {
+        "stageId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "startSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "endSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "layerIds": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/slugId"
+          },
+          "description": "该阶段涉及的逻辑声层（≤MAX_LAYERS=8）。"
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controlId",
+        "label",
+        "kind"
+      ],
+      "description": "一个外部控制量的设计目标。当前受限操作集没有外部参数绑定，support 由宿主写成 unsupported 并给出 supportReason；UI 必须显示“待实现”，不得声称已实现实时控制。",
+      "properties": {
+        "controlId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "kind": {
+          "enum": [
+            "continuous",
+            "event",
+            "state"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "minimum": {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "maximum": {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "default": {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "smoothingMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "mappingText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "控制量到声音的映射说明（人读文本，例如“基频 30–220 Hz 随 RPM 线性上升”）。"
+        },
+        "affectsLayerIds": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/slugId"
+          },
+          "description": "受该控制量影响的逻辑声层（≤MAX_CONTROL_LINKS=8），引用必须存在。"
+        },
+        "support": {
+          "enum": [
+            "wired",
+            "partial",
+            "unsupported"
+          ],
+          "description": "宿主写入的能力声明；模型不能抬高。"
+        },
+        "supportReason": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "constraintBuckets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hard",
+        "soft"
+      ],
+      "description": "持久化的约束桶：hard 不可违背，soft 为偏好。每桶最多 MAX_CONSTRAINTS=12 条。",
+      "properties": {
+        "hard": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "soft": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "previewCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controlId",
+        "value"
+      ],
+      "description": "离线试听时假定的一个控制量取值。",
+      "properties": {
+        "controlId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "value": {
+          "type": "number"
+        }
+      }
+    },
+    "proceduralState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stateId",
+        "label"
+      ],
+      "description": "程序化资产的一个命名状态。",
+      "properties": {
+        "stateId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      }
+    },
+    "proceduralTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "seconds"
+      ],
+      "description": "两个状态之间的过渡。from/to 必须引用已声明状态（校验器负责）。SoundGraph 没有状态机，状态与过渡只在计划里描述。",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/slugId"
+        },
+        "to": {
+          "$ref": "#/$defs/slugId"
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        }
+      }
+    },
+    "proceduralEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventId",
+        "label",
+        "controlId",
+        "description"
+      ],
+      "description": "程序化资产响应的一个外部事件（例如脚步触发）。外部事件入口当前不受支持，这里只作设计目标。",
+      "properties": {
+        "eventId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "controlId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "description": "关联的控制量 id；null 表示事件不绑定控制量。"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "procedural": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "continuous"
+      ],
+      "description": "程序化动态行为。previewSeconds 只是离线试听窗口（0.5–10 秒），不是持续运行时长；不能因为试听用 5 秒 WAV 就把程序化资产设计成一次性音效。states/transitions/events 当前只作为设计目标保留。",
+      "properties": {
+        "continuous": {
+          "type": "boolean",
+          "description": "是否在试听窗口结束后继续运行。"
+        },
+        "previewSeconds": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 10
+        },
+        "previewConditions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/previewCondition"
+          }
+        },
+        "states": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/proceduralState"
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/proceduralTransition"
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/proceduralEvent"
+          }
+        },
+        "random": {
+          "$ref": "#/$defs/randomness"
+        }
+      }
+    },
+    "featureSupport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "support",
+        "detail"
+      ],
+      "description": "宿主对某一项动态能力的能力声明：wired 表示能真实落图，partial 表示只支持其中一部分，unsupported 表示当前受限操作集做不到。",
+      "properties": {
+        "support": {
+          "enum": [
+            "wired",
+            "partial",
+            "unsupported"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "面向用户/模型的诚实说明，例如为什么这项能力当前不支持。"
+        }
+      }
+    },
+    "featureSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeAndConnectionGraph",
+        "staticParameters",
+        "parameterEnvelopes",
+        "scheduledEvents",
+        "internalModulation",
+        "externalContinuousControls",
+        "externalEvents",
+        "stateTransitions",
+        "deterministicSeed"
+      ],
+      "description": "宿主当前 SDK 的完整能力矩阵（九项）。键固定，与 soundplan.py 的 FEATURES 一一对应。",
+      "properties": {
+        "nodeAndConnectionGraph": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "staticParameters": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "parameterEnvelopes": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "scheduledEvents": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "internalModulation": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "externalContinuousControls": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "externalEvents": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "stateTransitions": {
+          "$ref": "#/$defs/featureSupport"
+        },
+        "deterministicSeed": {
+          "$ref": "#/$defs/featureSupport"
+        }
+      }
+    },
+    "unsupportedFeature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature",
+        "reason"
+      ],
+      "description": "该计划明确无法由当前 SDK 落实的一项能力及原因。计划可以继续保留该设计目标，但 UI 必须显示待实现。",
+      "properties": {
+        "feature": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      }
+    },
+    "support": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "contract",
+        "features",
+        "unsupported"
+      ],
+      "description": "宿主对能力的诚实声明，由 capability_support() 生成、apply_support_to_layers() 写入。模型不能抬高；support.unsupported 列出本计划真正无法落实的能力。",
+      "properties": {
+        "host": {
+          "const": "anae-sound-plan/1",
+          "description": "写入该声明的宿主契约代号，固定为 anae-sound-plan/1。"
+        },
+        "contract": {
+          "const": "anae-sound-plan/1",
+          "description": "宿主实现所遵循的计划契约代号，固定为 anae-sound-plan/1。"
+        },
+        "features": {
+          "$ref": "#/$defs/featureSet"
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unsupportedFeature"
+          }
+        }
+      }
+    },
+    "parameterTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeId",
+        "parameterId",
+        "plannedValue",
+        "actualValue",
+        "status"
+      ],
+      "description": "计划声明的一个参数/包络在候选工程里的落实情况。plannedValue/actualValue 为 \"envelope\" 表示这一项是包络而不是静态值。",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "parameterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "参数 id（来自模块目录）。"
+        },
+        "plannedValue": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "description": "计划值；包络用 \"envelope\" 表示整条曲线。"
+        },
+        "actualValue": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ],
+          "description": "实际值；包络不匹配时是差异说明（例如“第 2 个包络值计划 0.6，实际 0”）。"
+        },
+        "status": {
+          "enum": [
+            "matched",
+            "mismatched"
+          ]
+        }
+      }
+    },
+    "mappingLayer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layerId",
+        "status",
+        "nodeIds",
+        "connectionIds",
+        "parameterTargets",
+        "outputPath",
+        "missingNodeIds",
+        "missingConnectionIds",
+        "reason"
+      ],
+      "description": "一个声层相对候选工程的核对结果。implemented 表示所有声明节点/连线/参数（含包络）都已落实且都位于通往输出的音频路径上；partial 表示部分落实；missing 表示节点一个都不存在；unsupported 表示计划层本身标注当前 SDK 无法实现。",
+      "properties": {
+        "layerId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "status": {
+          "enum": [
+            "implemented",
+            "partial",
+            "missing",
+            "unsupported"
+          ]
+        },
+        "nodeIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          }
+        },
+        "connectionIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          },
+          "description": "计划声明、且端点与计划一致的该层连线 id。"
+        },
+        "parameterTargets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/parameterTarget"
+          }
+        },
+        "outputPath": {
+          "type": "boolean",
+          "description": "该声层节点是否真的存在一条通往输出的音频路径。"
+        },
+        "missingNodeIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          }
+        },
+        "missingConnectionIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          },
+          "description": "计划声明、但缺失或端点与计划不一致的该层连线 id。"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "该层为什么不是 implemented 的可读原因；最多可能列出几十个缺失节点/连线 id，因此上限放宽到 8000。"
+        },
+        "pathConnectionIds": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": "该声层到输出实际经过的连线 id（取自候选工程，不是计划声明）。"
+        }
+      }
+    },
+    "mappingControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controlId",
+        "layerIds",
+        "status",
+        "wiredNodeIds",
+        "reason"
+      ],
+      "description": "一个外部控制量相对候选工程的核对结果。当前受限操作集没有外部参数/事件绑定，因此通常为 unsupported。",
+      "properties": {
+        "controlId": {
+          "$ref": "#/$defs/slugId"
+        },
+        "layerIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slugId"
+          }
+        },
+        "status": {
+          "enum": [
+            "implemented",
+            "partial",
+            "missing",
+            "unsupported"
+          ]
+        },
+        "wiredNodeIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "mappingShared": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeIds",
+        "status"
+      ],
+      "description": "共用节点在候选工程里的落实情况。",
+      "properties": {
+        "nodeIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeId"
+          }
+        },
+        "status": {
+          "enum": [
+            "implemented",
+            "partial",
+            "missing",
+            "unsupported"
+          ],
+          "description": "implemented：共用节点、参数、包络与输出路径都符合计划；partial：存在差异；missing：共用节点没有建立。"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "M3-04a 新增：共用路径的差异说明。旧计划没有该字段（可选），为空或缺失都表示“没有报告差异”。"
+        },
+        "parameterTargets": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/parameterTarget"
+          },
+          "description": "共用节点上按计划核对过的参数与包络目标。"
+        }
+      }
+    },
+    "mappingSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "implemented",
+        "partial",
+        "missing",
+        "unsupported",
+        "total"
+      ],
+      "description": "按状态统计的声层数量。total = implemented + partial + missing + unsupported。",
+      "properties": {
+        "implemented": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "mapping": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "checkedAt",
+        "graphRevision",
+        "draftId",
+        "layers",
+        "shared",
+        "controls",
+        "summary"
+      ],
+      "description": "计划↔候选工程的映射核对结果（草稿构建后由 map_plan_to_graph() 写入）。结构映射只能证明工程结构是否落实，不能替代音频分析与主观听评。unmappedNodeIds 是 map_plan_to_graph() 额外返回、但不在 _MAPPING_KEYS 白名单里的可选字段：列出候选工程里存在、而计划从未声明的辅助节点；这里作为可选数组收录，方便 UI 展示模型额外加的节点。",
+      "properties": {
+        "checkedAt": {
+          "$ref": "#/$defs/nullableUtcTimestamp",
+          "description": "核对发生的 UTC 时间；null 表示未报告。"
+        },
+        "graphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "被核对候选工程的修订号；null 表示未报告。"
+        },
+        "draftId": {
+          "$ref": "#/$defs/nullableHostId",
+          "description": "被核对的草稿 id；null 表示未关联。"
+        },
+        "layers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/mappingLayer"
+          }
+        },
+        "shared": {
+          "$ref": "#/$defs/mappingShared"
+        },
+        "controls": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/mappingControl"
+          }
+        },
+        "summary": {
+          "$ref": "#/$defs/mappingSummary"
+        },
+        "unmappedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": "候选工程里不由本计划任何声层/sharedNodes 声明的节点 id（模型额外添加的辅助节点）。这些是 SoundGraph 节点 id（上限 128，可能比计划内节点 id 长），不用计划节点的 64 字符模式约束。不属于 _MAPPING_KEYS，但宿主映射输出会带上，故作为可选字段。"
+        },
+        "output": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "planned",
+            "actual",
+            "matches"
+          ],
+          "description": "M3-04a 新增：计划输出端点与候选工程实际输出端点的对照。旧计划没有该字段（可选），读取时应视为“未报告”。",
+          "properties": {
+            "planned": {
+              "$ref": "#/$defs/nullableEndpoint",
+              "description": "计划声明的输出端点。"
+            },
+            "actual": {
+              "$ref": "#/$defs/nullableEndpoint",
+              "description": "候选工程实际的输出端点。"
+            },
+            "matches": {
+              "type": "boolean",
+              "description": "两者是否一致；不一致时全部声层都会降级。"
+            }
+          }
+        }
+      }
+    }
+  }
+}

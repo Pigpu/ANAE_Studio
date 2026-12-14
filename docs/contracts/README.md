@@ -6,12 +6,22 @@
 
 可查阅 [SoundGraph Specification](soundgraph.md)、[Core SDK Specification](core-sdk.md)、[Plugin SDK Specification](plugin-sdk.md)、[Agent Runtime](agent-specification.md) 和 [Agent SDK 与事件](agent-sdk-specification.md)。M2-R 的候选能力按 [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md) 评审。当前公开 Schema 和类型以本页版本为准。
 
+M3-01 起，模型调用与 Agent 执行事件的现行合同是
+[Agent Model Provider API](agent-model-provider.md) 和
+[Agent Execution Events](agent-execution-events.md)（代际 `anae-agent/1`）。
+`agent-specification.md` 与 `agent-sdk-specification.md` 描述的是 M2.5 之前的原型设计，
+保留作历史参考，不再代表当前产品入口。
+
 | 契约 | 约定 |
 | --- | --- |
 | SoundGraph、NodeDefinition、ParameterDefinition、Connection | 实例引用精确的模块 ID 和版本。定义提供有方向的音频、控制和事件端口。参数携带单位、范围、默认值、描述和可否写包络。`NodeInstance.locked` 是可选布尔值，缺省为未锁定；它随图保存，保护该节点的参数、包络、删除和涉及它的连线。 |
 | PluginManifest、Plugin、PluginRegistry | 清单记录插件版本、API 版本、类别、模块定义、渲染后端和实时/离线能力。插件清单和 Plugin API 保持 `0.1.0`。可信宿主通过 `register` 注册插件。注册前验证清单与后端工厂的一致性，成功后模块可通过通用查询读取。工厂返回与所选后端匹配的节点句柄。 |
 | EngineCommand、EngineEvent | 一条 `graph.apply` 包含唯一命令 ID、目标图、期望修订号和非空操作批次。提交事件携带同一次变更的修订号和操作。`node.lock.set` 切换单节点锁；锁定和解锁各提交一次。锁定操作和带锁的新节点只对显式授权的宿主开放。 |
 | AgentExecutionEvent | 同一任务发布开始、计划、工具开始与结果、评价、优化迭代及最终状态。图编辑、参数包络和渲染事件来自 Engine，使用同一任务流。 |
+| Agent Model Provider API（M3-01） | `/api/anae/v1/agent`：Provider 模板、BYOK 脱敏配置、连接测试、模型列表与能力、会话、运行、SSE 事件、取消与调用统计。密钥只留在后端；错误码与 HTTP 映射见单独合同。 |
+| Agent Project History（M3-02b） | 工程旁 `.anae/history/<project-key>/project-history.v1.json`；版本、绑定、会话/运行/草稿摘要、隐私白名单与损坏容错；路由 `/projects/{sid}/project-history`。 |
+| Agent SDK Programming（M3-02c） | 模型只输出 `node.add` / `connection.add` / `parameter.set` / `output.set`，单轮 ≤128 条；宿主经公开 Python SDK 校验并生成草稿，用户确认才应用；`/projects/{sid}/agent/draft`。 |
+| Agent Execution Events（M3-01） | 信封 `eventId / runId / conversationId / sequence / timestamp / type / payload`；本轮九类事件为 `agent.started`、`model.requested`、`model.delta`、`model.reasoning`、`model.usage`、`model.completed`、`agent.completed`、`agent.cancelled`、`agent.failed`；节点/连线/渲染等事件保留名称与语义，尚未发射。 |
 | Renderer | 输入已验证的图快照、目标秒数、采样率 Hz 和声道数。离线返回版本关联的产物引用。实时试听接收线性增益并返回可幂等停止的句柄，完成或取消后释放节点。 |
 | DawAdapter | `describe` 声明已验证的目标版本和可用导出格式，目标版本为空表示尚未验证绑定。 `export` 接收图快照、可选目标版本和已渲染产物，返回产物引用和诊断信息。草案格式为 WAV 分轨和参数 JSON。 |
 | AudioEngine、AgentRuntime、ExecutionEventSource | SDK 统一提供创建与读取工程、模块发现、操作提交、试听和渲染。Agent 绑定同一 SDK，运行时负责启动、取消及读取工作事件。 |

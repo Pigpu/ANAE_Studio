@@ -1,0 +1,876 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "可长时间运行的汽车引擎声：转速驱动基频、油门与负载改变增益和滤波，离线试听 5 秒。",
+    "requestText": "做一个汽车引擎声，能随转速、油门和负载变化，怠速到加速都要有层次，适合程序化使用。",
+    "designType": "procedural",
+    "sources": [
+      "engine",
+      "vehicle"
+    ],
+    "material": "钢与燃油机械",
+    "physicalBehavior": "转速升高时基频上移、机械噪声变密；负载增加时低频更厚，怠速有轻微不稳。",
+    "useCase": "程序化载具音频",
+    "style": "厚重、机械、可循环",
+    "spatial": "近场引擎舱，少量反射",
+    "constraints": [
+      {
+        "kind": "hard",
+        "text": "必须随 RPM 连续变化，不能是固定 5 秒的一次性音效。",
+        "source": "user"
+      },
+      {
+        "kind": "soft",
+        "text": "怠速与加速之间的过渡要平滑，不能爆音。",
+        "source": "user"
+      }
+    ],
+    "assumptions": [
+      {
+        "field": "engineType",
+        "value": "四缸四冲程汽油引擎",
+        "reason": "用户没有指定引擎类型，按常见四缸机建模：怠速 900 rpm 对应约 30 Hz 点火基频。"
+      },
+      {
+        "field": "previewWindow",
+        "value": "5 秒",
+        "reason": "程序化资产的试听窗口与持续运行时长无关，这里只用来描述离线预览长度。"
+      }
+    ]
+  },
+  "targets": {
+    "fundamentalHz": 30.0,
+    "pitchRangeSemitones": 24.0,
+    "noiseRatio": 0.38,
+    "inharmonicity": 0.15,
+    "attackMs": 180.0,
+    "decayMs": 0.0,
+    "sustainMs": 30000.0,
+    "releaseMs": 450.0,
+    "peakDbfs": -8.0,
+    "distanceMeters": 0.8,
+    "pitchMotion": "rising",
+    "spectrum": {
+      "lowHz": 30.0,
+      "highHz": 9000.0,
+      "centroidStartHz": 600.0,
+      "centroidEndHz": 2400.0
+    },
+    "space": {
+      "kind": "room",
+      "wetRatio": 0.1
+    },
+    "randomness": {
+      "kind": "seeded",
+      "seed": 11,
+      "timingJitterMs": 4.0,
+      "levelJitterDb": 0.5,
+      "pitchJitterSemitones": 0.1
+    }
+  },
+  "layers": [
+    {
+      "layerId": "engine-base",
+      "name": "引擎基频",
+      "role": "点火基频与低通缸体共鸣，决定引擎的主体音高和厚度。",
+      "designNote": "锯齿波提供完整谐波；低通在 480 Hz 附近形成缸体共鸣；增益只需要留出混音余量。",
+      "sourceType": "sawtooth oscillator",
+      "timbre": "厚实、带锯齿泛音",
+      "pitch": {
+        "fundamentalHz": 55.0,
+        "motion": "rising",
+        "rangeSemitones": 24.0
+      },
+      "spectrumHz": {
+        "lowHz": 30.0,
+        "highHz": 3000.0
+      },
+      "transientMs": {
+        "attackMs": 180.0,
+        "sustainMs": 30000.0,
+        "releaseMs": 450.0
+      },
+      "amplitude": {
+        "peakDbfs": -9.0,
+        "envelope": "sustained"
+      },
+      "time": {
+        "startSeconds": 0.0,
+        "durationSeconds": 5.0,
+        "loop": true
+      },
+      "candidateModules": [
+        "anae.sawtooth@0.1.0",
+        "anae.lowpass@0.1.0",
+        "anae.gain@0.1.0"
+      ],
+      "nodes": [
+        {
+          "nodeId": "saw-engine",
+          "moduleId": "anae.sawtooth",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "frequency": 55.0
+          },
+          "envelopes": {
+            "frequency": [
+              {
+                "timeSeconds": 0.0,
+                "value": 30.0
+              },
+              {
+                "timeSeconds": 2.5,
+                "value": 90.0
+              },
+              {
+                "timeSeconds": 3.6,
+                "value": 140.0
+              },
+              {
+                "timeSeconds": 5.0,
+                "value": 60.0
+              }
+            ]
+          },
+          "label": "引擎基频振荡器"
+        },
+        {
+          "nodeId": "engine-lp",
+          "moduleId": "anae.lowpass",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "frequency": 480.0,
+            "resonance": 8.0
+          },
+          "envelopes": {},
+          "label": "缸体共鸣低通"
+        },
+        {
+          "nodeId": "engine-gain",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "gain": 0.72
+          },
+          "envelopes": {},
+          "label": "引擎层增益"
+        }
+      ],
+      "sharedNodeIds": [
+        "engine-bus"
+      ],
+      "support": "wired"
+    },
+    {
+      "layerId": "mechanical",
+      "name": "机械噪声层",
+      "role": "燃烧噪声与机械摩擦形成的宽带噪声，给引擎增加沙哑的质感。",
+      "designNote": "白噪声不直接全量进入混音，先经过一个低增益节点限制电平；噪声种子由工程决定。",
+      "sourceType": "seeded white noise",
+      "timbre": "沙哑、宽带、颗粒感",
+      "spectrumHz": {
+        "lowHz": 200.0,
+        "highHz": 8000.0
+      },
+      "transientMs": {
+        "attackMs": 180.0,
+        "sustainMs": 30000.0,
+        "releaseMs": 450.0
+      },
+      "amplitude": {
+        "peakDbfs": -14.0,
+        "envelope": "sustained"
+      },
+      "time": {
+        "startSeconds": 0.0,
+        "durationSeconds": 5.0,
+        "loop": true
+      },
+      "candidateModules": [
+        "anae.white-noise@0.1.0",
+        "anae.gain@0.1.0"
+      ],
+      "nodes": [
+        {
+          "nodeId": "mechanical-noise",
+          "moduleId": "anae.white-noise",
+          "moduleVersion": "0.1.0",
+          "parameters": {},
+          "envelopes": {},
+          "label": "机械白噪声"
+        },
+        {
+          "nodeId": "mechanical-gain",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "gain": 0.35
+          },
+          "envelopes": {},
+          "label": "机械层增益"
+        }
+      ],
+      "sharedNodeIds": [
+        "engine-bus"
+      ],
+      "support": "wired"
+    },
+    {
+      "layerId": "idle-modulation",
+      "name": "怠速调制",
+      "role": "工程内部 LFO 让引擎增益轻微起伏，模拟怠速不稳与机械抖动。",
+      "designNote": "LFO 只驱动工程内 gain.modulationIn；这不是外部 RPM/Throttle 绑定，不能替代实时控制。速率与深度保持静态参数。",
+      "sourceType": "internal LFO modulation",
+      "timbre": "轻微抖动、不改变主体音高",
+      "transientMs": {
+        "attackMs": 180.0,
+        "sustainMs": 30000.0,
+        "releaseMs": 450.0
+      },
+      "amplitude": {
+        "peakDbfs": -10.0,
+        "envelope": "sustained"
+      },
+      "time": {
+        "startSeconds": 0.0,
+        "durationSeconds": 5.0,
+        "loop": true
+      },
+      "relations": [
+        {
+          "layerId": "engine-base",
+          "kind": "modulates"
+        }
+      ],
+      "candidateModules": [
+        "anae.lfo@0.1.0",
+        "anae.gain@0.1.0"
+      ],
+      "nodes": [
+        {
+          "nodeId": "mod-lfo",
+          "moduleId": "anae.lfo",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "rate": 2.6,
+            "depth": 0.28
+          },
+          "envelopes": {},
+          "label": "怠速抖动 LFO"
+        },
+        {
+          "nodeId": "mod-gain",
+          "moduleId": "anae.gain",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "gain": 0.85
+          },
+          "envelopes": {},
+          "label": "被 LFO 调制的增益"
+        }
+      ],
+      "sharedNodeIds": [
+        "engine-bus"
+      ],
+      "support": "wired"
+    }
+  ],
+  "sharedNodes": [
+    {
+      "nodeId": "engine-bus",
+      "moduleId": "anae.mixer",
+      "moduleVersion": "0.1.0",
+      "parameters": {
+        "inputs": 2.0
+      },
+      "envelopes": {},
+      "label": "引擎混音总线"
+    },
+    {
+      "nodeId": "engine-master",
+      "moduleId": "anae.gain",
+      "moduleVersion": "0.1.0",
+      "parameters": {
+        "gain": 0.9
+      },
+      "envelopes": {},
+      "label": "引擎总输出增益"
+    }
+  ],
+  "connections": [
+    {
+      "connectionId": "wire-saw-modgain",
+      "from": {
+        "nodeId": "saw-engine",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "mod-gain",
+        "portId": "audioIn"
+      }
+    },
+    {
+      "connectionId": "wire-lfo-modgain",
+      "from": {
+        "nodeId": "mod-lfo",
+        "portId": "controlOut"
+      },
+      "to": {
+        "nodeId": "mod-gain",
+        "portId": "modulationIn"
+      }
+    },
+    {
+      "connectionId": "wire-modgain-lp",
+      "from": {
+        "nodeId": "mod-gain",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "engine-lp",
+        "portId": "audioIn"
+      }
+    },
+    {
+      "connectionId": "wire-lp-gain",
+      "from": {
+        "nodeId": "engine-lp",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "engine-gain",
+        "portId": "audioIn"
+      }
+    },
+    {
+      "connectionId": "wire-gain-bus",
+      "from": {
+        "nodeId": "engine-gain",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "engine-bus",
+        "portId": "in1"
+      }
+    },
+    {
+      "connectionId": "wire-noise-gain",
+      "from": {
+        "nodeId": "mechanical-noise",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "mechanical-gain",
+        "portId": "audioIn"
+      }
+    },
+    {
+      "connectionId": "wire-mech-bus",
+      "from": {
+        "nodeId": "mechanical-gain",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "engine-bus",
+        "portId": "in2"
+      }
+    },
+    {
+      "connectionId": "wire-bus-master",
+      "from": {
+        "nodeId": "engine-bus",
+        "portId": "audioOut"
+      },
+      "to": {
+        "nodeId": "engine-master",
+        "portId": "audioIn"
+      }
+    }
+  ],
+  "output": {
+    "nodeId": "engine-master",
+    "portId": "audioOut"
+  },
+  "timeline": [
+    {
+      "stageId": "crank",
+      "startSeconds": 0.0,
+      "endSeconds": 0.6,
+      "label": "启动",
+      "layerIds": [
+        "engine-base",
+        "mechanical"
+      ]
+    },
+    {
+      "stageId": "idle",
+      "startSeconds": 0.6,
+      "endSeconds": 2.0,
+      "label": "怠速",
+      "layerIds": [
+        "engine-base",
+        "mechanical",
+        "idle-modulation"
+      ]
+    },
+    {
+      "stageId": "rev",
+      "startSeconds": 2.0,
+      "endSeconds": 3.6,
+      "label": "升转速",
+      "layerIds": [
+        "engine-base",
+        "mechanical"
+      ]
+    },
+    {
+      "stageId": "hold",
+      "startSeconds": 3.6,
+      "endSeconds": 5.0,
+      "label": "保持转速",
+      "layerIds": [
+        "engine-base",
+        "mechanical",
+        "idle-modulation"
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "controlId": "rpm",
+      "label": "转速",
+      "kind": "continuous",
+      "unit": "rpm",
+      "minimum": 700.0,
+      "maximum": 7000.0,
+      "default": 900.0,
+      "smoothingMs": 120.0,
+      "mappingText": "基频 30–220 Hz 随 RPM 线性上升；超过 4000 rpm 后机械噪声层增益提高，低通截止上移。",
+      "affectsLayerIds": [
+        "engine-base",
+        "mechanical"
+      ],
+      "support": "unsupported",
+      "supportReason": "受限操作集没有外部参数绑定；该控制只作为设计目标保留。"
+    },
+    {
+      "controlId": "throttle",
+      "label": "油门",
+      "kind": "continuous",
+      "unit": "ratio",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "default": 0.15,
+      "smoothingMs": 80.0,
+      "mappingText": "油门开度决定增益与低通截止的上升幅度；松油门时按 80 ms 平滑回落，避免爆音。",
+      "affectsLayerIds": [
+        "engine-base",
+        "mechanical"
+      ],
+      "support": "unsupported",
+      "supportReason": "受限操作集没有外部参数绑定；该控制只作为设计目标保留。"
+    },
+    {
+      "controlId": "load",
+      "label": "负载",
+      "kind": "continuous",
+      "unit": "ratio",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "default": 0.2,
+      "smoothingMs": 200.0,
+      "mappingText": "负载越大，低频越厚、共振越明显；200 ms 平滑模拟传动系统的惯性。",
+      "affectsLayerIds": [
+        "engine-base",
+        "mechanical"
+      ],
+      "support": "unsupported",
+      "supportReason": "受限操作集没有外部参数绑定；该控制只作为设计目标保留。"
+    }
+  ],
+  "constraints": {
+    "hard": [
+      "必须随 RPM 连续变化，不能是固定 5 秒的一次性音效。",
+      "试听窗口只有 5 秒，但资产必须能持续运行。"
+    ],
+    "soft": [
+      "怠速与加速之间的过渡要平滑，不能爆音。"
+    ]
+  },
+  "procedural": {
+    "continuous": true,
+    "previewSeconds": 5.0,
+    "previewConditions": [
+      {
+        "controlId": "rpm",
+        "value": 3000.0
+      },
+      {
+        "controlId": "throttle",
+        "value": 0.4
+      }
+    ],
+    "states": [
+      {
+        "stateId": "idle",
+        "label": "怠速"
+      },
+      {
+        "stateId": "accel",
+        "label": "加速"
+      },
+      {
+        "stateId": "cruise",
+        "label": "巡航"
+      }
+    ],
+    "transitions": [
+      {
+        "from": "idle",
+        "to": "accel",
+        "seconds": 0.8
+      },
+      {
+        "from": "accel",
+        "to": "cruise",
+        "seconds": 1.5
+      },
+      {
+        "from": "cruise",
+        "to": "idle",
+        "seconds": 2.0
+      }
+    ],
+    "events": [
+      {
+        "eventId": "ignition",
+        "label": "点火",
+        "controlId": null,
+        "description": "启动瞬间的一次性点火事件；当前只能由工程内 event-source 定时触发。"
+      },
+      {
+        "eventId": "throttle-blip",
+        "label": "补油",
+        "controlId": "throttle",
+        "description": "驾驶员快速点油门的外部事件；当前没有外部事件入口，只作为设计目标。"
+      }
+    ],
+    "random": {
+      "kind": "seeded",
+      "seed": 11
+    }
+  },
+  "planId": "plan-1f2e3d4c5b6a7988",
+  "planRevision": 1,
+  "createdAt": "2026-12-14T09:05:12.870Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "sess-engine-proc-001",
+    "graphId": "g-engine-proc",
+    "fileName": "engine-proc.soundgraph"
+  },
+  "conversationId": "conv-2a9f6c1e8d4b7035",
+  "requestId": "req-8b3e5d2a7c1f9046",
+  "taskId": null,
+  "runId": "run-6c2b9e4a1f8d3057",
+  "baseGraphRevision": 27,
+  "baseDefinitionRevision": 5,
+  "draftId": "draft-8e2a5c9f1b7d4063",
+  "appliedRevision": null,
+  "appliedAt": null,
+  "model": {
+    "model": "deepseek-v4.1-flash",
+    "provider": "deepseek",
+    "route": "plan",
+    "latencyMs": 2310,
+    "usage": {
+      "inputTokens": 3024,
+      "outputTokens": 1755,
+      "totalTokens": 4779
+    },
+    "synthetic": null
+  },
+  "support": {
+    "host": "anae-sound-plan/1",
+    "contract": "anae-sound-plan/1",
+    "features": {
+      "nodeAndConnectionGraph": {
+        "support": "wired",
+        "detail": "node.add / connection.add 由 Core 校验并落图。"
+      },
+      "staticParameters": {
+        "support": "wired",
+        "detail": "parameter.set 接受目录范围内的有限数值。"
+      },
+      "parameterEnvelopes": {
+        "support": "wired",
+        "detail": "envelope.set 写入参数包络；Core 校验时间点严格递增。"
+      },
+      "scheduledEvents": {
+        "support": "wired",
+        "detail": "event-source 模块与时间线触发事件可表达固定时刻的触发。"
+      },
+      "internalModulation": {
+        "support": "partial",
+        "detail": "anae.lfo 的 controlOut 可驱动 gain.modulationIn，速率与深度是静态参数。"
+      },
+      "externalContinuousControls": {
+        "support": "unsupported",
+        "detail": "受限操作集没有公开参数绑定；RPM/Throttle/Speed 等外部量无法写入工程。"
+      },
+      "externalEvents": {
+        "support": "unsupported",
+        "detail": "没有 Step/碰撞等外部事件入口；只能使用工程内 event-source 定时触发。"
+      },
+      "stateTransitions": {
+        "support": "unsupported",
+        "detail": "SoundGraph 没有状态机；状态与转换只在计划里描述。"
+      },
+      "deterministicSeed": {
+        "support": "partial",
+        "detail": "噪声模块的种子由工程决定，计划只能描述期望的随机幅度。"
+      }
+    },
+    "unsupported": [
+      {
+        "feature": "externalContinuousControls",
+        "reason": "受限操作集没有公开参数绑定；RPM/Throttle/Speed 等外部量无法写入工程。"
+      },
+      {
+        "feature": "stateTransitions",
+        "reason": "SoundGraph 没有状态机；状态与转换只在计划里描述。"
+      },
+      {
+        "feature": "externalEvents",
+        "reason": "没有 Step/碰撞等外部事件入口；只能使用工程内 event-source 定时触发。"
+      },
+      {
+        "feature": "deterministicSeed",
+        "reason": "噪声模块的种子由工程决定，计划只能描述期望的随机幅度。"
+      }
+    ]
+  },
+  "diagnostics": [],
+  "mapping": {
+    "checkedAt": "2026-12-14T09:06:44.203Z",
+    "graphRevision": 28,
+    "draftId": "draft-8e2a5c9f1b7d4063",
+    "layers": [
+      {
+        "layerId": "engine-base",
+        "status": "implemented",
+        "nodeIds": [
+          "engine-gain",
+          "engine-lp",
+          "saw-engine"
+        ],
+        "connectionIds": [
+          "wire-gain-bus",
+          "wire-lp-gain",
+          "wire-modgain-lp",
+          "wire-saw-modgain"
+        ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-gain-bus",
+          "wire-lp-gain",
+          "wire-modgain-lp",
+          "wire-saw-modgain"
+        ],
+        "parameterTargets": [
+          {
+            "nodeId": "saw-engine",
+            "parameterId": "frequency",
+            "plannedValue": 55.0,
+            "actualValue": 55.0,
+            "status": "matched"
+          },
+          {
+            "nodeId": "saw-engine",
+            "parameterId": "frequency",
+            "plannedValue": "envelope",
+            "actualValue": "envelope",
+            "status": "matched"
+          },
+          {
+            "nodeId": "engine-lp",
+            "parameterId": "frequency",
+            "plannedValue": 480.0,
+            "actualValue": 480.0,
+            "status": "matched"
+          },
+          {
+            "nodeId": "engine-lp",
+            "parameterId": "resonance",
+            "plannedValue": 8.0,
+            "actualValue": 8.0,
+            "status": "matched"
+          },
+          {
+            "nodeId": "engine-gain",
+            "parameterId": "gain",
+            "plannedValue": 0.72,
+            "actualValue": 0.72,
+            "status": "matched"
+          }
+        ],
+        "outputPath": true,
+        "missingNodeIds": [],
+        "missingConnectionIds": [],
+        "reason": ""
+      },
+      {
+        "layerId": "mechanical",
+        "status": "implemented",
+        "nodeIds": [
+          "mechanical-gain",
+          "mechanical-noise"
+        ],
+        "connectionIds": [
+          "wire-mech-bus",
+          "wire-noise-gain"
+        ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-mech-bus",
+          "wire-noise-gain"
+        ],
+        "parameterTargets": [
+          {
+            "nodeId": "mechanical-gain",
+            "parameterId": "gain",
+            "plannedValue": 0.35,
+            "actualValue": 0.35,
+            "status": "matched"
+          }
+        ],
+        "outputPath": true,
+        "missingNodeIds": [],
+        "missingConnectionIds": [],
+        "reason": ""
+      },
+      {
+        "layerId": "idle-modulation",
+        "status": "implemented",
+        "nodeIds": [
+          "mod-gain",
+          "mod-lfo"
+        ],
+        "connectionIds": [
+          "wire-lfo-modgain",
+          "wire-modgain-lp",
+          "wire-saw-modgain"
+        ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-gain-bus",
+          "wire-lfo-modgain",
+          "wire-lp-gain",
+          "wire-modgain-lp"
+        ],
+        "parameterTargets": [
+          {
+            "nodeId": "mod-lfo",
+            "parameterId": "rate",
+            "plannedValue": 2.6,
+            "actualValue": 2.6,
+            "status": "matched"
+          },
+          {
+            "nodeId": "mod-lfo",
+            "parameterId": "depth",
+            "plannedValue": 0.28,
+            "actualValue": 0.28,
+            "status": "matched"
+          },
+          {
+            "nodeId": "mod-gain",
+            "parameterId": "gain",
+            "plannedValue": 0.85,
+            "actualValue": 0.85,
+            "status": "matched"
+          }
+        ],
+        "outputPath": true,
+        "missingNodeIds": [],
+        "missingConnectionIds": [],
+        "reason": ""
+      }
+    ],
+    "shared": {
+      "nodeIds": [
+        "engine-bus",
+        "engine-master"
+      ],
+      "status": "implemented",
+      "reason": "",
+      "parameterTargets": [
+        {
+          "nodeId": "engine-bus",
+          "parameterId": "inputs",
+          "plannedValue": 2.0,
+          "actualValue": 2.0,
+          "status": "matched"
+        },
+        {
+          "nodeId": "engine-master",
+          "parameterId": "gain",
+          "plannedValue": 0.9,
+          "actualValue": 0.9,
+          "status": "matched"
+        }
+      ]
+    },
+    "controls": [
+      {
+        "controlId": "rpm",
+        "layerIds": [
+          "engine-base",
+          "mechanical"
+        ],
+        "status": "unsupported",
+        "wiredNodeIds": [],
+        "reason": "当前受限操作集没有外部参数/事件绑定，工程内没有对应映射。"
+      },
+      {
+        "controlId": "throttle",
+        "layerIds": [
+          "engine-base",
+          "mechanical"
+        ],
+        "status": "unsupported",
+        "wiredNodeIds": [],
+        "reason": "当前受限操作集没有外部参数/事件绑定，工程内没有对应映射。"
+      },
+      {
+        "controlId": "load",
+        "layerIds": [
+          "engine-base",
+          "mechanical"
+        ],
+        "status": "unsupported",
+        "wiredNodeIds": [],
+        "reason": "当前受限操作集没有外部参数/事件绑定，工程内没有对应映射。"
+      }
+    ],
+    "summary": {
+      "implemented": 3,
+      "partial": 0,
+      "missing": 0,
+      "unsupported": 0,
+      "total": 3
+    },
+    "unmappedNodeIds": [],
+    "output": {
+      "planned": {
+        "nodeId": "engine-master",
+        "portId": "audioOut"
+      },
+      "actual": {
+        "nodeId": "engine-master",
+        "portId": "audioOut"
+      },
+      "matches": true
+    }
+  }
+}

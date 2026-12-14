@@ -179,7 +179,13 @@ export interface StudioControllerOptions {
    * `true`). Fixtures that drive the controller against a fake transport set
    * this to `false` so bootstrap only loads health/modules.
    */
+  readonly allowSwitch?: () => boolean;
   readonly autoStartProject?: boolean;
+  /** M3-02b: called after a project file was written successfully. The save
+   * result carries the target history version so history sync can use CAS. */
+  readonly onProjectSaved?: (path: string, saved: SaveResult) => void | Promise<void>;
+  /** M3-02b: called after an existing project file was opened successfully. */
+  readonly onProjectOpened?: (path: string) => void;
 }
 
 export interface StudioController {
@@ -239,9 +245,10 @@ export interface StudioController {
   setLayerLocked(layerId: string, locked: boolean): Promise<void>;
   toggleLayerVisibility(layerId: string): void;
   toggleSoloLayer(layerId: string): void;
-  preview(): Promise<void>;
+  applyScript(session: string, revision: number, source: string): Promise<boolean>;
+  preview(durationSeconds?: number): Promise<void>;
   stopPreview(): void;
-  exportWav(): Promise<void>;
+  exportWav(seconds?: number): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -382,6 +389,28 @@ export function createStudioController(options: StudioControllerOptions): Studio
   const sha256Fn = options.sha256Hex ?? defaultSha256Hex;
   const downloadFn = options.downloadBlob;
   const autoStartProject = options.autoStartProject !== false;
+  // M3-02b: remember the last saved project so a refresh can reopen it (and
+  // then restore its creative history). The project is identified in the URL
+  // (`?project=...`), so a refresh reopens it while a fresh tab stays blank and
+  // automated scenarios that open the bare URL never inherit another project.
+  const PROJECT_QUERY = "project";
+  const readLastProject = (): string | null => {
+    try {
+      return new URLSearchParams(window.location.search).get(PROJECT_QUERY);
+    } catch {
+      return null;
+    }
+  };
+  const writeLastProject = (path: string | null): void => {
+    try {
+      const url = new URL(window.location.href);
+      if (path === null) url.searchParams.delete(PROJECT_QUERY);
+      else url.searchParams.set(PROJECT_QUERY, path);
+      window.history.replaceState(null, "", url);
+    } catch {
+      // History API can be unavailable; the session still works without reopening.
+    }
+  };
 
   let locale: Locale = options.initialLocale ?? "zh-CN";
   let commandSerial = 0;
@@ -1345,6 +1374,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
         }),
       };
       emit();
+      writeLastProject(targetPath);
+      await options.onProjectSaved?.(targetPath, saved);
     });
   }
 
@@ -1676,6 +1707,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
     label: string,
     action: () => Promise<void>,
   ): Promise<void> {
+    if (options.allowSwitch?.() === false) return;
     recoveryToken += 1;
     await runAction(label, action, { force: true, write: false });
   }
@@ -1830,6 +1862,8 @@ export function createStudioController(options: StudioControllerOptions): Studio
       diagnosticsCount > 0 ? t("status.action.diagnosticsSuffix", { count: diagnosticsCount }) : "";
     ephemeral = { ...ephemeral, status: `${baseStatus}${diagSuffix}` };
     emit();
+    writeLastProject(path);
+    options.onProjectOpened?.(path);
   }
 
   return {
@@ -2042,6 +2076,15 @@ export function createStudioController(options: StudioControllerOptions): Studio
         // Studio always boots into a usable project so the draw canvas and preview playback work immediately.
         if (!autoStartProject) return;
         if (authoritative.sessionId !== null) return;
+        const remembered = readLastProject();
+        if (remembered !== null) {
+          try {
+            await openPathInternal(remembered, true);
+            return;
+          } catch {
+            writeLastProject(null);
+          }
+        }
         const created = await createProjectSession({ graphId: "untitled", seed: 42 });
         const startupOperations: GraphOperation[] = [
           {
@@ -2078,6 +2121,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
           status: t("status.action.createdPlain", { rev: committed.revision.graphRevision }),
         };
         emit();
+        writeLastProject(null);
       });
     },
     async createPlainProject(): Promise<void> {
@@ -3235,7 +3279,29 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
       });
     },
-    async preview(): Promise<void> {
+    async applyScript(session, revision, source) {
+      let applied = false;
+      await runAction(t("canvas.mode.script"), async () => {
+        if (session !== authoritative.sessionId || revision !== authoritative.revision?.graphRevision) return;
+        const validation = await client.validateCode(session, { source });
+        if (!validation.valid) {
+          const d = validation.diagnostics[0];
+          throw new Error(d ? d.line + ":" + d.column + " · " + d.message : "Invalid script");
+        }
+        if (session !== authoritative.sessionId) return;
+        await client.applyCode(session, { source, expectedRevision: revision, commandId: nextCommandId("apply-script") });
+        if (session !== authoritative.sessionId) return;
+        previewController.invalidate();
+        if (!await resyncConfirmed()) {
+          ephemeral = { ...ephemeral, syncState: "outOfSync" };
+          return;
+        }
+        applied = true;
+        await refreshEvents();
+      });
+      return applied;
+    },
+    async preview(durationSeconds = 0.5): Promise<void> {
       const session = authoritative.sessionId;
       if (session === null) {
         await reportError(new Error(t("error.noSession")));
@@ -3244,7 +3310,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ephemeral = { ...ephemeral, error: null, status: t("status.action.previewing") };
       emit();
 
-      const outcome = await previewController.play(session, { durationSeconds: 0.5 });
+      const outcome = await previewController.play(session, { durationSeconds, channels: authoritative.graph ? renderProfileFor(authoritative.graph).channels : 1 });
       if (outcome.status === "cancelled") return;
       if (outcome.status === "failed") {
         await reportError(outcome.error);
@@ -3278,7 +3344,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       ephemeral = { ...ephemeral, status: t("status.action.previewStopped") };
       emit();
     },
-    async exportWav(): Promise<void> {
+    async exportWav(seconds?: number): Promise<void> {
       await runAction(t("status.action.exporting"), async () => {
         const session = authoritative.sessionId;
         const current = authoritative.graph;
@@ -3286,6 +3352,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (current === null) throw new Error(t("error.noGraph"));
 
         const profile = renderProfileFor(current);
+        if (seconds !== undefined) profile.durationSeconds = seconds;
         ephemeral = {
           ...ephemeral,
           status: t("status.action.renderingExport", {

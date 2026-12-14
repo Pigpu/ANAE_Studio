@@ -15,6 +15,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -228,6 +229,112 @@ export async function clickText(cdp, selector, text, { modifiers = 0, index = 0 
   if (box === null || box.width <= 0 || box.height <= 0) throw new Error(`cannot click ${selector} with text ${text}`);
   await click(cdp, box.x, box.y, { modifiers });
   return box;
+}
+
+/**
+ * Bring the Agent thinking panel back to its bottom, the way a user would.
+ *
+ * The panel deliberately stops auto-scrolling once the user scrolls away
+ * (`shouldAutoScroll` / `nearBottom`), and it offers a sticky
+ * `.scroll-bottom-btn` for exactly this. A scenario that scrolled the panel to
+ * reach an earlier control must return to the bottom before driving controls
+ * that live below the fold, otherwise a real click lands on the composer bar
+ * that overlaps the panel's lower edge.
+ */
+async function revealPanelBottom(cdp) {
+  const state = () => evaluate(cdp, `(() => {
+    const box = document.querySelector('.thinking-stream');
+    if (box === null) return { missing: true };
+    const sticky = document.querySelector('.scroll-bottom-btn');
+    return {
+      scrollTop: Math.round(box.scrollTop),
+      scrollHeight: box.scrollHeight,
+      clientHeight: box.clientHeight,
+      atBottom: box.scrollHeight - box.clientHeight - box.scrollTop <= 2,
+      stickyVisible: sticky !== null,
+    };
+  })()`);
+  let current = await state();
+  if (current.missing === true) throw new Error("the thinking panel is not on screen");
+  if (current.atBottom) return current;
+  // Prefer the app's own control; fall back to scrolling the container.
+  if (current.stickyVisible) {
+    await clickSelector(cdp, ".scroll-bottom-btn");
+  } else {
+    await evaluate(cdp, `(() => {
+      const box = document.querySelector('.thinking-stream');
+      if (box !== null) box.scrollTop = box.scrollHeight;
+      return true;
+    })()`);
+  }
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    current = await state();
+    if (current.atBottom) return current;
+    await evaluate(cdp, `(() => {
+      const box = document.querySelector('.thinking-stream');
+      if (box !== null) box.scrollTop = box.scrollHeight;
+      return true;
+    })()`);
+    await sleep(120);
+  }
+  return current;
+}
+
+/**
+ * Click a control only after proving it is really under the pointer.
+ *
+ * Each attempt scrolls the Agent panel towards the control, re-measures it and
+ * hit-tests its centre with `document.elementFromPoint`. A control that stays
+ * covered (for example by the composer bar) is a real layout problem, so the
+ * helper throws instead of dispatching a synthetic DOM click that a user could
+ * never perform.
+ */
+async function clickWhenHittable(cdp, selector, { text = null, attempts = 14 } = {}) {
+  const probe = (scrollStep) => evaluate(cdp, `(() => {
+    const matches = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(
+      (element) => ${text === null ? "true"
+        : `(element.textContent || "").replace(/\\s+/g, " ").includes(${JSON.stringify(text)})`});
+    const element = matches[0];
+    if (element === undefined) return { missing: true };
+    const box = document.querySelector('.thinking-stream');
+    if (box !== null && ${scrollStep} !== 0) box.scrollTop += ${scrollStep};
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    const container = box === null ? null : box.getBoundingClientRect();
+    return {
+      x, y,
+      width: rect.width, height: rect.height,
+      disabled: element.disabled === true,
+      hittable: hit === element || (hit !== null && element.contains(hit)),
+      hit: hit === null ? null : hit.tagName + "." + String(hit.className || ""),
+      inPanel: container === null ? null
+        : y >= container.top && y <= container.bottom,
+      rect: [Math.round(rect.top), Math.round(rect.bottom)],
+      panel: container === null ? null
+        : [Math.round(container.top), Math.round(container.bottom)],
+      scrollTop: box === null ? null : Math.round(box.scrollTop),
+    };
+  })()`);
+  let last = null;
+  for (let index = 0; index < attempts; index += 1) {
+    // First look, then nudge the panel: small forward steps until the centre is
+    // inside the panel and hit-testable.
+    last = await probe(index === 0 ? 0 : 48);
+    if (last.missing === true) throw new Error(`cannot find ${selector}${text === null ? "" : ` with text ${text}`}`);
+    if (last.disabled === true) {
+      throw new Error(`${selector} is disabled while visible: ${JSON.stringify(last)}`);
+    }
+    if (last.hittable === true) {
+      await click(cdp, last.x, last.y);
+      return last;
+    }
+    await sleep(60);
+  }
+  throw new Error(`cannot reach ${selector}${text === null ? "" : ` with text ${text}`}`
+    + ` (covered or off-panel): ${JSON.stringify(last)}`);
 }
 
 /** Focus an input, select its content, type `value` and (optionally) press Enter. */
@@ -913,7 +1020,10 @@ async function playPreview(cdp) {  await clickSelector(cdp, "button.btn-play");
 }
 
 async function stopPreview(cdp) {
-  await clickText(cdp, "button", LABELS.stop);
+  // The M2.5 transport bar uses an icon-only stop button (#stop).
+  const hasTransportStop = await evaluate(cdp, 'document.querySelector("#stop") !== null');
+  if (hasTransportStop) await clickSelector(cdp, "#stop");
+  else await clickText(cdp, "button", LABELS.stop);
 
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
@@ -931,7 +1041,7 @@ async function renderSha(cdp) {
     const payload = await client.graph(state.sessionId);
     const hasPan = payload.graph.nodes.some((node) => node.moduleId === "anae.pan");
     const rendered = await client.renderWav(state.sessionId, {
-      durationSeconds: hasPan ? 0.5 : 0.25, channels: hasPan ? 2 : 1, sampleRate: 48000,
+      durationSeconds: document.querySelector("#duration").valueAsNumber, channels: hasPan ? 2 : 1, sampleRate: 48000,
       blockFrames: 128, seed: payload.graph.seed,
     });
     let bytes = null;
@@ -3608,8 +3718,7 @@ async function scenarioThreeEntryUi(cdp, context) {
   const projects = manifest.projects ?? [];
   const results = [];
 
-  // The Studio export profile: 0.5 s stereo as soon as a pan node exists,
-  // otherwise 0.25 s mono; the seed comes from the graph (M2.5-10c).
+  // Read the Studio duration control and use the same graph seed for the reference.
   const reading = () => evaluate(cdp, `(async () => {
     const client = window.__migrationClient;
     const sessionId = window.__migrationState.sessionId;
@@ -3617,7 +3726,7 @@ async function scenarioThreeEntryUi(cdp, context) {
     const graph = info.snapshot.graph;
     const stereo = graph.nodes.some((node) => node.moduleId === "anae.pan");
     const options = {
-      durationSeconds: stereo ? 0.5 : 0.25,
+      durationSeconds: document.querySelector("#duration").valueAsNumber,
       channels: stereo ? 2 : 1,
       sampleRate: 48000,
       blockFrames: 128,
@@ -3738,6 +3847,13 @@ async function scenarioThreeEntryUi(cdp, context) {
               .some((value) => Math.abs(Number(value) - ${project.editValue}) < 1e-6);
           })()`, { timeout: 15_000 });
         }
+        // Keep the original short benchmark windows via the real duration control.
+        const duration = await evaluate(cdp, `(async () => {
+          const graph = (await window.__migrationClient.graph(window.__migrationState.sessionId)).graph;
+          return graph.nodes.some(n => n.moduleId === "anae.pan") ? 0.5 : 0.25;
+        })()`);
+        await typeInto(cdp, "#duration", String(duration));
+        await waitFor(cdp, "document.querySelector('#duration').valueAsNumber === " + duration);
         const edited = await reading();
         const beforeSave = await reading();
 
@@ -4179,6 +4295,936 @@ async function scenarioHistoryUi(cdp, context) {
   });
 }
 
+
+/* ------------------------------------------------------------------ */
+/* M3-01 Model Provider: real HTTP streaming into the existing Studio  */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* M3-04 deterministic structured replies for the fake provider        */
+/* ------------------------------------------------------------------ */
+
+/** The text between two prompt delimiters, or null. */
+function promptBlock(text, begin, end) {
+  const start = text.indexOf(begin);
+  if (start < 0) return null;
+  const from = start + begin.length;
+  const stop = text.indexOf(end, from);
+  if (stop < 0) return null;
+  return text.slice(from, stop).trim();
+}
+
+function promptUserRequest(text) {
+  const marker = "用户需求：";
+  const start = text.indexOf(marker);
+  if (start < 0) return "";
+  const from = start + marker.length;
+  const stop = text.indexOf("\n", from);
+  return (stop < 0 ? text.slice(from) : text.slice(from, stop)).trim();
+}
+
+/**
+ * A deterministic SoundPlan built from the catalog block in the prompt.
+ *
+ * Mirrors `anae_agent/mock_tasks.py`: the module choice is a stable hash of the
+ * request text, so different requests produce different plans and no per-sound
+ * recipe lives here. It exists so the browser scenario can drive the real
+ * planning pipeline without a model.
+ */
+function fakeSoundPlan(text) {
+  const raw = promptBlock(text, "BEGIN_ANAE_CATALOG", "END_ANAE_CATALOG");
+  let catalog = [];
+  try { catalog = raw === null ? [] : JSON.parse(raw); } catch { catalog = []; }
+  if (!Array.isArray(catalog) || catalog.length === 0) {
+    return JSON.stringify({ summary: "没有模块目录", plan: {
+      schemaVersion: "1.0",
+      intent: { summary: "缺少模块目录", designType: "oneshot" },
+      layers: [],
+    } });
+  }
+  const find = (id) => catalog.find((entry) => entry.id === id);
+  const digest = createHash("sha256").update(promptUserRequest(text), "utf8").digest();
+  const choose = (candidates, salt) => {
+    const available = candidates.filter((id) => find(id) !== undefined);
+    if (available.length === 0) return null;
+    const mixed = (digest[salt % digest.length] * 251
+      + digest[(salt + 1) % digest.length]) % available.length;
+    return available[mixed];
+  };
+  // The choice is a stable hash of the request, so two different requests do not
+  // collapse onto one fixed recipe while the same request stays deterministic.
+  const sourceId = choose(["anae.noise-burst", "anae.sawtooth", "anae.square",
+    "anae.triangle", "anae.fm", "anae.white-noise", "anae.pink-noise"], 0);
+  const bodyId = choose(["anae.modal-resonator", "anae.bandpass", "anae.lowpass",
+    "anae.highpass", "anae.parametric-eq", "anae.saturation", "anae.reverb",
+    "anae.delay"], 2);
+  if (sourceId === null || bodyId === null) {
+    return JSON.stringify({ summary: "没有模块目录", plan: {
+      schemaVersion: "1.0",
+      intent: { summary: "缺少模块目录", designType: "oneshot" },
+      layers: [],
+    } });
+  }
+  const byte = (index) => digest.length > index ? digest[index] : 0;
+  const source = find(sourceId) ?? catalog[0];
+  const body = find(bodyId) ?? catalog[0];
+  const parameters = (module, ratio) => {
+    const result = {};
+    (module.parameters ?? []).slice(0, 2).forEach((parameter, index) => {
+      const span = Number(parameter.maximum) - Number(parameter.minimum);
+      const value = Number(parameter.minimum) + span * (index === 0 ? ratio : 0.5);
+      result[parameter.id] = Math.round(value * 1e6) / 1e6;
+    });
+    return result;
+  };
+  // A short request hash keeps a second creation in the same project from
+  // colliding with the nodes an earlier plan already added.
+  const suffix = digest.toString("hex").slice(0, 6);
+  const sourceNodeId = "mock-source-" + suffix;
+  const bodyNodeId = "mock-body-" + suffix;
+  const outNodeId = "mock-out-" + suffix;
+  const sourceNode = { nodeId: sourceNodeId, moduleId: source.id,
+    moduleVersion: source.version, parameters: parameters(source, 0.25 + byte(0) / 510) };
+  const bodyNode = { nodeId: bodyNodeId, moduleId: body.id,
+    moduleVersion: body.version, parameters: parameters(body, 0.3 + byte(1) / 425) };
+  const mixNode = { nodeId: outNodeId, moduleId: "anae.gain", moduleVersion: "0.1.0",
+    parameters: { gain: 0.5 },
+    envelopes: { gain: [
+      { timeSeconds: 0.0, value: 0.7 },
+      { timeSeconds: 0.15, value: 0.5 },
+      { timeSeconds: 1.2, value: 0.0 },
+    ] } };
+  const connections = [];
+  if ((source.outputs ?? []).length > 0 && (body.inputs ?? []).length > 0) {
+    connections.push({ connectionId: "mock-source-body-" + suffix,
+      from: { nodeId: sourceNodeId, portId: source.outputs[0].id },
+      to: { nodeId: bodyNodeId, portId: body.inputs[0].id } });
+  }
+  if ((body.outputs ?? []).length > 0) {
+    connections.push({ connectionId: "mock-body-out-" + suffix,
+      from: { nodeId: bodyNodeId, portId: body.outputs[0].id },
+      to: { nodeId: outNodeId, portId: "audioIn" } });
+  }
+  const instruction = promptUserRequest(text);
+  const plan = {
+    schemaVersion: "1.0",
+    intent: { summary: instruction.slice(0, 120) || "模拟 Provider 的确定性计划",
+      designType: "oneshot", durationSeconds: 1.2,
+      sources: [String(sourceId).split(".").pop()] },
+    targets: { attackMs: 4, decayMs: 400,
+      spectrum: { lowHz: 120, highHz: 9000 } },
+    layers: [
+      { layerId: "mock-excitation", name: "激励层", role: "产生初始能量的声源",
+        designNote: "由浏览器验证用的确定性 Provider 依据真实模块目录选出。",
+        candidateModules: [source.id + "@" + source.version],
+        nodes: [sourceNode],
+        relations: [{ layerId: "mock-body", kind: "feeds" }] },
+      { layerId: "mock-body", name: "共振层", role: "塑造音色与衰减",
+        pitch: { fundamentalHz: 220 + byte(2) * 2,
+          motion: byte(3) % 2 === 0 ? "falling" : "steady" },
+        candidateModules: [body.id + "@" + body.version],
+        nodes: [bodyNode], sharedNodeIds: [outNodeId] },
+    ],
+    sharedNodes: [mixNode],
+    connections,
+    output: { nodeId: outNodeId, portId: "audioOut" },
+    timeline: [
+      { stageId: "mock-attack", label: "瞬态", startSeconds: 0.0, endSeconds: 0.05 },
+      { stageId: "mock-tail", label: "尾音", startSeconds: 0.05, endSeconds: 1.2 },
+    ],
+    constraints: { hard: ["必须真的渲染出声音"] },
+  };
+  return JSON.stringify({ summary: plan.intent.summary, plan });
+}
+
+/** Implement the validated plan carried in the prompt, operation for operation. */
+function fakeSoundProgram(text) {
+  const raw = promptBlock(text, "BEGIN_ANAE_PLAN", "END_ANAE_PLAN");
+  let plan = null;
+  try { plan = raw === null ? null : JSON.parse(raw); } catch { plan = null; }
+  if (plan === null || typeof plan !== "object") {
+    return JSON.stringify({ summary: "提示词里没有计划", operations: [] });
+  }
+  const operations = [];
+  const seen = new Map();
+  const nodes = [...(plan.sharedNodes ?? []),
+    ...(plan.layers ?? []).flatMap((layer) => layer.nodes ?? [])];
+  for (const node of nodes) {
+    if (typeof node?.nodeId !== "string" || seen.has(node.nodeId)) continue;
+    seen.set(node.nodeId, node);
+    operations.push({ type: "node.add", node: {
+      id: node.nodeId, moduleId: node.moduleId, moduleVersion: node.moduleVersion,
+      layerId: "main", parameters: { ...(node.parameters ?? {}) },
+    } });
+  }
+  for (const connection of plan.connections ?? []) {
+    operations.push({ type: "connection.add", connection: {
+      id: connection.connectionId, from: { ...connection.from },
+      to: { ...connection.to },
+    } });
+  }
+  for (const node of seen.values()) {
+    for (const [parameterId, points] of Object.entries(node.envelopes ?? {})) {
+      operations.push({ type: "envelope.set", nodeId: node.nodeId,
+        parameterId, points: points.map((point) => ({ ...point })) });
+    }
+  }
+  if (plan.output) operations.push({ type: "output.set", output: { ...plan.output } });
+  return JSON.stringify({ summary: "按已校验计划落实的声音程序", operations });
+}
+
+/**
+ * A stub SoundPlan whose structure mirrors these scripted graph operations.
+ *
+ * Mirrors `tests/agent-provider/support.py::derive_plan_reply`: scenarios that
+ * were written before the planning stage script only graph operations, and the
+ * fake provider still has to answer the planning request or the run stops at the
+ * plan. Values are clamped into the real catalog ranges so a deliberately
+ * invalid batch is caught by operation validation (what those scenarios assert)
+ * rather than by the planner.
+ */
+function fakePlanFromOperations(text, operationsJson) {
+  let parsed = null;
+  try { parsed = JSON.parse(operationsJson); } catch { parsed = null; }
+  const operations = Array.isArray(parsed?.operations) ? parsed.operations : [];
+  const raw = promptBlock(text, "BEGIN_ANAE_CATALOG", "END_ANAE_CATALOG");
+  let catalog = [];
+  try { catalog = raw === null ? [] : JSON.parse(raw); } catch { catalog = []; }
+  const spec = new Map((Array.isArray(catalog) ? catalog : [])
+    .map((entry) => [entry.id + "@" + entry.version, entry]));
+  const byModule = new Map();
+  const layerOf = new Map();
+  const nodeLayer = new Map();
+  for (const operation of operations) {
+    if (operation?.type !== "node.add") continue;
+    const node = operation.node ?? {};
+    if (typeof node.id !== "string") continue;
+    const key = node.moduleId + "@" + node.moduleVersion;
+    if (!byModule.has(key)) {
+      byModule.set(key, []);
+      layerOf.set(key, "auto-layer-" + (byModule.size));
+    }
+    const definition = spec.get(key) ?? {};
+    const parameters = {};
+    for (const [parameterId, value] of Object.entries(node.parameters ?? {})) {
+      const parameter = (definition.parameters ?? []).find((item) => item.id === parameterId);
+      if (parameter === undefined || typeof value !== "number") continue;
+      parameters[parameterId] = Math.min(Math.max(value, Number(parameter.minimum)),
+        Number(parameter.maximum));
+    }
+    byModule.get(key).push({ nodeId: node.id, moduleId: node.moduleId,
+      moduleVersion: node.moduleVersion, parameters });
+    nodeLayer.set(node.id, layerOf.get(key));
+  }
+  const layers = [...byModule.entries()].map(([key, nodes]) => ({
+    layerId: layerOf.get(key),
+    name: "自动声层 " + layerOf.get(key).split("-").pop(),
+    role: "测试桩自动推导的声层",
+    candidateModules: [key],
+    nodes,
+  }));
+  if (layers.length === 0) {
+    layers.push({ layerId: "auto-layer", name: "自动声层",
+      role: "测试桩：该批次没有可推导的节点" });
+  }
+  const connections = [];
+  const envelopes = new Map();
+  let output = null;
+  for (const operation of operations) {
+    if (operation?.type === "connection.add" && typeof operation.connection?.id === "string") {
+      connections.push({ connectionId: operation.connection.id,
+        from: { ...operation.connection.from }, to: { ...operation.connection.to } });
+    } else if (operation?.type === "envelope.set"
+      && typeof operation.nodeId === "string"
+      && typeof operation.parameterId === "string") {
+      if (!envelopes.has(operation.nodeId)) envelopes.set(operation.nodeId, {});
+      envelopes.get(operation.nodeId)[operation.parameterId] =
+        (operation.points ?? []).map((point) => ({
+          timeSeconds: Number(point.timeSeconds ?? 0),
+          value: Number(point.value ?? 0),
+        }));
+    } else if (operation?.type === "output.set" && operation.output) {
+      output = { nodeId: operation.output.nodeId, portId: operation.output.portId };
+    }
+  }
+  for (const layer of layers) {
+    for (const node of layer.nodes ?? []) {
+      if (envelopes.has(node.nodeId)) node.envelopes = envelopes.get(node.nodeId);
+    }
+  }
+  const plan = {
+    schemaVersion: "1.0",
+    intent: { summary: parsed?.summary ?? "测试桩自动推导的设计计划",
+      designType: "oneshot", durationSeconds: 4.0 },
+    layers, connections, output,
+  };
+  return JSON.stringify({ summary: plan.intent.summary, plan });
+}
+
+/**
+ * Local OpenAI-compatible model service for the browser scenario.
+ *
+ * The Studio talks to it through the production provider adapter, so the test
+ * exercises URL joining, the Authorization header, SSE framing, usage parsing
+ * and abort-for-cancel exactly as a real service would.
+ */
+async function startFakeProviderServer() {
+  const state = {
+    scenario: "fast", delay: 8, reasoning: false,
+    draftContent: null, routeContent: null, requests: [], draftSequence: [],
+    // M3-04: scripted SoundPlan reply; `null` means "derive from the catalog".
+    planContent: null,
+  };
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      let body = null;
+      try { body = raw === "" ? null : JSON.parse(raw); } catch { body = null; }
+      state.requests.push({
+        method: req.method ?? "GET",
+        url: req.url ?? "",
+        authorization: req.headers.authorization ?? null,
+        body,
+      });
+      if (req.method === "GET" && (req.url ?? "").endsWith("/models")) {
+        res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ data: [{ id: "fake-chat" }, { id: "fake-mini" }] }));
+        return;
+      }
+      if (!(req.url ?? "").endsWith("/chat/completions")) {
+        res.writeHead(404, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ error: { message: "not found" } }));
+        return;
+      }
+      if (state.scenario === "error") {
+        res.writeHead(500, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({ error: { message: "fake provider failed" } }));
+        return;
+      }
+      if (body !== null && body.stream !== true) {
+        const systemText = Array.isArray(body.messages)
+          ? body.messages.filter((item) => item.role === "system")
+            .map((item) => item.content ?? "").join("\n")
+          : "";
+        const allText = Array.isArray(body.messages)
+          ? body.messages.map((item) => item.content ?? "").join("\n")
+          : systemText;
+        // M3-04: the planning and plan-driven generation steps are structured
+        // host tasks. A scenario may script them (`planContent` for the plan,
+        // `draftContent`/`draftSequence` for the program); otherwise they are
+        // answered deterministically from the real catalog/plan in the prompt,
+        // exactly like the mock provider's `mock_tasks` module does.
+        if (systemText.includes("ANAE-TASK:sound-plan")) {
+          const scripted = state.draftSequence.length > 0
+            ? state.draftSequence[0]
+            : state.draftContent;
+          // A scenario that scripts the graph operations gets a plan derived
+          // from them (as the Python fake does); otherwise the plan is derived
+          // from the real catalog.
+          const content = state.planContent
+            ?? (scripted !== null && scripted !== undefined
+              ? fakePlanFromOperations(allText, scripted)
+              : fakeSoundPlan(allText));
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content },
+                        finish_reason: "stop" }],
+            usage: { prompt_tokens: 320, completion_tokens: 260, total_tokens: 580 },
+          }));
+          return;
+        }
+        if (systemText.includes("ANAE-TASK:sound-program")) {
+          const scripted = state.draftSequence.length > 0
+            ? state.draftSequence.shift()
+            : state.draftContent;
+          const content = scripted ?? fakeSoundProgram(allText);
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content },
+                        finish_reason: "stop" }],
+            usage: { prompt_tokens: 380, completion_tokens: 180, total_tokens: 560 },
+          }));
+          return;
+        }
+        const isRouter = systemText.includes("调度器");
+        const content = isRouter
+          ? (state.routeContent ?? '{"action":"chat","reason":"default chat"}')
+          : (state.draftSequence.length > 0
+            ? state.draftSequence.shift()
+            : (state.draftContent ?? "OK"));
+        res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+        res.end(JSON.stringify({
+          model: "fake-chat",
+          choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        }));
+        return;
+      }
+      const pieces = state.scenario === "plan"
+        ? [JSON.stringify({durationSeconds:2, summary:"雨声", layers:[{id:"rain",name:"雨滴",role:"前景",motion:"渐弱",modules:["noise"]}]})]
+        : state.scenario === "markdown"
+        ? ["**加粗**", " 和 `代码`", "\n\n- 一", "\n- 二"]
+        : state.scenario === "slow"
+        ? ["slow-", "stream-", "one-", "two-", "three-", "four-", "five-", "six-", "seven-", "done"]
+        : ["AGENT ", "REAL ", "STREAM ", "OK"];
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        "connection": "close",
+      });
+      let index = 0;
+      const send = (payload) => { res.write("data: " + JSON.stringify(payload) + "\n\n"); };
+      if (state.reasoning) {
+        for (const piece of ["先分析", "再作答。"]) {
+          send({ model: "fake-chat", choices: [{ index: 0, delta: { reasoning_content: piece }, finish_reason: null }] });
+        }
+      }
+      const tick = () => {
+        if (res.destroyed) return;
+        if (state.scenario === "interrupt" && index === 2) { res.destroy(); return; }
+        if (index >= pieces.length) {
+          send({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+          send({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        send({ model: "fake-chat", choices: [{ index: 0, delta: { content: pieces[index] }, finish_reason: null }] });
+        index += 1;
+        setTimeout(tick, state.delay);
+      };
+      tick();
+    });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    state,
+    baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
+    async close() { await new Promise((done) => server.close(done)); },
+    chatRequests() { return state.requests.filter((item) => item.url.endsWith("/chat/completions")); },
+    lastChatBody() { const list = this.chatRequests(); return list[list.length - 1]?.body ?? null; },
+  };
+}
+
+/** Call the agent API from Node (setup and assertions that are not UI driven). */
+async function agentApi(base, path, method = "GET", body = undefined) {
+  const response = await fetch(base + "/api/anae/v1/agent" + path, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = await response.json();
+  if (!payload.ok) throw new Error("agent API " + method + " " + path + " failed: " + JSON.stringify(payload.error));
+  return payload.value;
+}
+
+async function resetAgentProfiles(base) {
+  const settings = await agentApi(base, "/settings");
+  for (const profile of settings.profiles) {
+    if (!profile.readOnly) await agentApi(base, "/settings/profiles/" + encodeURIComponent(profile.id), "DELETE");
+  }
+}
+
+async function configureFakeProfile(base, fake) {
+  const created = await agentApi(base, "/settings/profiles", "POST", {
+    kind: "local",
+    preset: "qwen-beijing",
+    name: "Fake Local",
+    baseUrl: fake.baseUrl,
+    modelId: "fake-chat",
+  });
+  return created.activeProfileId;
+}
+
+async function scenarioAgent(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-01 Model Provider";
+  const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({ action: "chat", reason: "普通对话" });
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const waitText = (selector, needle, timeout = 15_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  const waitAura = (visible, timeout = 12_000) => waitFor(cdp,
+    `(document.querySelectorAll(".canvas-viewport.agent-active").length > 0) === ${visible}`,
+    { timeout });
+  const sendMessage = async (message) => {
+    await typeInto(cdp, ".capsule-input", message, { enter: true });
+  };
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+    const revisionBefore = await evaluate(cdp, "window.__migrationState.revision");
+    const nodesBefore = await evaluate(cdp,
+      "(window.__migrationState.nodeCount ?? 0)");
+
+    await rec.run(group, "agent.model-settings-profile", "Existing model settings surface shows the backend profile", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .profile-row").length >= 1', { timeout: 10_000 });
+      const row = await evaluate(cdp, `(() => {
+        const element = document.querySelector(".dock-right .profile-row");
+        return { text: element.textContent.replace(/\\s+/g, " "), active: element.classList.contains("active") };
+      })()`);
+      if (!row.text.includes("fake-chat")) throw new Error("profile row lacks the model id: " + row.text);
+      if (!row.text.includes("Fake Local")) throw new Error("profile row lacks the profile name: " + row.text);
+      if (!row.active) throw new Error("the configured profile is not the active one");
+      await screenshotNamed(cdp, shotsDir, "agent-01-model-settings");
+      return "profile Fake Local · fake-chat is active";
+    });
+
+    await rec.run(group, "agent.model-settings-models", "Fetch models from the saved profile", async () => {
+      await clickSelector(cdp, ".dock-right .profile-main");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await clickText(cdp, ".dock-right .mini-btn", "获取模型列表");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .model-select option").length === 2',
+        { timeout: 12_000 });
+      const options = await evaluate(cdp,
+        '[...document.querySelectorAll(".dock-right .model-select option")].map((option) => option.value)');
+      if (options.join(",") !== "fake-chat,fake-mini") throw new Error("unexpected models: " + options.join(","));
+      return "model list = " + options.join(", ");
+    });
+
+    await rec.run(group, "agent.model-settings-test", "Explicit connection test succeeds", async () => {
+      await clickText(cdp, ".dock-right .mini-btn", "测试连接");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .test-result.ok").length === 1', { timeout: 20_000 });
+      const result = await textOf(".dock-right .test-result");
+      if (!result.includes("连接成功")) throw new Error("connection result: " + result);
+      await screenshotNamed(cdp, shotsDir, "agent-02-test-connection");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return result;
+    });
+
+    await rec.run(group, "agent.model-settings-template", "Liquid Glass template menu lists providers and fills the draft", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickSelector(cdp, ".dock-right .lg-menu-trigger");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .lg-morph-shell .lg-menu-item").length >= 9', { timeout: 8000 });
+      const options = await evaluate(cdp,
+        '[...document.querySelectorAll(".dock-right .lg-morph-shell .lg-menu-item")].map((item) => item.textContent.trim())');
+      if (!options.some((label) => label.includes("Qwen / Model Studio (Beijing)")) || !options.some((label) => label.includes("Mock"))) {
+        throw new Error("template menu missing providers: " + options.join(","));
+      }
+      await clickText(cdp, ".dock-right .lg-morph-shell .lg-menu-item", "Qwen / Model Studio (Beijing)");
+      await sleep(250);
+      await clickText(cdp, ".dock-right button", "添加配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await sleep(250);
+      const draft = await evaluate(cdp, `(() => {
+        const inputs = [...document.querySelectorAll(".dock-right .editor .glass-field-input")];
+        const values = inputs.map((input) => input.value);
+        const preview = document.querySelector(".dock-right .endpoint-preview")?.textContent ?? "";
+        return { values, preview };
+      })()`);
+      if (!draft.values.some((value) => value.includes("cn-beijing.maas.qianwenaiapi.com"))) {
+        throw new Error("qwen-beijing base URL not filled: " + JSON.stringify(draft));
+      }
+      if (!draft.values.some((value) => value.includes("qwen3.8-omni-flash"))) {
+        throw new Error("qwen-beijing model not filled: " + JSON.stringify(draft));
+      }
+      if (!draft.preview.includes("/compatible-mode/v1/chat/completions")) {
+        throw new Error("endpoint preview wrong: " + draft.preview);
+      }
+      await screenshotNamed(cdp, shotsDir, "agent-10-template");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return "template " + options.length + " options; qwen-beijing fills base/model and previews the exact URL";
+    });
+
+    await rec.run(group, "agent.reasoning-display", "Model reasoning is shown separately from the answer", async () => {
+      fake.state.scenario = "fast";
+      fake.state.delay = 120;
+      fake.state.reasoning = true;
+      await sendMessage("深度思考测试");
+      await waitText(".assistant-bubble.streaming .reasoning-text", "先分析", 15_000);
+      await waitAura(false, 15_000);
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn .reasoning-box").length >= 1', { timeout: 10_000 });
+      const reasoning = await textOf(".chat-turn .reasoning-box .reasoning-text");
+      const answer = await textOf(".chat-turn .assistant-bubble .assistant-text");
+      if (!(reasoning ?? "").includes("先分析") || !(reasoning ?? "").includes("再作答")) {
+        throw new Error("reasoning text missing: " + reasoning);
+      }
+      if ((answer ?? "").includes("先分析") || !(answer ?? "").includes("AGENT REAL STREAM OK")) {
+        throw new Error("answer mixed with reasoning: " + answer);
+      }
+      await screenshotNamed(cdp, shotsDir, "agent-11-reasoning");
+      fake.state.reasoning = false;
+      fake.state.delay = 8;
+      return "reasoning in its own collapsible block; answer stays clean";
+    });
+
+    await rec.run(group, "agent.model-settings-add", "Add profile opens the form inside the visible dock", async () => {
+      // Regression for "clicking Add did nothing": the form is inserted below
+      // the saved-profile list, so it must be scrolled into view.
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickText(cdp, ".dock-right button", "添加配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      const inView = await evaluate(cdp, `(() => {
+        const editor = document.querySelector(".dock-right .editor");
+        const dock = document.querySelector(".dock-right .model-scroll");
+        const e = editor.getBoundingClientRect();
+        const d = dock.getBoundingClientRect();
+        return { visible: e.top < d.bottom && e.bottom > d.top,
+                 top: Math.round(e.top), dockTop: Math.round(d.top), dockBottom: Math.round(d.bottom) };
+      })()`);
+      if (!inView.visible) throw new Error("form opened outside the visible dock: " + JSON.stringify(inView));
+      await screenshotNamed(cdp, shotsDir, "agent-09-add-profile");
+      await clickText(cdp, ".dock-right .mini-btn.ghost", "取消");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 0', { timeout: 5000 });
+      return "form opened inside the visible dock (" + inView.top + " within " + inView.dockTop + "–" + inView.dockBottom + ")";
+    });
+
+    await rec.run(group, "agent.model-settings-save", "Saving a profile shows a confirmation", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await clickSelector(cdp, ".dock-right .profile-main");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .editor").length === 1', { timeout: 8000 });
+      await clickText(cdp, ".dock-right .mini-btn.primary", "保存配置");
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .save-notice").length === 1', { timeout: 10_000 });
+      const notice = await textOf(".dock-right .save-notice");
+      if (!(notice ?? "").includes("保存")) throw new Error("save notice missing: " + notice);
+      return notice;
+    });
+
+    await rec.run(group, "agent.thinking-toggle", "Liquid Glass switch beside send sets the per-message thinking mode", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      const toggle = ".thinking-toggle";
+      const idle = await evaluate(cdp, `document.querySelector(${JSON.stringify(toggle)})?.getAttribute("aria-pressed") ?? null`);
+      if (idle !== "false") throw new Error("thinking toggle is not off by default: " + idle);
+      await clickSelector(cdp, toggle);
+      await sleep(250);
+      const enabled = await evaluate(cdp, `document.querySelector(${JSON.stringify(toggle)})?.getAttribute("aria-pressed") ?? null`);
+      if (enabled !== "true") throw new Error("thinking toggle did not turn on: " + enabled);
+      await sendMessage("开启深度思考");
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 20_000 });
+      await waitAura(false, 15_000);
+      const body = fake.lastChatBody();
+      if (body?.enable_thinking !== true) {
+        const recent = fake.chatRequests().slice(-3).map((item) => ({
+          stream: item.body?.stream,
+          enable: item.body?.enable_thinking,
+          last: String(item.body?.messages?.at?.(-1)?.content ?? "").slice(0, 24),
+        }));
+        throw new Error("enable_thinking not sent: " + JSON.stringify(body)
+          + " recent=" + JSON.stringify(recent)
+          + " lastInput=" + JSON.stringify(await evaluate(cdp, "window.__lastAgentSendInput ?? null")));
+      }
+      await clickSelector(cdp, toggle);
+      await sleep(250);
+      const turnsBefore = await countOf(".chat-turn");
+      await sendMessage("关闭深度思考");
+      await waitFor(cdp, `document.querySelectorAll(".chat-turn").length > ${turnsBefore}`, { timeout: 20_000 });
+      await waitAura(false, 15_000);
+      const bodyOff = fake.lastChatBody();
+      if (bodyOff?.enable_thinking !== false) throw new Error("enable_thinking=false not sent: " + JSON.stringify(bodyOff));
+      await screenshotNamed(cdp, shotsDir, "agent-12-thinking-toggle");
+      return "liquid glass switch on/off reaches the provider request";
+    });
+
+    await rec.run(group, "agent.stream-reply", "Real HTTP streaming reply appears in the existing chat", async () => {
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      await sendMessage("你好，请用测试短语回答");
+      await waitAura(true, 10_000);
+      await waitText(".chat-turn .assistant-bubble .assistant-text", "AGENT REAL STREAM OK", 20_000);
+      await waitAura(false, 15_000);
+      const reply = await textOf(".chat-turn .assistant-bubble .assistant-text");
+      if (!reply.includes("AGENT REAL STREAM OK")) throw new Error("reply body: " + reply);
+      const meta = await textOf(".chat-turn .assistant-meta");
+      if (!meta.includes("fake-chat")) throw new Error("reply metadata lacks model id: " + meta);
+      await screenshotNamed(cdp, shotsDir, "agent-03-streamed-reply");
+      return "reply streamed and rendered: " + reply;
+    });
+
+    await rec.run(group, "agent.markdown", "Model output is rendered as formatted Markdown", async () => {
+      fake.state.scenario = "markdown";
+      fake.state.delay = 8;
+      await sendMessage("请用 Markdown 回答：加粗、代码和列表");
+      await waitFor(cdp, `(() => {
+        const strong = document.querySelector(".chat-turn .assistant-bubble .md-body strong");
+        return strong !== null && (strong.textContent || "").includes("加粗");
+      })()`, { timeout: 20_000 });
+      await waitFor(cdp,
+        'document.querySelectorAll(".chat-turn .assistant-bubble .md-body li").length >= 2',
+        { timeout: 20_000 });
+      await waitAura(false, 10_000);
+      const html = await evaluate(cdp, `(() => {
+        const body = [...document.querySelectorAll(".chat-turn .assistant-bubble .md-body")].at(-1);
+        return body === undefined ? "" : body.innerHTML;
+      })()`);
+      if (!html.includes("<strong>") || !html.includes("<code>") || !html.includes("<li>")) {
+        throw new Error("markdown elements missing: " + String(html).slice(0, 300));
+      }
+      fake.state.scenario = "fast";
+      await screenshotNamed(cdp, shotsDir, "agent-13-markdown");
+      return "bold, inline code and list rendered from the streamed reply";
+    });
+
+    await rec.run(group, "agent.stream-incremental", "Reply text grows incrementally while streaming", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第二问：慢速流式");
+      await waitFor(cdp,
+        'document.querySelectorAll(".assistant-bubble.streaming .assistant-text").length === 1', { timeout: 10_000 });
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      const first = await textOf(".assistant-bubble.streaming .assistant-text");
+      await sleep(250);
+      const second = await textOf(".assistant-bubble.streaming .assistant-text");
+      if (!(second.length > first.length && first.length > 0)) {
+        throw new Error("stream did not grow: first=" + JSON.stringify(first) + " second=" + JSON.stringify(second));
+      }
+      await waitAura(false, 20_000);
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "text grew " + first.length + " → " + second.length + " chars";
+    });
+
+    await rec.run(group, "agent.aura-lifecycle", "Running aura starts with the request and ends with the reply", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第三问：光效生命周期");
+      await waitAura(true, 10_000);
+      const during = await countOf(".canvas-viewport.agent-active");
+      await waitFor(cdp, 'document.querySelectorAll(".active-turn .stop-run").length >= 1', { timeout: 8000 });
+      await waitFor(cdp, 'document.querySelector(".active-turn .assistant-text")?.textContent.includes("slow-")');
+      await waitFor(cdp, 'Array.from(document.querySelectorAll(".chat-turn .user-bubble")).filter(el => el.textContent.includes("第三问：光效生命周期")).length === 1', {timeout: 500});
+      if (await countOf(".active-turn .run-dot.lit") !== 3) throw new Error("Missing progress lights");
+      if (await countOf(".active-turn .assistant-bubble") !== 1 || await countOf(".agent-chat-card") !== 0) {
+        throw new Error("Expected one streaming assistant bubble without an extra progress card");
+      }
+      await waitAura(false, 20_000);
+      await sleep(400);
+      const after = await countOf(".canvas-viewport.agent-active");
+      const card = await countOf(".active-turn .stop-run");
+      if (during !== 1 || after !== 0 || card !== 0) {
+        throw new Error("aura during=" + during + " after=" + after + " card=" + card);
+      }
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "aura on during request, off after completion";
+    });
+
+    await rec.run(group, "agent.multi-turn-context", "The second request carries the earlier conversation", async () => {
+      const body = fake.lastChatBody();
+      if (body === null || !Array.isArray(body.messages)) throw new Error("no chat body recorded");
+      const roles = body.messages.map((message) => message.role);
+      if (roles[0] !== "system") throw new Error("missing system prompt: " + roles.join(","));
+      const userMessages = body.messages.filter((message) => message.role === "user");
+      const assistantMessages = body.messages.filter((message) => message.role === "assistant");
+      if (userMessages.length < 3) throw new Error("history lost: users=" + userMessages.length);
+      if (assistantMessages.length < 2) throw new Error("assistant history lost: " + assistantMessages.length);
+      return "messages=" + roles.length + " users=" + userMessages.length
+        + " assistants=" + assistantMessages.length;
+    });
+
+    await rec.run(group, "agent.stop-generation", "Stop cancels the request and keeps the partial text", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      await sendMessage("第四问：请生成很长的回复");
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      await clickText(cdp, ".active-turn .stop-run", "停止");
+      await waitAura(false, 8000);
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn .assistant-bubble.turn-cancelled").length >= 1',
+        { timeout: 8000 });
+      await sleep(300);
+      const cancelled = await textOf(".chat-turn .assistant-bubble.turn-cancelled .assistant-text");
+      const card = await countOf(".active-turn .stop-run");
+      if (card !== 0) throw new Error("progress card still visible after stop");
+      if ((cancelled ?? "").length === 0) throw new Error("partial text was discarded");
+      await screenshotNamed(cdp, shotsDir, "agent-04-stopped");
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "cancelled, partial text kept (" + cancelled.length + " chars)";
+    });
+
+    await rec.run(group, "agent.duplicate-send", "A second send while running is ignored", async () => {
+      fake.state.scenario = "slow";
+      fake.state.delay = 150;
+      const before = fake.chatRequests().length;
+      await sendMessage("第五问：防止重复发送");
+      await waitText(".assistant-bubble.streaming .assistant-text", "slow-", 10_000);
+      await typeInto(cdp, ".capsule-input", "重复点击不应发送", { enter: true });
+      await sleep(400);
+      const after = fake.chatRequests().length;
+      // One unified send performs a router call plus the streaming answer.
+      if (after !== before + 2) throw new Error("duplicate request reached the provider: " + before + "→" + after);
+      const userTurns = await countOf(".chat-turn .user-bubble");
+      await clickText(cdp, ".active-turn .stop-run", "停止");
+      await waitAura(false, 8000);
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      return "one provider request for two submits; user turns=" + userTurns;
+    });
+
+    await rec.run(group, "agent.error-recovery", "Provider failure ends the run and the next message works", async () => {
+      fake.state.scenario = "error";
+      await sendMessage("第六问：服务端错误");
+      await waitText(".error-banner", "模型服务返回错误", 20_000);
+      await waitAura(false, 10_000);
+      const failedTurn = await countOf(".chat-turn .assistant-bubble.turn-failed");
+      if (failedTurn < 1) throw new Error("failed turn was not rendered");
+      fake.state.scenario = "fast";
+      fake.state.delay = 8;
+      await sendMessage("恢复后的第七问");
+      await waitFor(cdp, `(() => {
+        const replies = [...document.querySelectorAll(".chat-turn .assistant-bubble .assistant-text")];
+        return replies.some((element) => (element.textContent || "").includes("AGENT REAL STREAM OK"));
+      })()`, { timeout: 20_000 });
+      await waitAura(false, 10_000);
+      return "failure surfaced, next message completed";
+    });
+
+    await rec.run(group, "agent.no-project-mutation", "Agent chat never mutates the SoundGraph", async () => {
+      const revisionAfter = await evaluate(cdp, "window.__migrationState.revision");
+      const nodesAfter = await evaluate(cdp, "(window.__migrationState.nodeCount ?? 0)");
+      if (revisionAfter !== revisionBefore) {
+        throw new Error("graph revision changed from " + revisionBefore + " to " + revisionAfter);
+      }
+      if (nodesAfter !== nodesBefore) {
+        throw new Error("node count changed from " + nodesBefore + " to " + nodesAfter);
+      }
+      return "revision=" + revisionAfter + " nodes=" + nodesAfter + " unchanged across all agent runs";
+    });
+
+    for (const action of ["new-project", "hard-reload"]) {
+      await rec.run(group, "agent.reset-" + action, "Clear visible and model history on " + action, async () => {
+        if (!(await countOf(".chat-turn"))) throw new Error("missing prior conversation");
+        const before = await evaluate(cdp, "window.__migrationState.sessionId");
+        if (action === "new-project") {
+          await chooseFileMenuItem(cdp, "new");
+          await waitFor(cdp, "window.__migrationState.sessionId && window.__migrationState.sessionId !== " + JSON.stringify(before));
+        } else {
+          await cdp.send("Page.reload", { ignoreCache: true });
+          await waitFor(cdp, "window.__migrationState?.sessionId && document.querySelector('.agent-empty')", { timeout: 40000 });
+        }
+        await waitFor(cdp, 'document.querySelector(".agent-empty") && !document.querySelector(".chat-turn")');
+        const prompt = "fresh-" + action;
+        await sendMessage(prompt);
+        await waitText(".chat-turn .assistant-text", "AGENT REAL STREAM OK", 10000);
+        const messages = fake.lastChatBody().messages.filter(m => m.role !== "system");
+        if (messages.length !== 1 || messages[0].content !== prompt) throw new Error("old context after " + action);
+        await waitAura(false, 8000);
+        return "empty panel and only the new prompt sent";
+      });
+    }
+
+    await rec.run(group, "agent.sound-plan", "Structured plan renders layers", async () => {
+      fake.state.scenario = "plan";
+      try {
+        await sendMessage("SoundPlan");
+        await waitText(".sound-plan .sound-layer", "雨滴", 8000);
+        return "validated plan rendered";
+      } finally { fake.state.scenario = "fast"; }
+    });
+
+    await rec.run(group, "agent.new-conversation", "New conversation clears the panel and starts clean", async () => {
+      await clickSelector(cdp, ".new-chat-btn");
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length === 0', { timeout: 8000 });
+      const empty = await countOf(".agent-empty");
+      await typeInto(cdp, ".capsule-input", "新对话里的第一问", { enter: true });
+      await waitText(".chat-turn .assistant-bubble .assistant-text", "AGENT REAL STREAM OK", 20_000);
+      // finalizeRun refreshes the conversation once: wait until the live
+      // (active-turn) bubble is replaced by the settled turn.
+      await waitFor(cdp, 'document.querySelectorAll(".chat-turn:not(.active-turn)").length >= 1',
+        { timeout: 8_000 });
+      const turns = await countOf(".chat-turn");
+      if (turns !== 1) throw new Error("new conversation turns=" + turns);
+      return "cleared, empty state=" + empty + ", one new turn";
+    });
+
+    await rec.run(group, "agent.locale-en", "English locale renders the agent panel", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "en-US")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      await waitFor(cdp, 'document.querySelectorAll(".new-chat-btn").length === 1', { timeout: 10_000 });
+      const aria = await evaluate(cdp,
+        'document.querySelector(".new-chat-btn").getAttribute("aria-label")');
+      if (aria !== "New conversation") throw new Error("english aria-label: " + aria);
+      await screenshotNamed(cdp, shotsDir, "agent-05-english");
+      return "English agent panel: " + aria;
+    });
+
+    await rec.run(group, "agent.locale-ja", "Japanese locale renders the agent panel", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "ja-JP")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      await waitFor(cdp, 'document.querySelectorAll(".new-chat-btn").length === 1', { timeout: 10_000 });
+      const aria = await evaluate(cdp,
+        'document.querySelector(".new-chat-btn").getAttribute("aria-label")');
+      if (aria !== "新しい会話") throw new Error("japanese aria-label: " + aria);
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "zh-CN")');
+      await screenshotNamed(cdp, shotsDir, "agent-06-japanese");
+      return "Japanese agent panel: " + aria;
+    });
+
+    await rec.run(group, "agent.theme-dark", "Dark theme keeps the chat and settings usable", async () => {
+      await evaluate(cdp, 'window.localStorage.setItem("anae.locale", "zh-CN")');
+      await navigate(cdp, base + "/");
+      await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+        { timeout: 40_000 });
+      await sleep(900);
+      const theme = await evaluate(cdp, "document.documentElement.getAttribute('data-theme')");
+      if (theme !== "dark") await clickSelector(cdp, "#theme-toggle");
+      await waitUntil(cdp, "document.documentElement.getAttribute('data-theme') === 'dark'", { timeout: 5000 });
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="model"]');
+      await waitFor(cdp, 'document.querySelectorAll(".dock-right .profile-row").length >= 1', { timeout: 10_000 });
+      await screenshotNamed(cdp, shotsDir, "agent-07-dark-model-settings");
+      await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+      await screenshotNamed(cdp, shotsDir, "agent-08-dark-chat");
+      await clickSelector(cdp, "#theme-toggle");
+      await waitUntil(cdp, "document.documentElement.getAttribute('data-theme') === 'light'", { timeout: 5000 });
+      return "chat and model settings render in dark and light";
+    });
+
+    await rec.run(group, "agent.canvas-still-editable", "Normal canvas editing still works after agent runs", async () => {
+      await clickSelector(cdp, '.dock-left .liquid-tab-hit[data-tab-id="modules"]');
+      const nodesBeforeAdd = await evaluate(cdp, "(window.__migrationState.nodeCount ?? 0)");
+      await addModule(cdp, "anae.gain");
+      await waitFor(cdp,
+        `(window.__migrationState.nodeCount ?? 0) === ${nodesBeforeAdd + 1}`, { timeout: 12_000 });
+      const revision = await evaluate(cdp, "window.__migrationState.revision");
+      return "added one module, nodes " + nodesBeforeAdd + "→" + (nodesBeforeAdd + 1) + " revision=" + revision;
+    });
+
+    await rec.run(group, "agent.metrics-report", "Call statistics exist for the runs", async () => {
+      const stats = await agentApi(base, "/stats");
+      const providers = stats.providers ?? {};
+      const entry = providers["openai-compatible:local"];
+      if (entry === undefined) throw new Error("no local provider statistics: " + Object.keys(providers).join(","));
+      if (!(entry.runs >= 3)) throw new Error("runs counted: " + entry.runs);
+      if (!(entry.usageReported >= 1)) throw new Error("usage not recorded: " + JSON.stringify(entry));
+      if (!(entry.totalTokens >= 19)) throw new Error("token totals not accumulated: " + JSON.stringify(entry));
+      if (!(entry.cancelled >= 1)) throw new Error("cancellations not counted: " + JSON.stringify(entry));
+      if (!(entry.failed >= 1)) throw new Error("failures not counted: " + JSON.stringify(entry));
+      return "runs=" + entry.runs + " cancelled=" + entry.cancelled + " failed=" + entry.failed
+        + " tokens=" + entry.totalTokens + " firstTokenSamples=" + entry.firstTokenSamples;
+    });
+  } finally {
+    await fake.close();
+  }
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -4200,7 +5246,1132 @@ async function main() {
   const width = Number(values.width);
   const height = Number(values.height);
   const scenario = values.scenario;
-  const isolatedScenarios = {
+async function scenarioAgentDraft(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-02 工程历史与 SDK 编程";
+  const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({
+    action: "draft", instruction: "帮我制作一声清脆的金属碰撞音效",
+    reason: "用户要创作声音",
+  });
+  // A unique file per run: the shared service keeps earlier sessions open.
+  const projectFile = "metal-hit-" + Date.now() + ".soundgraph";
+  const envelope = {
+    summary: "金属碰撞：噪声瞬态经带通裂声，三组模态共振逐渐衰减",
+    operations: [
+      { type: "node.add", node: { id: "hit-burst", moduleId: "anae.noise-burst",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.012 } } },
+      { type: "node.add", node: { id: "crack", moduleId: "anae.bandpass",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 5200, q: 1.2 } } },
+      { type: "node.add", node: { id: "metal-low", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 900, decay: 0.30, gain: 0.8 } } },
+      { type: "node.add", node: { id: "metal-mid", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 1420, decay: 0.42, gain: 0.7 } } },
+      { type: "node.add", node: { id: "metal-high", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main",
+        parameters: { frequency: 1900, decay: 0.55, gain: 0.6 } } },
+      { type: "node.add", node: { id: "metal-mix", moduleId: "anae.mixer",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { inputs: 4 } } },
+      { type: "node.add", node: { id: "metal-bus", moduleId: "anae.gain",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { gain: 0.5 } } },
+      { type: "node.add", node: { id: "metal-limiter", moduleId: "anae.limiter",
+        moduleVersion: "0.1.0", layerId: "main", parameters: { ceiling: -1 } } },
+      { type: "connection.add", connection: { id: "burst-crack",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "crack", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-low",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-low", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-mid",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-mid", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "burst-high",
+        from: { nodeId: "hit-burst", portId: "audioOut" },
+        to: { nodeId: "metal-high", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "crack-mix",
+        from: { nodeId: "crack", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in1" } } },
+      { type: "connection.add", connection: { id: "low-mix",
+        from: { nodeId: "metal-low", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in2" } } },
+      { type: "connection.add", connection: { id: "mid-mix",
+        from: { nodeId: "metal-mid", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in3" } } },
+      { type: "connection.add", connection: { id: "high-mix",
+        from: { nodeId: "metal-high", portId: "audioOut" },
+        to: { nodeId: "metal-mix", portId: "in4" } } },
+      { type: "connection.add", connection: { id: "mix-bus",
+        from: { nodeId: "metal-mix", portId: "audioOut" },
+        to: { nodeId: "metal-bus", portId: "audioIn" } } },
+      { type: "connection.add", connection: { id: "bus-limit",
+        from: { nodeId: "metal-bus", portId: "audioOut" },
+        to: { nodeId: "metal-limiter", portId: "audioIn" } } },
+      { type: "output.set", output: { nodeId: "metal-limiter", portId: "audioOut" } },
+    ],
+  };
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const waitText = (selector, needle, timeout = 20_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+
+    await rec.run(group, "m3-02.draft-generate",
+      "A sound request produces a validated SDK draft with code and a diff", async () => {
+        fake.state.draftContent = JSON.stringify(envelope);
+        await typeInto(cdp, ".capsule-input",
+          "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。", { enter: true });
+        try {
+          await waitFor(cdp, 'document.querySelector(".draft-card") !== null', { timeout: 25_000 });
+        } catch (error) {
+          const requests = fake.state.requests.map((item) => ({
+            url: item.url,
+            stream: item.body?.stream,
+            system: String((item.body?.messages ?? []).find((message) =>
+              message.role === "system")?.content ?? "").slice(0, 40),
+            assistant: String(item.body?.messages?.at?.(-1)?.content ?? "").slice(0, 40),
+          }));
+          const status = await readStatus(cdp);
+          const panel = await textOf(".thinking-stream");
+          throw new Error(error.message + " requests=" + JSON.stringify(requests)
+            + " status=" + status + " panel=" + String(panel).slice(0, 400));
+        }
+        const card = await textOf(".draft-card");
+        if (!(card ?? "").includes("金属碰撞")) throw new Error("draft summary missing: " + card);
+        if (!(card ?? "").includes("19 条图操作")) throw new Error("operation count missing: " + card);
+        const code = await textOf(".draft-card .draft-code code");
+        if (!(code ?? "").includes("duration=0.012") || !(code ?? "").includes("frequency=1900")) {
+          throw new Error("generated code missing metal design: " + code);
+        }
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        if (stages.length < 4) throw new Error("execution timeline missing: " + JSON.stringify(stages));
+        if (!stages.some((item) => item.startsWith("context:done"))) throw new Error("context stage not done: " + JSON.stringify(stages));
+        if (!stages.some((item) => item.startsWith("validation:done") || item.startsWith("validation:active"))) {
+          throw new Error("validation stage missing: " + JSON.stringify(stages));
+        }
+        if (!stages.some((item) => item.startsWith("execution:done"))) throw new Error("execution stage not done: " + JSON.stringify(stages));
+        const isolation = await evaluate(cdp, '(document.querySelector(".draft-card .exec-badge")?.dataset.isolation ?? null)');
+        if (isolation !== "appcontainer") throw new Error("isolation mode is not the verified appcontainer: " + isolation);
+        const verified = await evaluate(cdp, '(document.querySelector(".draft-card .exec-badge")?.dataset.verified ?? null)');
+        if (verified !== "true") throw new Error("isolation is not verified: " + verified);
+        const execText = await textOf(".draft-card .draft-execution");
+        if (!(execText ?? "").includes("宿主已复核")) throw new Error("host revalidation missing: " + execText);
+        if (await evaluate(cdp, 'document.querySelector(".draft-card [data-action=preview]") === null')) {
+          throw new Error("draft preview action missing");
+        }
+        const diff = await textOf(".draft-card .draft-diff");
+        if (!(diff ?? "").includes("hit-burst") || !(diff ?? "").includes("metal-high")) {
+          throw new Error("diff missing added nodes: " + diff);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-30-draft");
+        return "draft with 19 operations, readable Python and stages: " + stages.join(", ");
+      });
+
+    await rec.run(group, "m3-03.preview-before-apply",
+      "An unapplied draft previews through the native engine without touching the project", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        const beforeGraph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph.nodes.length)");
+        await evaluate(cdp, 'document.querySelector(".draft-card [data-action=preview]").click()');
+        await waitFor(cdp, 'document.querySelector(".draft-card audio[data-draft-preview]") !== null',
+          { timeout: 30_000 });
+        const src = await evaluate(cdp,
+          'document.querySelector(".draft-card audio[data-draft-preview]").getAttribute("src")');
+        if (!String(src).startsWith("blob:")) throw new Error("preview did not produce an audio blob: " + src);
+        const after = await evaluate(cdp, "window.__migrationState.revision");
+        const afterGraph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph.nodes.length)");
+        if (after !== before || afterGraph !== beforeGraph) {
+          throw new Error("preview changed the project: " + before + "->" + after);
+        }
+        await evaluate(cdp, 'document.querySelector(".draft-card [data-action=clear-preview]").click()');
+        await screenshotNamed(cdp, shotsDir, "agent-30-preview");
+        return "draft WAV previewed locally; revision stayed " + before;
+      });
+
+    await rec.run(group, "m3-02.draft-apply",
+      "Confirming the draft writes it to the project as one undoable edit", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        await clickText(cdp, ".draft-card .mini-btn.primary", "应用到工程");
+        await waitFor(cdp, `window.__migrationState.revision > ${before}`, { timeout: 20_000 });
+        const graph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph)");
+        const expected = ["hit-burst", "crack", "metal-low", "metal-mid", "metal-high",
+                          "metal-mix", "metal-bus", "metal-limiter"];
+        if (!expected.every((id) => graph.nodes.some((node) => node.id === id))) {
+          throw new Error("applied draft did not reach the canvas: " + JSON.stringify(graph.nodes));
+        }
+        if (graph.output?.nodeId !== "metal-limiter") throw new Error("draft output was not applied");
+        await waitFor(cdp, 'document.querySelector(".draft-card.applied") !== null', { timeout: 10_000 });
+        return "graph revision " + before + " → " + (await evaluate(cdp, "window.__migrationState.revision"))
+          + "; 8 metal nodes and 10 wires are live on the canvas";
+      });
+
+    let metalSha = null;
+    await rec.run(group, "m3-02.render-metrics",
+      "The applied metal design renders a real transient with decay and no clipping", async () => {
+        const metrics = await evaluate(cdp, `(async () => {
+          const client = window.__migrationClient;
+          const sid = window.__migrationState.sessionId;
+          const first = await client.renderWav(sid, { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          const second = await client.renderWav(sid, { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          async function samples(blob) {
+            const buffer = await blob.arrayBuffer();
+            const view = new DataView(buffer);
+            let offset = 12;
+            while (offset + 8 <= buffer.byteLength) {
+              const id = String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1),
+                                             view.getUint8(offset + 2), view.getUint8(offset + 3));
+              const size = view.getUint32(offset + 4, true);
+              if (id === "data") {
+                return new Int16Array(buffer, offset + 8, Math.floor(size / 2));
+              }
+              offset += 8 + size + (size % 2);
+            }
+            throw new Error("no data chunk in rendered WAV");
+          }
+          function rms(data, start, end) {
+            let sum = 0;
+            for (let i = start; i < end; i += 1) sum += data[i] * data[i];
+            return Math.sqrt(sum / Math.max(1, end - start));
+          }
+          const a = await samples(first.wav);
+          const b = await samples(second.wav);
+          let peak = 0;
+          for (let i = 0; i < a.length; i += 1) peak = Math.max(peak, Math.abs(a[i]));
+          const windowSize = 4800;
+          const early = rms(a, 0, windowSize);
+          const late = rms(a, a.length - windowSize, a.length);
+          let same = a.length === b.length;
+          if (same) for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) { same = false; break; }
+          return { sha: first.wavSha256, early, late, peak, same, frames: a.length };
+        })()`);
+        metalSha = metrics.sha;
+        if (metrics.frames < 47000) throw new Error("render too short: " + JSON.stringify(metrics));
+        if (!(metrics.peak > 2000)) throw new Error("silent render: " + JSON.stringify(metrics));
+        if (!(metrics.peak < 32000)) throw new Error("clipping render: " + JSON.stringify(metrics));
+        if (!(metrics.early > metrics.late * 4)) {
+          throw new Error("no transient/decay: " + JSON.stringify(metrics));
+        }
+        if (!metrics.same) throw new Error("render is not deterministic");
+        await screenshotNamed(cdp, shotsDir, "agent-30-render");
+        return "earlyRMS=" + Math.round(metrics.early) + " lateRMS=" + Math.round(metrics.late)
+          + " peak=" + metrics.peak + " deterministic=" + metrics.same;
+      });
+
+    await rec.run(group, "m3-03.auto-repair",
+      "An out-of-range parameter is fixed by one bounded repair model call", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        fake.state.draftSequence = [
+          JSON.stringify({ summary: "错误参数", operations: [
+            { type: "node.add", node: { id: "auto-bad", moduleId: "anae.modal-resonator",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { frequency: 9000 } } },
+            { type: "output.set", output: { nodeId: "auto-bad", portId: "audioOut" } } ] }),
+          JSON.stringify({
+            summary: "自动修正后的金属碰撞（独立节点）",
+            operations: [
+              { type: "node.add", node: { id: "auto-ok-burst", moduleId: "anae.noise-burst",
+                moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.014 } } },
+              { type: "node.add", node: { id: "auto-ok-metal",
+                moduleId: "anae.modal-resonator", moduleVersion: "0.1.0", layerId: "main",
+                parameters: { frequency: 1800, decay: 0.4, gain: 0.7 } } },
+              { type: "connection.add", connection: { id: "auto-ok-wire",
+                from: { nodeId: "auto-ok-burst", portId: "audioOut" },
+                to: { nodeId: "auto-ok-metal", portId: "audioIn" } } },
+              { type: "output.set", output: { nodeId: "auto-ok-metal",
+                                              portId: "audioOut" } },
+            ],
+          }),
+        ];
+        const requestsBefore = fake.chatRequests().length;
+        await typeInto(cdp, ".capsule-input",
+          "再做一个金属碰撞，共鸣频率要在范围内。", { enter: true });
+        await waitFor(cdp, 'document.querySelector(".draft-card:not(.applied)") !== null',
+          { timeout: 45_000 });
+        const calls = fake.chatRequests().length - requestsBefore;
+        const last = fake.chatRequests().at(-1);
+        const prompt = JSON.stringify(last?.body ?? {});
+        if (!prompt.includes("OUT_OF_RANGE") || !prompt.includes("2000")) {
+          throw new Error("repair prompt did not carry the real range diagnostic: " + prompt.slice(0, 400));
+        }
+        const execText = await textOf(".draft-card:not(.applied) .draft-execution");
+        if (!(execText ?? "").includes("自动修正")) throw new Error("repair record not shown: " + execText);
+        if ((await evaluate(cdp, "window.__migrationState.revision")) !== before) {
+          throw new Error("auto-repair changed the project before apply");
+        }
+        return "chat completions=" + calls + "; repair prompt carried OUT_OF_RANGE/2000; project unchanged";
+      });
+
+    await rec.run(group, "m3-02.invalid-and-regenerate",
+      "A rejected draft shows node, value and range, and can be repaired", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        fake.state.draftContent = JSON.stringify({
+          summary: "错误参数",
+          operations: [
+            { type: "node.add", node: { id: "bad-metal", moduleId: "anae.modal-resonator",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 9000 } } },
+            { type: "output.set", output: { nodeId: "bad-metal", portId: "audioOut" } },
+          ],
+        });
+        await typeInto(cdp, ".capsule-input", "再做一次金属碰撞", { enter: true });
+        await waitFor(cdp, 'document.querySelector(".draft-error-card") !== null',
+          { timeout: 25_000 });
+        const error = await textOf(".draft-error-card");
+        if (!(error ?? "").includes("9000") || !(error ?? "").includes("40")
+            || !(error ?? "").includes("2000")) {
+          throw new Error("diagnostic lacks value/range: " + error);
+        }
+        if (!(error ?? "").includes("bad-metal")) {
+          throw new Error("diagnostic lacks node id: " + error);
+        }
+        if ((await evaluate(cdp, "window.__migrationState.revision")) !== before) {
+          throw new Error("a rejected draft changed the project");
+        }
+        fake.state.draftContent = JSON.stringify({
+          summary: "修正后的金属碰撞",
+          operations: [
+            { type: "node.add", node: { id: "repair-burst", moduleId: "anae.noise-burst",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.014 } } },
+            { type: "node.add", node: { id: "repair-metal",
+              moduleId: "anae.modal-resonator", moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 1600, decay: 0.4, gain: 0.7 } } },
+            { type: "connection.add", connection: { id: "repair-wire",
+              from: { nodeId: "repair-burst", portId: "audioOut" },
+              to: { nodeId: "repair-metal", portId: "audioIn" } } },
+            { type: "output.set", output: { nodeId: "repair-metal",
+                                            portId: "audioOut" } },
+          ],
+        });
+        await clickText(cdp, ".draft-error-card .mini-btn.primary", "修正并重新生成");
+        try {
+          await waitFor(cdp, 'document.querySelector(".draft-card:not(.applied)") !== null', { timeout: 25_000 });
+        } catch (error) {
+          const panel = await textOf(".thinking-stream");
+          throw new Error(error.message + " status=" + (await readStatus(cdp))
+            + " panel=" + String(panel).slice(0, 600));
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-33-diagnostics");
+        return "invalid 9000 Hz rejected with range 40–2000; repair draft created";
+      });
+
+    await rec.run(group, "m3-02.script-view",
+      "The script workspace shows the Python generated for the draft", async () => {
+        await clickText(cdp, ".canvas-mode-switch button", "脚本");
+        await waitText(".script-stage", "frequency", 15_000);
+        const script = await textOf(".script-stage");
+        if (!(script ?? "").includes("duration=0.012")) {
+          throw new Error("script view lacks the draft parameter: " + script);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-31-script");
+        await clickText(cdp, ".canvas-mode-switch button", "画布");
+        return "script workspace renders the draft's Python";
+      });
+
+    await rec.run(group, "m3-02.history-save",
+      "Saving the project writes the conversation and draft next to it", async () => {
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        try {
+          await waitFor(cdp, `(async () => {
+            const value = await window.__migrationClient.projectHistory(window.__migrationState.sessionId);
+            return value.status.state === "ok";
+          })()`, { timeout: 15_000 });
+        } catch (error) {
+          throw new Error((await readStatus(cdp)) + " / " + error.message);
+        }
+        const snapshot = await evaluate(cdp,
+          "window.__migrationClient.projectHistory(window.__migrationState.sessionId)");
+        if (snapshot.status.state !== "ok") throw new Error("history not saved: " + JSON.stringify(snapshot.status));
+        if (snapshot.bundle.conversations.length < 1) throw new Error("history has no conversation");
+        if (snapshot.bundle.drafts.length < 1) throw new Error("history has no draft record");
+        if (!snapshot.bundle.drafts.some((draft) => draft.execution
+            && draft.execution.hostVerified === true)) {
+          throw new Error("history draft lost the M3-03 execution record");
+        }
+        if (snapshot.bundle.conversations[0].messages.some((message) => message.reasoning)) {
+          throw new Error("history persisted hidden reasoning");
+        }
+        return "history saved beside the project with " + snapshot.bundle.drafts.length + " draft record(s)";
+      });
+
+    await rec.run(group, "m3-02g.edit-save-relink",
+      "Editing a saved project and saving the same path keeps its creative history", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        const edited = await evaluate(cdp, `(async () => {
+          const result = await window.__migrationClient.applyCommand(
+            window.__migrationState.sessionId, {
+              operations: [{ type: 'node.add', node: { id: 'relink-node',
+                moduleId: 'anae.sine', moduleVersion: '0.1.0', layerId: 'main',
+                parameters: { frequency: 440 } } }],
+              commandId: 'browser-relink-command',
+              expectedRevision: window.__migrationState.revision,
+              recordHistory: true,
+            });
+          return result.revision?.graphRevision ?? null;
+        })()`);
+        // The harness state mirrors the Studio store, so save through the
+        // production save flow (it also syncs the creative history).
+        await evaluate(cdp, "window.__studioSaveProject(window.__migrationState.projectPath)");
+        await waitFor(cdp, `window.__migrationState.revision > ${before}
+          && window.__migrationState.busy === false`, { timeout: 30_000 });
+        const snapshot = await evaluate(cdp, `(async () => {
+          const sid = window.__migrationState.sessionId;
+          for (let i = 0; i < 100; i += 1) {
+            const value = await window.__migrationClient.projectHistory(sid);
+            if (value.status.state === "ok") return value;
+            await new Promise((done) => setTimeout(done, 100));
+          }
+          return null;
+        })()`);
+        if (snapshot === null) {
+          throw new Error("history is not readable after a same-path save: "
+            + (await readStatus(cdp)));
+        }
+        if (snapshot.bundle.conversations.length < 1) {
+          throw new Error("history lost its conversations after relinking the file SHA");
+        }
+        if (!snapshot.bundle.drafts.some((draft) =>
+            Array.isArray(draft.operations) && draft.operations.length === 19)) {
+          throw new Error("history lost the metal draft after relinking the file SHA");
+        }
+        const graph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph)");
+        if (!graph.nodes.some((node) => node.id === "relink-node")) {
+          throw new Error("the edit was not applied before the same-path save");
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-34-relink");
+        return "same-path save relinked history; graph revision " + before
+          + " -> " + edited + "; conversations=" + snapshot.bundle.conversations.length;
+      });
+
+    await rec.run(group, "m3-02.save-as-history-sync",
+      "Save-as syncs the latest history to B and keeps A intact", async () => {
+        const copyFile = "metal-copy-" + Date.now() + ".soundgraph";
+        const readHistory = `(async () => {
+          const sid = window.__migrationState.sessionId;
+          for (let i = 0; i < 100; i += 1) {
+            const value = await window.__migrationClient.projectHistory(sid);
+            if (value.status.state === "ok") return value;
+            await new Promise((done) => setTimeout(done, 100));
+          }
+          return null;
+        })()`;
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(copyFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(copyFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const copied = await evaluate(cdp, readHistory);
+        if (copied === null) throw new Error("save-as did not sync the target history");
+        if (copied.bundle.conversations.length < 1) throw new Error("copied history has no conversation");
+        const copiedDraft = copied.bundle.drafts.find((draft) =>
+          Array.isArray(draft.operations) && draft.operations.length === 19);
+        if (copiedDraft === undefined) throw new Error("save-as history lost the 19-operation draft");
+        if (copiedDraft.execution === undefined || copiedDraft.execution.hostVerified !== true) {
+          throw new Error("copied draft lost its execution record");
+        }
+        await evaluate(cdp, `window.__studioOpenProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const original = await evaluate(cdp, readHistory);
+        if (original === null || original.bundle.conversations.length < 1) {
+          throw new Error("source project history was lost after save-as");
+        }
+        return "B synced with " + copied.bundle.conversations.length + " conversation(s) and the 19-op draft; A still reads";
+      });
+
+    await rec.run(group, "m3-02.reload-restore",
+      "Reloading the saved project restores its conversation and code", async () => {
+        const savedUrl = await evaluate(cdp, "window.location.href");
+        if (!savedUrl.includes("project=")) throw new Error("the saved project is not in the URL: " + savedUrl);
+        await navigate(cdp, savedUrl);
+        await waitFor(cdp, "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, 'document.querySelectorAll(".chat-turn").length >= 1', { timeout: 20_000 });
+        const restored = await textOf(".thinking-stream");
+        if (!(restored ?? "").includes("金属碰撞")) throw new Error("conversation not restored: " + restored);
+        await clickText(cdp, ".canvas-mode-switch button", "脚本");
+        await waitText(".script-stage", "duration=0.012", 15_000);
+        await clickText(cdp, ".canvas-mode-switch button", "画布");
+        const reopenedSha = await evaluate(cdp, `(async () => {
+          const value = await window.__migrationClient.renderWav(
+            window.__migrationState.sessionId,
+            { durationSeconds: 1, sampleRate: 48000, channels: 1 });
+          return value.wavSha256;
+        })()`);
+        if (metalSha !== null && reopenedSha !== metalSha) {
+          throw new Error("render changed after reopen: " + metalSha + " vs " + reopenedSha);
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-32-reopened");
+        return "project reopened; WAV SHA is identical (" + String(reopenedSha).slice(0, 12) + ")";
+      });
+
+    await rec.run(group, "m3-02.draft-roundtrip",
+      "Saving the reopened project keeps the full draft code and operations", async () => {
+        await evaluate(cdp, "window.__studioSaveProject(window.__migrationState.projectPath)");
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        await waitFor(cdp, `(async () => {
+          const value = await window.__migrationClient.projectHistory(window.__migrationState.sessionId);
+          return value.status.state === "ok";
+        })()`, { timeout: 15_000 });
+        const snapshot = await evaluate(cdp,
+          "window.__migrationClient.projectHistory(window.__migrationState.sessionId)");
+        const metalDraft = snapshot.bundle.drafts.find((draft) =>
+          Array.isArray(draft.operations) && draft.operations.length === 19
+          && draft.status === "applied");
+        if (metalDraft === undefined) throw new Error("draft record lost after reload");
+        if (typeof metalDraft.code !== "string" || metalDraft.code.length < 300) {
+          throw new Error("draft code lost after reload: " + JSON.stringify(metalDraft).slice(0, 300));
+        }
+        if (metalDraft.status !== "applied") throw new Error("draft status wrong: " + metalDraft.status);
+        return "draft code kept across reload + resave (" + metalDraft.code.length + " chars)";
+      });
+  } finally {
+    await fake.close();
+  }
+}
+
+/**
+ * M3-04 Sound Planning.
+ *
+ * Drives the product entry end to end: the user describes a sound, the host
+ * plans, validates, builds a draft and maps the plan onto the candidate graph.
+ * The provider is a deterministic fake that answers the *structured* host tasks
+ * from the real catalog/plan in the prompt, so this scenario proves the pipeline
+ * and the Studio surface — not a model's design ability.
+ */
+async function scenarioSoundPlanning(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-04 声音设计规划";
+  const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({
+    action: "draft",
+    instruction: "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。",
+    reason: "用户要创作声音",
+  });
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const waitText = (selector, needle, timeout = 25_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  const sessionId = () => evaluate(cdp, "window.__migrationState?.sessionId ?? null");
+  const getJson = async (path) => {
+    const response = await fetch(base + path);
+    return response.json();
+  };
+  const projectPlans = async () => {
+    const id = await sessionId();
+    const payload = await getJson("/api/anae/v1/projects/" + id + "/agent/plans");
+    if (payload.ok !== true) throw new Error("plans API failed: " + JSON.stringify(payload.error));
+    return payload.value.plans;
+  };
+  const sendPlanRequest = async (instruction) => {
+    // The router reply must describe *this* request, otherwise the pipeline is
+    // planned for a different sound (and two requests would look identical).
+    fake.state.routeContent = JSON.stringify({
+      action: "draft", instruction, reason: "用户要创作声音",
+    });
+    const plansBefore = (await projectPlans()).length;
+    await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      const plans = await projectPlans();
+      if (plans.length > plansBefore) {
+        // The panel shows the current run's plan; wait until it is the new one.
+        const planId = plans[plans.length - 1].planId;
+        await waitFor(cdp,
+          `document.querySelector('.plan-card[data-sound-plan]')?.dataset.planId === ${JSON.stringify(planId)}`,
+          { timeout: 30_000 });
+        return plans;
+      }
+      await sleep(250);
+    }
+    const panel = await textOf(".thinking-stream");
+    throw new Error("no new plan was persisted for this request; panel="
+      + String(panel).slice(0, 500) + " chats=" + fake.chatRequests().length);
+  };
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp,
+      "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+
+    let firstPlan = null;
+    await rec.run(group, "m3-04.plan-card",
+      "A creation request shows a validated design plan before the draft card",
+      async () => {
+        const plans = await sendPlanRequest(
+          "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。");
+        if (plans.length === 0) throw new Error("no plan was persisted for the session");
+        firstPlan = plans[plans.length - 1];
+        if (firstPlan.schemaVersion !== "1.0") {
+          throw new Error("plan schemaVersion: " + firstPlan.schemaVersion);
+        }
+        if (!/^plan-[0-9a-f]{16}$/.test(firstPlan.planId)) {
+          throw new Error("plan id shape: " + firstPlan.planId);
+        }
+        if (firstPlan.status !== "validated") throw new Error("plan status: " + firstPlan.status);
+        if (!Array.isArray(firstPlan.layers) || firstPlan.layers.length === 0) {
+          throw new Error("plan has no layers");
+        }
+        // The card must come before the draft card in document order.
+        const order = await evaluate(cdp, `(() => {
+          const plan = document.querySelector(".plan-card[data-sound-plan]");
+          const draft = document.querySelector(".draft-card");
+          if (plan === null || draft === null) return null;
+          return (plan.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+            ? "plan-first" : "draft-first";
+        })()`);
+        if (order !== "plan-first") throw new Error("plan card order: " + order);
+        const head = await textOf(".plan-card .plan-head");
+        if (!(head ?? "").includes("一次性音效")) throw new Error("design type chip missing: " + head);
+        if (!(head ?? "").includes(String(firstPlan.layers.length))) {
+          throw new Error("layer count missing from the head: " + head);
+        }
+        const dots = await countOf(".plan-card .plan-dot");
+        if (dots !== firstPlan.layers.length) {
+          throw new Error("status dots=" + dots + " layers=" + firstPlan.layers.length);
+        }
+        // The summary must be readable prose, never a raw JSON dump.
+        if ((head ?? "").includes('"schemaVersion"')) throw new Error("raw JSON shown in the card");
+        await screenshotNamed(cdp, shotsDir, "sound-plan-01-card");
+        return "plan " + firstPlan.planId + ", " + firstPlan.layers.length
+          + " layers, card before the draft, " + dots + " status dots";
+      });
+
+    await rec.run(group, "m3-04.plan-expand",
+      "Expanding the plan shows layers, acoustic targets and implementation status",
+      async () => {
+        const before = await evaluate(cdp, `window.scrollY`);
+        await clickSelector(cdp, ".plan-card .plan-head");
+        await waitFor(cdp, 'document.querySelector(".plan-card [data-plan-body]") !== null',
+          { timeout: 8000 });
+        const layers = await countOf(".plan-card .layer-row");
+        if (layers !== firstPlan.layers.length) {
+          throw new Error("layer rows=" + layers + " expected=" + firstPlan.layers.length);
+        }
+        const badges = await evaluate(cdp,
+          '[...document.querySelectorAll(".plan-card .layer-row .status-badge")].map((el) => (el.textContent || "").trim())');
+        if (badges.length < firstPlan.layers.length) {
+          throw new Error("each layer needs a status badge: " + JSON.stringify(badges));
+        }
+        const body = await textOf(".plan-card .plan-body");
+        if ((body ?? "").includes('"layers"')) throw new Error("raw JSON in the expanded plan");
+        if (firstPlan.targets && (firstPlan.targets.attackMs !== undefined
+          || firstPlan.targets.spectrum !== undefined) && !(body ?? "").includes("Hz")) {
+          throw new Error("acoustic targets without units: " + body);
+        }
+        // Expand one layer to reach its node list.
+        await clickSelector(cdp, ".plan-card .layer-row summary");
+        await sleep(200);
+        const nodes = await countOf(".plan-card .layer-row[open] .plan-list li");
+        if (nodes === 0) throw new Error("expanded layer shows no candidate nodes");
+        const open = await countOf(".plan-card .layer-row[open]");
+        await clickSelector(cdp, ".plan-card .layer-row summary");
+        await sleep(150);
+        const after = await evaluate(cdp, `window.scrollY`);
+        if (before !== after) throw new Error("expanding the plan scrolled the page: " + before + " → " + after);
+        await screenshotNamed(cdp, shotsDir, "sound-plan-02-expanded");
+        return "layers=" + layers + " badges=" + JSON.stringify(badges)
+          + " nodeLines=" + nodes + " openLayers=" + open + ", scroll preserved";
+      });
+
+    await rec.run(group, "m3-04.stages",
+      "The thinking panel lights the plan and mapping stages only after they happened",
+      async () => {
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        const find = (name) => stages.find((item) => item.startsWith(name + ":"));
+        if (find("plan") === undefined) throw new Error("plan stage missing: " + JSON.stringify(stages));
+        if (!find("plan").endsWith(":done")) throw new Error("plan stage not done: " + JSON.stringify(stages));
+        if (find("mapping") === undefined) throw new Error("mapping stage missing: " + JSON.stringify(stages));
+        if (!find("mapping").endsWith(":done")) throw new Error("mapping stage not done: " + JSON.stringify(stages));
+        if (stages.indexOf(find("plan")) > stages.indexOf(find("model") ?? find("plan"))) {
+          throw new Error("plan stage must precede the generation stage: " + JSON.stringify(stages));
+        }
+        const detail = await textOf(".draft-card .draft-stages");
+        if (!(detail ?? "").includes("layers implemented")) {
+          throw new Error("mapping detail missing from the panel: " + detail);
+        }
+        return stages.join(" | ");
+      });
+
+    await rec.run(group, "m3-04.plan-driven-build",
+      "The candidate graph really contains the planned layers, nodes and output",
+      async () => {
+        if (firstPlan.mapping === null || firstPlan.mapping === undefined) {
+          throw new Error("the plan has no mapping");
+        }
+        const summary = firstPlan.mapping.summary;
+        if (summary.implemented !== firstPlan.layers.length) {
+          throw new Error("implemented " + summary.implemented + "/" + firstPlan.layers.length
+            + " — " + JSON.stringify(firstPlan.mapping.layers.map((layer) => [layer.layerId, layer.status, layer.reason])));
+        }
+        const plannedNodes = firstPlan.layers.flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId));
+        const code = await textOf(".draft-card .draft-code code");
+        for (const nodeId of plannedNodes) {
+          if (!(code ?? "").includes(nodeId)) {
+            throw new Error("planned node " + nodeId + " missing from the generated Python");
+          }
+        }
+        const diff = await textOf(".draft-card .draft-diff");
+        for (const nodeId of plannedNodes) {
+          if (!(diff ?? "").includes(nodeId)) {
+            throw new Error("planned node " + nodeId + " missing from the diff");
+          }
+        }
+        // Envelopes are verified against the host mapping (the diff panel only
+        // lists nodes/connections), so a planned automation must show up as a
+        // matched parameter target.
+        const envelopeTargets = firstPlan.mapping.layers
+          .flatMap((layer) => layer.parameterTargets ?? [])
+          .filter((target) => target.plannedValue === "envelope");
+        const unmatched = envelopeTargets.filter((target) => target.status !== "matched");
+        if (unmatched.length > 0) {
+          throw new Error("planned envelopes were not applied: " + JSON.stringify(unmatched));
+        }
+        return "implemented " + summary.implemented + "/" + firstPlan.layers.length
+          + " nodes=" + plannedNodes.length + " envelopes=" + envelopeTargets.length;
+      });
+
+    await rec.run(group, "m3-04.preview-apply",
+      "Preview renders the unapplied candidate, apply commits once and marks the plan applied",
+      async () => {
+        const id = await sessionId();
+        const draftId = firstPlan.draftId;
+        if (!draftId) throw new Error("plan has no draftId");
+        const revisionBefore = await evaluate(cdp,
+          "window.__migrationState?.revision ?? null");
+        const preview = await fetch(base + "/api/anae/v1/projects/" + id
+          + "/agent/drafts/" + draftId + "/preview", {
+          method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+        });
+        if (preview.status !== 200) {
+          throw new Error("preview status " + preview.status + ": "
+            + String(await preview.text()).slice(0, 400));
+        }
+        const wav = Buffer.from(await preview.arrayBuffer());
+        if (wav.subarray(0, 4).toString("ascii") !== "RIFF") throw new Error("preview is not a WAV");
+        if (wav.length <= 44) throw new Error("preview has no frames");
+        // Collapse the plan first so the draft's apply button is inside the
+        // visible part of the panel (the plan card is intentionally taller).
+        if (await countOf(".plan-card [data-plan-body]") > 0) {
+          await clickSelector(cdp, ".plan-card .plan-head");
+          await sleep(250);
+        }
+        // The plan-expand check scrolled the panel away from the bottom, so the
+        // draft's action row is below the fold; return there like a user would
+        // and only click once the button is genuinely under the pointer.
+        await revealPanelBottom(cdp);
+        const applyTarget = await clickWhenHittable(
+          cdp, '.draft-card [data-action="apply"]', { text: "应用到工程" });
+        let revisionAfter = revisionBefore;
+        const deadline = Date.now() + 25_000;
+        while (Date.now() < deadline) {
+          revisionAfter = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+          if (typeof revisionBefore === "number" && typeof revisionAfter === "number"
+            && revisionAfter > revisionBefore) break;
+          await sleep(200);
+        }
+        if (!(typeof revisionBefore === "number" && typeof revisionAfter === "number"
+          && revisionAfter > revisionBefore)) {
+          const panel = await textOf(".thinking-stream");
+          // Diagnose the click target itself: a disabled or covered button is a
+          // product problem, a mis-aimed automation click is a scenario problem.
+          const applyState = await evaluate(cdp, `(() => {
+            const button = document.querySelector('.draft-card [data-action="apply"]');
+            if (button === null) return { missing: true };
+            const rect = button.getBoundingClientRect();
+            const x = rect.x + rect.width / 2;
+            const y = rect.y + rect.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            const container = document.querySelector('.thinking-stream');
+            const box = container === null ? null : container.getBoundingClientRect();
+            return {
+              disabled: button.disabled,
+              text: (button.textContent || '').trim(),
+              rect: [Math.round(rect.top), Math.round(rect.bottom),
+                     Math.round(rect.left), Math.round(rect.right)],
+              viewport: [innerWidth, innerHeight],
+              hit: hit === null ? null : hit.tagName + '.' + String(hit.className || ''),
+              hitIsButton: hit === button || (hit !== null && button.contains(hit)),
+              scroll: container === null ? null
+                : [Math.round(box.top), Math.round(box.bottom),
+                   Math.round(container.scrollTop), container.scrollHeight,
+                   container.clientHeight],
+              draftCards: document.querySelectorAll('.draft-card').length,
+              appliedCards: document.querySelectorAll('.draft-card.applied').length,
+            };
+          })()`);
+          throw new Error("apply did not advance the revision (" + revisionBefore
+            + " → " + revisionAfter + "); applyState="
+            + JSON.stringify(applyState) + "; panel=" + String(panel).slice(0, 300));
+        }
+        if (typeof revisionBefore === "number" && typeof revisionAfter === "number"
+          && revisionAfter <= revisionBefore) {
+          throw new Error("revision did not advance: " + revisionBefore + " → " + revisionAfter);
+        }
+        const plans = await projectPlans();
+        const applied = plans.find((plan) => plan.planId === firstPlan.planId);
+        if (applied === undefined) throw new Error("applied plan disappeared from the plan list");
+        if (applied.status !== "applied") throw new Error("plan status after apply: " + applied.status);
+        if (applied.appliedRevision !== revisionAfter) {
+          throw new Error("plan.appliedRevision=" + applied.appliedRevision
+            + " graphRevision=" + revisionAfter);
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-03-applied");
+        return "wav=" + wav.length + " bytes, revision " + revisionBefore + " → " + revisionAfter
+          + ", plan applied"
+          + (await countOf(".draft-card.applied") > 0 ? ", card marked applied" : "")
+          + ", clicked at " + Math.round(applyTarget.x) + "," + Math.round(applyTarget.y)
+          + " (hit-tested)";
+      });
+
+    await rec.run(group, "m3-04.apply-undo-redo",
+      "The applied plan edit is one undoable step and redo restores it",
+      async () => {
+        const plannedNodes = firstPlan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId));
+        const graphNodes = async () => evaluate(cdp, `(async () => {
+          const value = await window.__migrationClient.graph(window.__migrationState.sessionId);
+          return value.graph.nodes.map((node) => node.id);
+        })()`);
+        const appliedRevision = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+        const before = await graphNodes();
+        if (!plannedNodes.every((node) => before.includes(node))) {
+          throw new Error("applied graph is missing planned nodes: " + JSON.stringify(before));
+        }
+        const chooseMenuItem = async (label, itemId) => {
+          await clickText(cdp, "button.lg-menu-trigger", label);
+          await waitFor(cdp,
+            `document.querySelector('.lg-morph-shell:not(.closing) .lg-menu-item[data-menu-item-id="${itemId}"]') !== null`,
+            { timeout: 5000 });
+          // The glass menu morphs open; clicking mid-animation lands on nothing.
+          await sleep(420);
+          const items = await evaluate(cdp,
+            `[...document.querySelectorAll('.lg-menu-item[data-menu-item-id]')].map((el) =>
+               el.dataset.menuItemId + ':' + (el.disabled ? 'disabled' : 'enabled'))`);
+          if (!items.some((item) => item === itemId + ":enabled")) {
+            throw new Error("menu item " + itemId + " is not enabled: " + JSON.stringify(items));
+          }
+          let hit = null;
+          for (let attempt = 0; attempt < 12; attempt += 1) {
+            hit = await evaluate(cdp, `(() => {
+              const element = document.querySelector('.lg-menu-item[data-menu-item-id="${itemId}"]');
+              if (element === null) return { missing: true };
+              const rect = element.getBoundingClientRect();
+              const x = rect.x + rect.width / 2;
+              const y = rect.y + rect.height / 2;
+              const top = document.elementFromPoint(x, y);
+              return { x, y, hittable: top === element || (top !== null && element.contains(top)) };
+            })()`);
+            if (hit.missing === true) break;
+            if (hit.hittable === true) break;
+            await sleep(120);
+          }
+          if (hit === null || hit.missing === true || hit.hittable !== true) {
+            throw new Error("menu item " + itemId + " is not clickable: " + JSON.stringify(hit));
+          }
+          await click(cdp, hit.x, hit.y);
+          await waitFor(cdp, "document.querySelector('.lg-menu-item') === null",
+            { timeout: 6000 }).catch(() => null);
+        };
+        await chooseMenuItem("编辑", "undo");
+        try {
+          await waitFor(cdp, `window.__migrationState?.revision > ${appliedRevision}`,
+            { timeout: 20_000 });
+        } catch (error) {
+          const state = await evaluate(cdp, `(() => ({
+            revision: window.__migrationState?.revision ?? null,
+            busy: window.__migrationState?.busy ?? null,
+            error: (document.querySelector('.error-banner')?.textContent || '').trim(),
+            status: (document.querySelector('.status-bar')?.textContent || '').trim().slice(0, 120),
+            menus: [...document.querySelectorAll('.lg-menu-item[data-menu-item-id]')]
+              .map((el) => el.dataset.menuItemId + ':' + (el.disabled ? 'disabled' : 'enabled')),
+            undoDepth: window.__migrationState?.undoDepth ?? null,
+            redoDepth: window.__migrationState?.redoDepth ?? null,
+            serverDepth: null,
+          }))()`);
+          state.serverDepth = await evaluate(cdp,
+            "(async () => await window.__migrationClient.history(window.__migrationState.sessionId))()");
+          throw new Error(error.message + "; state=" + JSON.stringify(state));
+        }
+        const undone = await graphNodes();
+        if (plannedNodes.some((node) => undone.includes(node))) {
+          throw new Error("undo kept the draft nodes: " + JSON.stringify(undone));
+        }
+        const undoneRevision = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+        await chooseMenuItem("编辑", "redo");
+        await waitFor(cdp, `window.__migrationState?.revision > ${undoneRevision}`,
+          { timeout: 20_000 });
+        const redone = await graphNodes();
+        if (!plannedNodes.every((node) => redone.includes(node))) {
+          throw new Error("redo did not restore the draft nodes: " + JSON.stringify(redone));
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-05-undo-redo");
+        return "undo removed " + plannedNodes.length + " planned node(s), redo restored them ("
+          + appliedRevision + " → " + undoneRevision + " → "
+          + (await evaluate(cdp, "window.__migrationState?.revision ?? null")) + ")";
+      });
+
+    await rec.run(group, "m3-04.distinct-plans",
+      "A different material produces a different plan and a different graph",
+      async () => {
+        const plans = await sendPlanRequest(
+          "制作一声低沉、短促的木头敲击声，衰减要快，不要金属的余振。");
+        const second = plans[plans.length - 1];
+        if (second.planId === firstPlan.planId) throw new Error("the same plan id was reused");
+        const moduleIds = (plan) => plan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.moduleId));
+        const firstModules = JSON.stringify(moduleIds(firstPlan));
+        const secondModules = JSON.stringify(moduleIds(second));
+        const firstLayers = JSON.stringify(firstPlan.layers.map((layer) => layer.layerId));
+        const secondLayers = JSON.stringify(second.layers.map((layer) => layer.layerId));
+        if (firstModules === secondModules && firstLayers === secondLayers) {
+          throw new Error("two different requests produced an identical plan structure: "
+            + firstModules);
+        }
+        const secondNodes = second.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId))
+          .join(",");
+        const code = await evaluate(cdp, `(() => {
+          const blocks = [...document.querySelectorAll(".draft-card .draft-code code")];
+          return blocks.length === 0 ? "" : blocks[blocks.length - 1].textContent || "";
+        })()`);
+        if (secondNodes !== "" && !secondNodes.split(",").every((node) => code.includes(node))) {
+          throw new Error("second plan's nodes are not in the second draft's Python");
+        }
+        if (secondNodes !== "" && secondNodes.split(",").some((node) => firstPlan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((item) => item.nodeId)).includes(node))) {
+          throw new Error("the second plan reused the first plan's node ids");
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-04-different-material");
+        return "plan1 " + firstModules + " / plan2 " + secondModules;
+      });
+
+    await rec.run(group, "m3-04.plans-are-per-run",
+      "Both runs keep their own plan, and reloading history does not re-run the model",
+      async () => {
+        const id = await sessionId();
+        const plans = await projectPlans();
+        if (plans.length < 2) throw new Error("expected two plans, got " + plans.length);
+        const ids = new Set(plans.map((plan) => plan.planId));
+        if (ids.size !== plans.length) throw new Error("duplicate plan ids in the list");
+        const chatCalls = fake.chatRequests().length;
+        const history = await getJson("/api/anae/v1/projects/" + id + "/project-history");
+        if (history.ok !== true) throw new Error("history read failed");
+        const reloaded = await getJson("/api/anae/v1/projects/" + id + "/agent/plans");
+        if (reloaded.ok !== true) throw new Error("plans read failed after history load");
+        if (fake.chatRequests().length !== chatCalls) {
+          throw new Error("reading plans called the model again");
+        }
+        return plans.length + " plans, history state "
+          + String(history.value.status?.state ?? "unknown")
+          + ", no extra model calls";
+      });
+
+    await rec.run(group, "m3-04.save-reopen-plan",
+      "Saving the project stores the plan, and reopening restores it read-only",
+      async () => {
+        const projectFile = "m3-04-plan-" + Date.now() + ".soundgraph";
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const savedId = await sessionId();
+        const saved = await getJson("/api/anae/v1/projects/" + savedId + "/project-history");
+        if (saved.ok !== true || saved.value.status.state !== "ok") {
+          throw new Error("history not saved: " + JSON.stringify(saved.error ?? saved.value?.status));
+        }
+        const records = saved.value.bundle.plans ?? [];
+        if (records.length === 0) throw new Error("history has no plan record");
+        const record = records.find((item) => item.planId === firstPlan.planId);
+        if (record === undefined) throw new Error("the applied plan is missing from history");
+        if (record.status !== "applied") {
+          throw new Error("saved plan status is " + record.status);
+        }
+        if (record.plan?.mapping?.summary?.implemented !== firstPlan.layers.length) {
+          throw new Error("saved plan lost its mapping: "
+            + JSON.stringify(record.plan?.mapping?.summary));
+        }
+        const serialized = JSON.stringify(records);
+        for (const forbidden of ["reasoning", "apiKey", "api_key", "authorization"]) {
+          if (serialized.includes(forbidden)) {
+            throw new Error("history persisted a private field: " + forbidden);
+          }
+        }
+        // Reopen the saved project from the URL: the Studio restores the
+        // conversation and the saved plans.
+        const savedUrl = await evaluate(cdp, "window.location.href");
+        if (!savedUrl.includes("project=")) throw new Error("saved project is not in the URL");
+        const chatCallsBefore = fake.chatRequests().length;
+        await navigate(cdp, savedUrl);
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, 'document.querySelector(".plan-card[data-sound-plan]") !== null',
+          { timeout: 25_000 });
+        const restoredId = await evaluate(cdp,
+          'document.querySelector(".plan-card[data-sound-plan]").dataset.planId');
+        // The card shows this conversation's most recent saved plan; the applied
+        // one must still be readable from the reopened session.
+        const savedIds = records.map((item) => item.planId);
+        if (!savedIds.includes(restoredId)) {
+          throw new Error("restored plan " + restoredId + " is not one of the saved plans "
+            + JSON.stringify(savedIds));
+        }
+        if (await countOf(".plan-card .plan-restored") === 0) {
+          throw new Error("restored plan is not marked read-only in the card");
+        }
+        const reopenedPlans = await getJson(
+          "/api/anae/v1/projects/" + (await sessionId()) + "/agent/plans");
+        if (reopenedPlans.ok !== true
+          || !reopenedPlans.value.plans.some((plan) => plan.planId === firstPlan.planId)) {
+          throw new Error("the plan is not readable from the reopened session");
+        }
+        if (fake.chatRequests().length !== chatCallsBefore) {
+          throw new Error("restoring the plan called the model again");
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-06-reopened");
+        return "saved " + records.length + " plan record(s); reopened plan "
+          + restoredId + " read-only, applied plan " + firstPlan.planId
+          + " still readable, no model call";
+      });
+
+    await rec.run(group, "m3-04.partial-mapping-shown",
+      "A build that keeps the ids but breaks the shared output is shown as partial",
+      async () => {
+        // The plan says gain 0.6 on the shared output; the program keeps every id
+        // but zeroes that gain and its envelope. M3-04a must report 部分实现 and
+        // name the shared path instead of claiming the plan was implemented.
+        const brokenPlan = {
+          schemaVersion: "1.0",
+          intent: { summary: "共享输出被归零的对照计划", designType: "oneshot",
+                    durationSeconds: 1.2 },
+          layers: [
+            { layerId: "body", name: "主体层", role: "振荡器主体",
+              nodes: [{ nodeId: "probe-src", moduleId: "anae.sawtooth",
+                        moduleVersion: "0.1.0", parameters: { frequency: 220 } }] },
+            { layerId: "tail", name: "尾音层", role: "滤波尾音",
+              nodes: [{ nodeId: "probe-tail", moduleId: "anae.lowpass",
+                        moduleVersion: "0.1.0",
+                        parameters: { frequency: 1200, resonance: 1 } }],
+              sharedNodeIds: ["probe-out"] },
+          ],
+          sharedNodes: [{ nodeId: "probe-out", moduleId: "anae.gain",
+                          moduleVersion: "0.1.0", parameters: { gain: 0.6 },
+                          envelopes: { gain: [
+                            { timeSeconds: 0.0, value: 0.9 },
+                            { timeSeconds: 1.0, value: 0.0 }] } }],
+          connections: [
+            { connectionId: "probe-src-tail",
+              from: { nodeId: "probe-src", portId: "audioOut" },
+              to: { nodeId: "probe-tail", portId: "audioIn" } },
+            { connectionId: "probe-tail-out",
+              from: { nodeId: "probe-tail", portId: "audioOut" },
+              to: { nodeId: "probe-out", portId: "audioIn" } },
+          ],
+          output: { nodeId: "probe-out", portId: "audioOut" },
+        };
+        const brokenProgram = {
+          summary: "保持 id，但把共享输出归零",
+          operations: [
+            { type: "node.add", node: { id: "probe-src", moduleId: "anae.sawtooth",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 220 } } },
+            { type: "node.add", node: { id: "probe-tail", moduleId: "anae.lowpass",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 1200, resonance: 1 } } },
+            { type: "node.add", node: { id: "probe-out", moduleId: "anae.gain",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { gain: 0 } } },
+            { type: "connection.add", connection: { id: "probe-src-tail",
+              from: { nodeId: "probe-src", portId: "audioOut" },
+              to: { nodeId: "probe-tail", portId: "audioIn" } } },
+            { type: "connection.add", connection: { id: "probe-tail-out",
+              from: { nodeId: "probe-tail", portId: "audioOut" },
+              to: { nodeId: "probe-out", portId: "audioIn" } } },
+            { type: "envelope.set", nodeId: "probe-out", parameterId: "gain",
+              points: [{ timeSeconds: 0.0, value: 0 }, { timeSeconds: 1.0, value: 0 }] },
+            { type: "output.set", output: { nodeId: "probe-out", portId: "audioOut" } },
+          ],
+        };
+        fake.state.planContent = JSON.stringify({ summary: brokenPlan.intent.summary,
+                                                  plan: brokenPlan });
+        fake.state.draftContent = JSON.stringify(brokenProgram);
+        fake.state.routeContent = JSON.stringify({
+          action: "draft", instruction: "做一声被归零的对照声音",
+          reason: "对照计划",
+        });
+        await typeInto(cdp, ".capsule-input", "做一声被归零的对照声音", { enter: true });
+        await waitText(".plan-card .plan-head", "共享输出被归零", 30_000);
+        await waitFor(cdp, 'document.querySelectorAll(".draft-card").length >= 1',
+          { timeout: 45_000 });
+        // The mapping must name the shared path, not just the layers.
+        await revealPanelBottom(cdp);
+        if (await countOf(".plan-card [data-plan-body]") === 0) {
+          await clickSelector(cdp, ".plan-card .plan-head");
+          await sleep(250);
+        }
+        await waitText(".plan-card .plan-body", "共用输出路径", 20_000);
+        const body = await textOf(".plan-card .plan-body");
+        if (!(body ?? "").includes("gain")) {
+          throw new Error("shared-path reason does not name the parameter: " + body);
+        }
+        const badges = await evaluate(cdp,
+          '[...document.querySelectorAll(".plan-card .layer-row .status-badge")].map((el) => (el.textContent || "").trim())');
+        if (!badges.some((text) => text.includes("部分"))) {
+          throw new Error("no layer was marked partial: " + JSON.stringify(badges));
+        }
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        if (!stages.some((item) => item.startsWith("mapping:"))) {
+          throw new Error("mapping stage missing: " + JSON.stringify(stages));
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-07-partial");
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        return "shared-path difference shown: badges=" + JSON.stringify(badges);
+      });
+  } finally {
+    await fake.close();
+  }
+}
+
+const isolatedScenarios = {
     basic: scenarioBasic,
     connections: scenarioWire,
     wire: scenarioWire,
@@ -4225,6 +6396,9 @@ async function main() {
     "three-entry-ui": scenarioThreeEntryUi,
     "history-ui": scenarioHistoryUi,
     "recovery-ui": scenarioRecoveryUi,
+  agent: scenarioAgent,
+  "agent-draft": scenarioAgentDraft,
+  "sound-planning": scenarioSoundPlanning,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {

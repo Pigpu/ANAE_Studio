@@ -218,3 +218,14 @@ Path-ownership conflicts are 423 `LOCKED_SCOPE`; they do not mutate the target,
 the owning session or the event stream. Closing a session releases its path; a
 reopen creates a new session id and event log (the old in-memory cursor is not
 valid for the new session).
+
+## Agent model provider (M3-01)
+
+The model-provider family lives under `/api/anae/v1/agent/*` and is documented
+separately in [agent-model-provider.md](agent-model-provider.md). It is not part
+of the project/command contract above: it has its own error vocabulary, its own
+`/settings`, `/conversations`, `/runs` and `/stats` routes, and SSE run events
+frozen in [agent-execution-events.md](agent-execution-events.md). Every response
+still carries `Cache-Control: no-store`, and the service remains single-process:
+settings, conversations and statistics are in memory except for the
+DPAPI-protected profile file.

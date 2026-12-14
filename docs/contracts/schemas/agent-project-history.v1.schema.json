@@ -1,0 +1,753 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:anae:contract:agent-project-history:v1",
+  "title": "ANAE agent project creative history v1",
+  "description": "Draft v1 (M3-02a) of the project-side creative history bundle stored at <project-dir>/.anae/history/<project-key>/project-history.v1.json. The SoundGraph project file remains the authoritative sound program; this bundle only records the user-visible creative process beside it. The format is strict: unknown fields are rejected, so a provider reasoning channel, API key, request header, raw network log or attachment payload can never be persisted by accident. Binding rules (project key, canonical path, graph id), the 2 MiB file cap, the 128 KiB UTF-8 draft-code cap, real-calendar UTC timestamps and per-role message statuses are checked in code in addition to this schema; see docs/contracts/agent-project-history.md (draft v1, implemented by M3-02b).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "project",
+    "savedAt",
+    "conversations",
+    "runs",
+    "drafts",
+    "checkpoints"
+  ],
+  "properties": {
+    "format": {
+      "const": "anae-project-history",
+      "description": "Fixed discriminator for the project-side creative history."
+    },
+    "version": {
+      "const": 1,
+      "description": "Format version. A reader must treat any other value as unknown and ignore the file without deleting it."
+    },
+    "project": {
+      "$ref": "#/$defs/project"
+    },
+    "savedAt": {
+      "$ref": "#/$defs/utcTimestamp",
+      "description": "Server-assigned human-readable write time. Strictly increasing across writes (at least +1 ms when the wall clock repeats), but freshness is decided by revision/writeId, never by this field. Not trusted from the client."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Persisted write version for this project's history: 0 for a history file written before this field existed, then +1 for every accepted write. Server-assigned; clients never choose it."
+    },
+    "writeId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^hw-[0-9a-f]{16,40}$",
+      "description": "Opaque identifier that changes on every accepted write (CAS token). null only for legacy histories written before this field existed. Server-assigned; clients echo it back as expectedVersionId."
+    },
+    "conversations": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/conversation"
+      }
+    },
+    "runs": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/run"
+      }
+    },
+    "drafts": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/draft"
+      }
+    },
+    "checkpoints": {
+      "type": "array",
+      "maxItems": 0,
+      "description": "Reserved for M3-11. v1 MUST be empty: this delivery does not fabricate checkpoints and later fields are added by a versioned migration, not by filling this array in place."
+    },
+    "plans": {
+      "type": "array",
+      "maxItems": 24,
+      "description": "M3-04 加性字段：按运行保存的 SoundPlan 与它的候选工程映射。旧文件没有该字段仍然可读；计划正文由版本化 SoundPlan 契约校验。",
+      "items": {
+        "$ref": "#/$defs/planRecord"
+      }
+    }
+  },
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "maxLength": 32,
+      "description": "UTC ISO-8601 instant. Local offsets (+hh:mm) are invalid; a reader also rejects impossible calendar values."
+    },
+    "nullableUtcTimestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "maxLength": 32
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$",
+      "description": "Opaque host-generated id (msg-..., conv-..., run-..., draft-...). Ids are local to one bundle; a reader never resolves an id in another project's history."
+    },
+    "nullableIdentifier": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "path",
+        "fileName",
+        "graphId",
+        "createdAt"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^ph-[0-9a-f]{16}$",
+          "description": "ph- + first 16 lowercase hex characters of sha256(UTF-8(canonical project path)). Never contains path separators or '..'."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "Canonical absolute project path (real-path resolved, normcase on case-insensitive filesystems). A path must canonically match the session path, otherwise the bundle is not this project's history."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^\\\\/:*?\"<>|]+$",
+          "description": "Basename of the canonical project path, recorded for diagnostics only. It must equal the basename of project.path."
+        },
+        "graphId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "description": "SoundGraph id of the project at binding time. A different current graph id means the bundle cannot be confirmed and is treated as no history."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp",
+          "description": "First time this project identity was bound to a history bundle. Save-as may reset or preserve it; it is diagnostic."
+        },
+        "fileSha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "历史写入时工程文件的 SHA-256。M3-02g 用它判断一次保存是不是自身造成的指纹变化；null 表示尚未绑定（首次保存前）。"
+        }
+      }
+    },
+    "usage": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Provider-reported token counters only. A null counter means 'not reported' and must never be rendered as zero. Prices and credentials are not part of the format.",
+      "properties": {
+        "inputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "totalTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reasoningTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "description": "Attachment metadata only. No bytes, URL, file path or extracted text may be stored; the project assets and the original files remain authoritative.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "image",
+            "audio"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "role",
+        "text",
+        "createdAt",
+        "status",
+        "attachments"
+      ],
+      "description": "One visible conversation turn. reasoning/thinking text, API keys, headers, raw requests/responses and provider error bodies are excluded; the reader rejects any extra field.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "Visible message text as shown in the Studio. Hidden reasoning is never concatenated into it and is not stored."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "status": {
+          "enum": [
+            "applied",
+            "cancelled",
+            "completed",
+            "created",
+            "discarded",
+            "expired",
+            "failed"
+          ],
+          "description": "消息状态。带草稿的消息沿用草稿状态（created/applied/discarded/expired），普通消息为 completed/cancelled/failed。"
+        },
+        "runId": {
+          "$ref": "#/$defs/nullableIdentifier",
+          "description": "Optional link to a run in this bundle. Runs are capped independently, so a missing run link is allowed and is rendered as 'no run information'."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "usage": {
+          "$ref": "#/$defs/usage"
+        },
+        "attachments": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        },
+        "draft": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/draftSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "conversation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "messages"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "messages": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/message"
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "conversationId",
+        "status",
+        "providerId",
+        "model",
+        "startedAt"
+      ],
+      "description": "Minimal execution summary. The execution-event log (agent-execution-events.md) stays the source for event ordering; this bundle stores only the model call facts needed to explain a saved turn after a restart.",
+      "properties": {
+        "runId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "conversationId": {
+          "$ref": "#/$defs/identifier",
+          "description": "Must name a conversation in the same bundle. A run that points outside its bundle makes the provenance uncertain, so the writer rejects it and a reader reports the file invalid (treats it as no history) instead of borrowing another project's conversation."
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ],
+          "description": "Terminal status only. A run still streaming at save time is not persisted as 'running'; it is omitted until it reaches a terminal state."
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "startedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/nullableUtcTimestamp"
+        },
+        "latencyMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "firstTokenMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "usage": {
+          "$ref": "#/$defs/usage"
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120,
+          "pattern": "^[A-Z][A-Z0-9_]{0,119}$",
+          "description": "Public error code only (for example STREAM_INTERRUPTED). Provider error bodies and headers are never stored."
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "code",
+        "message"
+      ],
+      "description": "One validation diagnostic for a draft. This mirrors the public /code/validate diagnostic projection; it is user-visible text, not a raw provider or network log.",
+      "properties": {
+        "severity": {
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endColumn": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300
+        }
+      }
+    },
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "draftId",
+        "conversationId",
+        "baseGraphRevision",
+        "status",
+        "createdAt",
+        "operationCount"
+      ],
+      "description": "一次声音草稿的持久化记录。M3-02 只写摘要级字段；M3-02c 起追加 instruction/operations/code；M3-03 追加 execution；M3-04 追加 planId。新增成员一律可选，旧文件仍然合法。",
+      "properties": {
+        "draftId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "conversationId": {
+          "$ref": "#/$defs/identifier",
+          "description": "Must name a conversation in the same bundle; the same provenance rule as runs applies."
+        },
+        "baseGraphRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The project graphRevision the draft was generated against. Advisory: staleness is decided by the authoritative session revision, never by this history file."
+        },
+        "status": {
+          "enum": [
+            "created",
+            "applied",
+            "discarded"
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        },
+        "operationCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 131072,
+          "description": "Readable generated Python kept only for explanation/round-trip evidence. The cap is 128 KiB of UTF-8 bytes; maxLength is the code-point guard for the same limit. Model source is never executed from this field."
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "execution": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "M3-03 optional execution summary (isolation mode, repair attempts, resources, stop reason). Additive to v1: histories written before M3-03 omit it, and the writer bounds it to 64 KiB with a top-level key whitelist and a credential-key scan. It never contains source code, prompts, reasoning, credentials or raw logs."
+        },
+        "draftGraphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "instruction": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "用户原始需求；M3-02a/02b 的旧草稿没有该字段。"
+        },
+        "latencyMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operations": {
+          "type": "array",
+          "maxItems": 128,
+          "description": "受限图操作批次；旧草稿没有该字段。",
+          "items": {
+            "$ref": "#/$defs/graphOperation"
+          }
+        },
+        "planId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "draftSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "会话消息里引用的一次声音草稿（摘要，不是完整草稿记录）。",
+      "required": [
+        "draftId",
+        "summary",
+        "operationCount",
+        "baseGraphRevision",
+        "status"
+      ],
+      "properties": {
+        "draftId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "operationCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "baseGraphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "created",
+            "applied",
+            "discarded",
+            "expired"
+          ]
+        }
+      }
+    },
+    "graphOperation": {
+      "type": "object",
+      "description": "一条受限图操作（node.add/connection.add/parameter.set/envelope.set/timeline.add/output.set）。",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "node.add",
+            "connection.add",
+            "parameter.set",
+            "envelope.set",
+            "timeline.add",
+            "output.set"
+          ]
+        },
+        "node": {
+          "type": "object"
+        },
+        "connection": {
+          "type": "object"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "points": {
+          "type": "array"
+        },
+        "event": {
+          "type": "object"
+        },
+        "output": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "planRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "一条保存下来的创作计划。plan 正文遵循版本化 SoundPlan 契约（urn:anae:contract:sound-plan:v1）；mapping 是它与候选工程的核对结果。",
+      "required": [
+        "planId",
+        "plan",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "planId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "plan": {
+          "$ref": "urn:anae:contract:sound-plan:v1"
+        },
+        "mapping": {
+          "anyOf": [
+            {
+              "$ref": "urn:anae:contract:sound-plan:v1#/$defs/mapping"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "计划与候选工程的核对结果；null 表示该次运行没有生成草稿。"
+        },
+        "draftId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "validated",
+            "applied",
+            "discarded",
+            "expired",
+            "unsupported-version"
+          ],
+          "description": "unsupported-version 表示计划格式版本未知，只读保留。"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "appliedRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "appliedAt": {
+          "$ref": "#/$defs/nullableUtcTimestamp"
+        },
+        "conversationId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

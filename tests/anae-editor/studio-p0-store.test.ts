@@ -50,6 +50,45 @@ import {
 } from "../../apps/anae-editor/src/studio/store/previewController.ts";
 import { createStudioController } from "../../apps/anae-editor/src/studio/store/projectStore.ts";
 
+/**
+ * The fake transport in this suite predates M3-01; the store never calls the
+ * agent surface, so these stubs only satisfy the interface and fail loudly if
+ * one of them is reached by accident.
+ */
+const agentStubs = {
+  async agentProviders(): Promise<never> { throw new Error("agent surface not used"); },
+  async agentSettings(): Promise<never> { throw new Error("agent surface not used"); },
+  async saveAgentProfile(): Promise<never> { throw new Error("agent surface not used"); },
+  async deleteAgentProfile(): Promise<never> { throw new Error("agent surface not used"); },
+  async activateAgentProfile(): Promise<never> { throw new Error("agent surface not used"); },
+  async testAgentConnection(): Promise<never> { throw new Error("agent surface not used"); },
+  async agentModels(): Promise<never> { throw new Error("agent surface not used"); },
+  async listAgentModelsForDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async agentCapabilities(): Promise<never> { throw new Error("agent surface not used"); },
+  async agentStats(): Promise<never> { throw new Error("agent surface not used"); },
+  async createAgentConversation(): Promise<never> { throw new Error("agent surface not used"); },
+  async listAgentConversations(): Promise<never> { throw new Error("agent surface not used"); },
+  async getAgentConversation(): Promise<never> { throw new Error("agent surface not used"); },
+  async sendAgentMessage(): Promise<never> { throw new Error("agent surface not used"); },
+  async cancelAgentRun(): Promise<never> { throw new Error("agent surface not used"); },
+  async agentRunSnapshot(): Promise<never> { throw new Error("agent surface not used"); },
+  async streamAgentRun(): Promise<never> { throw new Error("agent surface not used"); },
+  async projectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async saveProjectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async clearProjectHistory(): Promise<never> { throw new Error("agent surface not used"); },
+  async importAgentConversation(): Promise<never> { throw new Error("agent surface not used"); },
+  async createSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async applySoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async previewSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async discardSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async startSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async streamSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async cancelSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
+  async routeAgentMessage(): Promise<never> { throw new Error("agent surface not used"); },
+  async listAgentPlans(): Promise<never> { throw new Error("agent surface not used"); },
+  async getAgentPlan(): Promise<never> { throw new Error("agent surface not used"); },
+};
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -263,6 +302,7 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    ...agentStubs,
     async code() { throw new Error("not used"); },
     async validateCode() { throw new Error("not used"); },
     async completeCode() { throw new Error("not used"); },
@@ -628,6 +668,7 @@ test("projectStore supports multi-select, copy/paste with internal wires, lock f
 
   const fakeClient: AneApiClient = {
     baseUrl: "/api/anae/v1",
+    ...agentStubs,
     async code() { throw new Error("not used"); },
     async validateCode() { throw new Error("not used"); },
     async completeCode() { throw new Error("not used"); },
