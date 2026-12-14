@@ -159,3 +159,12 @@ Material / Speed / Weight / WindSpeed / RainIntensity 等外部控制量、事�
 
 状态：按设计推迟到 M3-11。计划卡只以文本显示候选节点 id 与映射结果，不提供「在画布中定位」，
 因为未应用的候选节点不属于当前权威工程；逐个节点画布动画与版本比较属 M3-11。
+
+## I-019 · P1 · SoundPlan 错报
+保留 ID，将 metal-out 增益和包络归零或交换混音端口，均误报 3/3 实现。PCM16 峰值对照 6025，归零后 0。
+
+## I-020 · P2 · Schema 偏差
+实存历史 plans、fileSha256、message.draft 和计划 model.usage 校验失败。
+
+## I-021 · 待定 · 试听后应用超时
+两次 m3-04.preview-apply 预览 200 未见应用请求，区分产品与自动化问题。

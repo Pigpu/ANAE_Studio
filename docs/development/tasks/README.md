@@ -14,7 +14,7 @@ M3-02f（I-010）和 M3-03a（I-011）复验通过，M3-03 技术验收通过。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
-| 待 Tech Leader 复验 | [M3-04 Sound Planning](m3-04-sound-planning.md) | 版本化 SoundPlan 契约与宿主校验、计划驱动的受限 SDK 编程、计划↔候选工程映射核对、`plan.*` 事件与 Studio 计划卡、按运行的 `.anae` 历史计划恢复。Programmer 自测通过：[报告](../m3-04-sound-planning.md) · [契约](../../contracts/sound-plan.md) · [ADR 0013](../../adr/0013-sound-plan-driven-authoring.md)。 |
+| 待返修 M3-04a | [M3-04 Sound Planning](m3-04-sound-planning.md) | 版本化 SoundPlan 契约与宿主校验、计划驱动的受限 SDK 编程、计划↔候选工程映射核对、`plan.*` 事件与 Studio 计划卡、按运行的 `.anae` 历史计划恢复。Programmer 自测通过：[报告](../m3-04-sound-planning.md) · [契约](../../contracts/sound-plan.md) · [ADR 0013](../../adr/0013-sound-plan-driven-authoring.md)。 |
 | 技术复验通过 | [M3-02 工程创作历史与 SDK 编程](m3-02-sdk-programming.md) | 02a 契约 → 02b 持久化 → 02c SDK 草稿；第二轮 P0 同秒历史覆盖、P1 另存为历史同步已修复并覆盖真实 HTTP/磁盘/浏览器。 |
 | 技术复验通过 | [M3-03 Script Execution](m3-03-script-execution.md) | 隔离执行进程（AppContainer + Job Object）、宿主二次校验、结构化诊断与有限自动修复、真实事件执行面板、草稿试听与确认应用。Python 915 运行、Node 817、agent-draft 浏览器 12/12、隔离与宿主复核专项 13/13。 |
 | 部分通过 | [M3-01 Model Provider](../m3-01-model-provider.md) | 统一 Provider 接口、BYOK 配置、真实流式对话、执行事件、深度思考与 Studio 集成。Programmer 自测：Provider 76 项、前端 39 项、浏览器 agent 场景 23/23 功能通过，原有 1419 项回归通过。[技术复验](../../PROGRESS.md)通过，真实模型待测。 |

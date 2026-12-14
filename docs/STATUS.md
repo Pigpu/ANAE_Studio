@@ -1,6 +1,6 @@
 # ANAE Studio 当前状态
 
-2026-12-14 · **M3-04 Sound Planning 已由 Programmer 完成自测，待 Tech Leader 独立验收。**M3-03 技术验收通过；M3-02g（I-013 同路径编辑保存后历史恢复）已通过 Tech Leader 定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
+2026-12-14 · **M3-04 独立验收未通过，待 M3-04a 返修（I-019 至 I-021）。**M3-03 技术验收通过；M3-02g（I-013 同路径编辑保存后历史恢复）已通过 Tech Leader 定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
 
 2026-12-14 · [M3-04 交付报告](development/m3-04-sound-planning.md) · [SoundPlan 契约](contracts/sound-plan.md) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)
 
