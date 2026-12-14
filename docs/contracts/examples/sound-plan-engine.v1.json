@@ -1,35 +1,5 @@
 {
   "schemaVersion": "1.0",
-  "planId": "plan-1f2e3d4c5b6a7988",
-  "planRevision": 1,
-  "createdAt": "2026-12-14T09:05:12.870Z",
-  "project": {
-    "sessionId": "sess-engine-proc-001",
-    "graphId": "g-engine-proc",
-    "fileName": "engine-proc.soundgraph"
-  },
-  "conversationId": "conv-2a9f6c1e8d4b7035",
-  "requestId": "req-8b3e5d2a7c1f9046",
-  "taskId": null,
-  "runId": "run-6c2b9e4a1f8d3057",
-  "baseGraphRevision": 27,
-  "baseDefinitionRevision": 5,
-  "draftId": "draft-8e2a5c9f1b7d4063",
-  "appliedRevision": null,
-  "appliedAt": null,
-  "status": "validated",
-  "model": {
-    "model": "deepseek-v4.1-flash",
-    "provider": "deepseek",
-    "route": "plan",
-    "latencyMs": 2310,
-    "usage": {
-      "inputTokens": 3024,
-      "outputTokens": 1755,
-      "totalTokens": 4779,
-      "reasoningTokens": null
-    }
-  },
   "intent": {
     "summary": "可长时间运行的汽车引擎声：转速驱动基频、油门与负载改变增益和滤波，离线试听 5 秒。",
     "requestText": "做一个汽车引擎声，能随转速、油门和负载变化，怠速到加速都要有层次，适合程序化使用。",
@@ -590,6 +560,36 @@
       "seed": 11
     }
   },
+  "planId": "plan-1f2e3d4c5b6a7988",
+  "planRevision": 1,
+  "createdAt": "2026-12-14T09:05:12.870Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "sess-engine-proc-001",
+    "graphId": "g-engine-proc",
+    "fileName": "engine-proc.soundgraph"
+  },
+  "conversationId": "conv-2a9f6c1e8d4b7035",
+  "requestId": "req-8b3e5d2a7c1f9046",
+  "taskId": null,
+  "runId": "run-6c2b9e4a1f8d3057",
+  "baseGraphRevision": 27,
+  "baseDefinitionRevision": 5,
+  "draftId": "draft-8e2a5c9f1b7d4063",
+  "appliedRevision": null,
+  "appliedAt": null,
+  "model": {
+    "model": "deepseek-v4.1-flash",
+    "provider": "deepseek",
+    "route": "plan",
+    "latencyMs": 2310,
+    "usage": {
+      "inputTokens": 3024,
+      "outputTokens": 1755,
+      "totalTokens": 4779
+    },
+    "synthetic": null
+  },
   "support": {
     "host": "anae-sound-plan/1",
     "contract": "anae-sound-plan/1",
@@ -670,6 +670,13 @@
           "wire-modgain-lp",
           "wire-saw-modgain"
         ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-gain-bus",
+          "wire-lp-gain",
+          "wire-modgain-lp",
+          "wire-saw-modgain"
+        ],
         "parameterTargets": [
           {
             "nodeId": "saw-engine",
@@ -723,6 +730,11 @@
           "wire-mech-bus",
           "wire-noise-gain"
         ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-mech-bus",
+          "wire-noise-gain"
+        ],
         "parameterTargets": [
           {
             "nodeId": "mechanical-gain",
@@ -748,6 +760,13 @@
           "wire-lfo-modgain",
           "wire-modgain-lp",
           "wire-saw-modgain"
+        ],
+        "pathConnectionIds": [
+          "wire-bus-master",
+          "wire-gain-bus",
+          "wire-lfo-modgain",
+          "wire-lp-gain",
+          "wire-modgain-lp"
         ],
         "parameterTargets": [
           {
@@ -783,7 +802,24 @@
         "engine-bus",
         "engine-master"
       ],
-      "status": "implemented"
+      "status": "implemented",
+      "reason": "",
+      "parameterTargets": [
+        {
+          "nodeId": "engine-bus",
+          "parameterId": "inputs",
+          "plannedValue": 2.0,
+          "actualValue": 2.0,
+          "status": "matched"
+        },
+        {
+          "nodeId": "engine-master",
+          "parameterId": "gain",
+          "plannedValue": 0.9,
+          "actualValue": 0.9,
+          "status": "matched"
+        }
+      ]
     },
     "controls": [
       {
@@ -824,6 +860,17 @@
       "unsupported": 0,
       "total": 3
     },
-    "unmappedNodeIds": []
+    "unmappedNodeIds": [],
+    "output": {
+      "planned": {
+        "nodeId": "engine-master",
+        "portId": "audioOut"
+      },
+      "actual": {
+        "nodeId": "engine-master",
+        "portId": "audioOut"
+      },
+      "matches": true
+    }
   }
 }

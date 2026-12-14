@@ -1,4 +1,8 @@
-# 2026-12-14 · M3-04 独立验收未通过，待 M3-04a 返修（I-019 至 I-021）
+# 2026-12-14 · M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）
+
+基线 b48c684 加返修。模拟模型与真实 SDK、原生引擎复测。正常、静音、错接端口的完整声层数分别为 3、0、1，峰值分别为 6025、0、6025。两组异常各修复一次后报告差异。6 份实存历史与 20 份内嵌计划校验通过。两种分辨率各 11/11（含环境检查），试听、应用、撤销、重做、重开通过。agent-draft 13/13。Python 八组 507 运行 506 通过 1 跳过，Node 856 通过，类型与构建通过。证据 work/tl-04a/。真实模型与人工听评未验证。
+
+# 2026-12-14 · M3-04 首轮验收未通过（已由 M3-04a 解决）
 
 3ee46d2。Node 856 通过，Python 1024 运行 1023 通过 1 跳过，类型与构建通过。模拟模型配合真实 SDK 和原生渲染。sound-planning 两次 7/8，agent-draft 13/13，agent 26/27。静音误报阻塞合并。证据 work/tl-04/。真实模型与听评未验证。
 
@@ -548,3 +552,40 @@ Provider 只证明流程）、I-016（外部参数/事件/状态机仍 `unsuppor
 I-018（计划卡不做画布定位）。真实模型与人评未运行（无授权凭据）。
 
 下一步：Tech Leader 独立复验；M3-05 未启动。
+## 2026-12-14 · M3-04a Sound Planning 定向返修（Programmer 自测通过，待 Tech Leader 复验）
+
+[返修报告](development/m3-04a-sound-planning-repair.md) · [映射契约](contracts/sound-plan.md) ·
+[历史契约 §4.11](contracts/agent-project-history.md) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)。
+
+基线 `3ee46d2`。未切分支、未提交推送、未触碰 5199 与 `work/tl-04/`。
+
+- **I-019（P1）已修复**：`map_plan_to_graph` 不再按 id 判定实现，改为核对模块版本、计划声明的每个
+  参数值、每条包络的点数/时间点/数值、每条连线两端节点与端口、工程输出端点，以及声层到输出之间
+  是否有一条只经过健康节点的通路。共享输出被归零时共享段标 `partial` 并降级所有经由它的声层。
+  构建后差异进入同一次修复预算并重检；预算耗尽仍存在差异时 `repair.stopReason=mapping_incomplete`，
+  草稿照常生成但如实标 `partial`。同一份复现：control 3/3、peak 6025；silence 0/3 partial、peak 0；
+  routing 1 implemented / 2 partial。
+- **I-020 已修复**：历史 Schema 与真实序列化对齐（`plans`、`fileSha256`、`message.draft`、完整草稿、
+  `graphOperation`），计划正文与映射改为 `$ref` 版本化 SoundPlan 契约；`model.usage` 规范为 camelCase
+  并保留旧形状读取分支。`work/tl-04/sessions` 两份实存历史由各 14 条错误降为 0。
+- **I-021 判定为自动化缺陷**：应用按钮在面板可视区之下并被输入条覆盖（`elementFromPoint` 命中
+  `bottom-dock-bar`），撤销项点击早于玻璃菜单动画。脚本改为先回到底部、点击前做命中测试；
+  产品代码未因此改动。
+
+| 套件 | 结果 |
+| --- | --- |
+| `npm run build` | 通过 |
+| `npm test` | 856 通过 / 0 失败 |
+| `tests/sound-plan` | 131 通过 |
+| `tests/project-history` | 67 通过 |
+| `tests/programming` / `tests/script-execution` | 25 / 19 通过 |
+| `tests/agent-provider` / `tests/agent-history` | 76 通过 / 86 运行 85 通过 1 跳过 |
+| `tests/python-core` / `tests/python-sdk` / `tests/anae-api` | 357 / 161 / 92 通过 |
+| Python 合计 | 1014 运行，1013 通过，1 跳过 |
+| 浏览器 `sound-planning` | 10/10（1920×1080 与 1600×900） |
+| 浏览器 `agent-draft` | 13/13 |
+| 浏览器 `agent` | 26/27（既有 I-001 `agent.thinking-toggle`，与本轮前一致） |
+| `git diff --check` | 干净 |
+
+证据：`work/m3-04a/`（`review.log` 三变体对照、`browser1920/`、`browser1600/`、`agent-draft/`、
+`agent/`、`logs/`）。真实模型与听评仍未运行（无授权凭据）。未启动 M3-05。

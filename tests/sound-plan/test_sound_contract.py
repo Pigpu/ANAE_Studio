@@ -500,7 +500,8 @@ class MappingTest(unittest.TestCase):
                  "parameters": {"frequency": 420, "decay": 0.5, "gain": 0.7}},
                 {"id": "metal-out", "moduleId": "anae.gain",
                  "moduleVersion": "0.1.0", "parameters": {"gain": 0.6},
-                 "envelopes": {"gain": [{"timeSeconds": 0.0, "value": 0.9}]}},
+                 "envelopes": {"gain": [{"timeSeconds": 0.0, "value": 0.9},
+                                        {"timeSeconds": 1.2, "value": 0.0}]}},
             ],
             "connections": [
                 {"id": "burst-low",

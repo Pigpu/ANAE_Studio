@@ -161,10 +161,67 @@ Material / Speed / Weight / WindSpeed / RainIntensity 等外部控制量、事�
 因为未应用的候选节点不属于当前权威工程；逐个节点画布动画与版本比较属 M3-11。
 
 ## I-019 · P1 · SoundPlan 错报
-保留 ID，将 metal-out 增益和包络归零或交换混音端口，均误报 3/3 实现。PCM16 峰值对照 6025，归零后 0。
+
+状态：**2026-12-14 已由 M3-04a 修复，Tech Leader 复验通过。**
+
+根因：`map_plan_to_graph` 只看 id 是否存在。共享节点只核对了节点列表，参数与包络从未比较；连线只
+判断 id 在候选图里存在，没有比对 `from`/`to` 的节点与端口；也没有核对输出端点与「声层到输出」的
+音频通路。于是保留 id 把 `metal-out` 增益与包络归零（渲染 peak 0）、或交换混音器目标端口，都仍
+报 3/3 implemented。
+
+修复：映射改为逐项核对真实候选图——模块 id 与版本、计划声明的每个参数值、每条包络的点数/时间点/
+数值（容差 1e-6）、每条连线的两端节点与端口、工程输出端点，以及每个声层到输出之间是否存在一条只
+经过健康节点的通路。共享输出被破坏时共享段标 `partial` 并写明原因，所有经由它的声层同步降级。
+构建后核对出的差异进入既有的同一次修复预算并重检；预算耗尽仍存在差异时草稿照常生成，但映射、
+`plan.partial` 与 `repair.stopReason=mapping_incomplete` 如实标注，不再出现「静音却完整成功」。
+等价实现（额外辅助节点、浮点尾差、计划未声明的参数、顺序不同）仍判实现。
+
+证据：`work/m3-04a/review.py`（同一份 Tech Leader 复现形状）修复后 control 3/3、peak 6025；
+silence 0 implemented / 3 partial、peak 0、`repair.used=1`、`plan.partial` 已发；routing 1 implemented /
+2 partial 并写明 `metal-mix.in1 → in2`。`tests/sound-plan/test_mapping_verification.py` 26 项、
+`test_planning_pipeline.py` 新增 5 项真实 HTTP/隔离构建/原生渲染回归、浏览器
+`m3-04.partial-mapping-shown` 在真实 Studio 里验证计划卡标「部分实现」并写出共用输出路径原因。
 
 ## I-020 · P2 · Schema 偏差
-实存历史 plans、fileSha256、message.draft 和计划 model.usage 校验失败。
 
-## I-021 · 待定 · 试听后应用超时
-两次 m3-04.preview-apply 预览 200 未见应用请求，区分产品与自动化问题。
+状态：**2026-12-14 已由 M3-04a 修复，Tech Leader 复验通过。**
+
+根因：公开的历史 Schema 停在 M3-02b 形状——根缺 `plans`，`project` 缺 `fileSha256`，`message` 缺
+`draft` 且状态词只允许三个终态词，`draft` 缺 M3-02c/M3-03 的字段；计划里的 `model.usage` 保存的是
+Provider 适配器的原始计数（`input_tokens`/`output_tokens`/`reported`/`synthetic`），与 SoundPlan 契约的
+camelCase 四键不一致。
+
+修复：Schema 与真实序列化对齐（`plans[]`、`planRecord`、`fileSha256`、`message.draft` 与草稿状态词、
+完整 `draft`、`graphOperation`）。计划正文与映射改为 `$ref` 到版本化 SoundPlan 契约
+（`urn:anae:contract:sound-plan:v1`），校验用 JSON Schema 注册表装配，不复制第二份计划 Schema。
+宿主在写入计划前把 `model.usage` 规范为 camelCase，新增 `model.synthetic` 标明 Mock 计数；旧计划
+保留下划线形状，Schema 提供 legacy 分支、TS 读取端同时接受两种形状。新增成员全部可选，旧文件仍合法。
+
+证据：`work/tl-04/sessions` 两份实存历史由各 14 条 Schema 错误降为 **0**，4 条嵌入计划与映射同时
+通过 SoundPlan 契约；`tests/sound-plan/test_history_schema.py` 11 项（真实 `write_history` 写盘后校验、
+首次保存/重开再保存/另存为、嵌入计划单独校验、隐私与未知操作反例、未知计划版本只读保留）；
+`tests/agent-history` 86 项保持通过。
+
+## I-021 · 自动化缺陷 · 试听后应用超时
+
+状态：**2026-12-14 判定并修复（自动化脚本，非产品缺陷），Tech Leader 复验通过。**
+
+根因：`sound-planning` 场景先在计划卡里展开/折叠，把思考面板滚离底部（`scrollTop=28`，最大 101）；
+面板按设计不再强制回到底部，于是草稿卡的「应用到工程」按钮位于面板可视区之下（y∈[873,898]，
+面板可视区 y∈[111,850]），点击坐标落点是被输入条 `DIV.bottom-dock-bar` 覆盖的位置，
+所以预览 200 之后没有 apply 请求、修订停在 1。同一场景里撤销/重做一项则是点击早于玻璃菜单的
+展开动画结束。
+
+修复：脚本新增 `revealPanelBottom`（优先点应用自己的 `.scroll-bottom-btn`，否则滚到底并轮询确认）
+与 `clickWhenHittable`（滚动后重新测量、用 `document.elementFromPoint` 命中测试，被遮挡就明确报错
+而不是伪造点击）；菜单项等待 `.lg-morph-shell:not(.closing)` 结束并做命中测试。产品代码未因此改动。
+
+证据：1920×1080 与 1600×900 各跑一次 `sound-planning`，均为 10/10；`m3-04.preview-apply` 记录命中
+位置（1669,819 / 1349,639）与「修订 1→2、计划已应用」；新增 `m3-04.apply-undo-redo`（2→3→4，撤销
+移除草稿节点、重做恢复）与 `m3-04.save-reopen-plan`（保存后重开，计划只读恢复且不调用模型）。
+
+## I-022 · P3 · 映射容差是固定常量
+
+状态：待产品评估。M3-04a 的参数与包络比较使用固定容差（绝对/相对 1e-6）。目前所有模块参数都是
+线性标量，这个量级足够；若将来出现需要按参数类型或单位放宽的场景（例如以 dB 表示、或由引擎内部
+量化到 16 bit 的参数），应改为按参数定义携带容差，而不是全局调大。

@@ -625,6 +625,16 @@ const unimplementedViews = computed<readonly UnimplementedItem[]>(() => {
       status: mappingStatusText(entry.status),
     }), entry.reason);
   }
+  // M3-04a: a shared bus/输出 path that does not match the plan degrades the
+  // layers that route through it, so it is reported once with its own reason
+  // (parameter, envelope, connection endpoints or output endpoint).
+  const sharedMapping = mapping.value?.shared ?? null;
+  if (sharedMapping !== null && sharedMapping.status !== "implemented"
+    && sharedMapping.status !== "unsupported") {
+    add(props.t("agent.planUnimplementedShared", {
+      status: mappingStatusText(sharedMapping.status),
+    }), sharedMapping.reason ?? "");
+  }
   const mappedControlIds = new Set((mapping.value?.controls ?? []).map((entry) => entry.controlId));
   for (const entry of mapping.value?.controls ?? []) {
     if (entry.status === "implemented") continue;

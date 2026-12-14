@@ -77,7 +77,11 @@ RUN_ERROR_CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{0,119}$")
 
 #: Persisted terminal message statuses. ``pending`` / ``streaming`` are runtime
 #: states; M3-01's ``sent`` user status is stored as ``completed`` by the writer.
-MESSAGE_STATUSES = ("completed", "cancelled", "failed")
+#: A settled exchange can carry a draft summary; the history writer stores the
+#: draft's own status on that message (M3-04a / I-020), so the schema and the
+#: writer share one vocabulary here.
+MESSAGE_STATUSES = ("completed", "cancelled", "failed",
+                    "created", "applied", "discarded", "expired")
 USER_MESSAGE_STATUS = "completed"
 RUN_STATUSES = ("completed", "cancelled", "failed")
 DRAFT_STATUSES = ("created", "applied", "discarded")

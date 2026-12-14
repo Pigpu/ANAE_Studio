@@ -480,11 +480,18 @@ export interface SoundPlanLayerMapping {
   readonly layerId: string;
   readonly status: SoundPlanMappingStatus;
   readonly nodeIds: readonly string[];
+  /** Plan-declared connections this layer owns whose endpoints matched. */
   readonly connectionIds: readonly string[];
+  /**
+   * Connections the layer really uses to reach the output. Added in M3-04a;
+   * absent on plans saved before it (read as "not reported").
+   */
+  readonly pathConnectionIds?: readonly string[];
   readonly parameterTargets: readonly SoundPlanParameterTarget[];
   /** Every present node sits on an audio path into the declared output. */
   readonly outputPath: boolean;
   readonly missingNodeIds: readonly string[];
+  /** Plan-declared connections that are missing or whose endpoints changed. */
   readonly missingConnectionIds: readonly string[];
   readonly reason: string;
 }
@@ -501,7 +508,18 @@ export interface SoundPlanControlMapping {
 /** Verification of the plan's shared nodes. */
 export interface SoundPlanSharedMapping {
   readonly nodeIds: readonly string[];
+  /**
+   * `implemented` when every shared node, its parameters/envelopes, its
+   * connections and the output path match the plan (or the plan declares no
+   * shared nodes at all); `partial` when something differs; `missing` when the
+   * shared nodes were not built. A broken shared path also degrades every layer
+   * that routes through it.
+   */
   readonly status: SoundPlanMappingStatus;
+  /** Readable difference list; empty or absent means nothing was reported. */
+  readonly reason?: string;
+  /** Parameters/envelopes of the shared nodes, checked against the plan. */
+  readonly parameterTargets?: readonly SoundPlanParameterTarget[];
 }
 
 /** Per-status layer counts of a mapping. */
@@ -526,6 +544,15 @@ export interface SoundPlanMapping {
   readonly summary: SoundPlanMappingSummary;
   /** Candidate nodes the plan never declared (helpers the model added). */
   readonly unmappedNodeIds: readonly string[];
+  /**
+   * The planned output endpoint next to the graph's real one. Added in M3-04a;
+   * absent on older plans (read as "not reported").
+   */
+  readonly output?: {
+    readonly planned: SoundPlanEndpoint | null;
+    readonly actual: SoundPlanEndpoint | null;
+    readonly matches: boolean;
+  } | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -560,7 +587,14 @@ export interface SoundPlanModel {
    * dedicated planning call (`plan`). */
   readonly route: string | null;
   readonly latencyMs: number | null;
+  /**
+   * Canonical camelCase counters. Plans saved before M3-04a stored the provider
+   * adapter's snake_case shape (`input_tokens`, `output_tokens`, `reported`,
+   * `synthetic`); a reader must accept both.
+   */
   readonly usage: SoundPlanModelUsage | null;
+  /** `true` when the counters come from the deterministic mock provider. */
+  readonly synthetic?: boolean | null;
 }
 
 /** Project identity the plan belongs to (`project`). */

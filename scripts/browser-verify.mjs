@@ -231,6 +231,112 @@ export async function clickText(cdp, selector, text, { modifiers = 0, index = 0 
   return box;
 }
 
+/**
+ * Bring the Agent thinking panel back to its bottom, the way a user would.
+ *
+ * The panel deliberately stops auto-scrolling once the user scrolls away
+ * (`shouldAutoScroll` / `nearBottom`), and it offers a sticky
+ * `.scroll-bottom-btn` for exactly this. A scenario that scrolled the panel to
+ * reach an earlier control must return to the bottom before driving controls
+ * that live below the fold, otherwise a real click lands on the composer bar
+ * that overlaps the panel's lower edge.
+ */
+async function revealPanelBottom(cdp) {
+  const state = () => evaluate(cdp, `(() => {
+    const box = document.querySelector('.thinking-stream');
+    if (box === null) return { missing: true };
+    const sticky = document.querySelector('.scroll-bottom-btn');
+    return {
+      scrollTop: Math.round(box.scrollTop),
+      scrollHeight: box.scrollHeight,
+      clientHeight: box.clientHeight,
+      atBottom: box.scrollHeight - box.clientHeight - box.scrollTop <= 2,
+      stickyVisible: sticky !== null,
+    };
+  })()`);
+  let current = await state();
+  if (current.missing === true) throw new Error("the thinking panel is not on screen");
+  if (current.atBottom) return current;
+  // Prefer the app's own control; fall back to scrolling the container.
+  if (current.stickyVisible) {
+    await clickSelector(cdp, ".scroll-bottom-btn");
+  } else {
+    await evaluate(cdp, `(() => {
+      const box = document.querySelector('.thinking-stream');
+      if (box !== null) box.scrollTop = box.scrollHeight;
+      return true;
+    })()`);
+  }
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    current = await state();
+    if (current.atBottom) return current;
+    await evaluate(cdp, `(() => {
+      const box = document.querySelector('.thinking-stream');
+      if (box !== null) box.scrollTop = box.scrollHeight;
+      return true;
+    })()`);
+    await sleep(120);
+  }
+  return current;
+}
+
+/**
+ * Click a control only after proving it is really under the pointer.
+ *
+ * Each attempt scrolls the Agent panel towards the control, re-measures it and
+ * hit-tests its centre with `document.elementFromPoint`. A control that stays
+ * covered (for example by the composer bar) is a real layout problem, so the
+ * helper throws instead of dispatching a synthetic DOM click that a user could
+ * never perform.
+ */
+async function clickWhenHittable(cdp, selector, { text = null, attempts = 14 } = {}) {
+  const probe = (scrollStep) => evaluate(cdp, `(() => {
+    const matches = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(
+      (element) => ${text === null ? "true"
+        : `(element.textContent || "").replace(/\\s+/g, " ").includes(${JSON.stringify(text)})`});
+    const element = matches[0];
+    if (element === undefined) return { missing: true };
+    const box = document.querySelector('.thinking-stream');
+    if (box !== null && ${scrollStep} !== 0) box.scrollTop += ${scrollStep};
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    const container = box === null ? null : box.getBoundingClientRect();
+    return {
+      x, y,
+      width: rect.width, height: rect.height,
+      disabled: element.disabled === true,
+      hittable: hit === element || (hit !== null && element.contains(hit)),
+      hit: hit === null ? null : hit.tagName + "." + String(hit.className || ""),
+      inPanel: container === null ? null
+        : y >= container.top && y <= container.bottom,
+      rect: [Math.round(rect.top), Math.round(rect.bottom)],
+      panel: container === null ? null
+        : [Math.round(container.top), Math.round(container.bottom)],
+      scrollTop: box === null ? null : Math.round(box.scrollTop),
+    };
+  })()`);
+  let last = null;
+  for (let index = 0; index < attempts; index += 1) {
+    // First look, then nudge the panel: small forward steps until the centre is
+    // inside the panel and hit-testable.
+    last = await probe(index === 0 ? 0 : 48);
+    if (last.missing === true) throw new Error(`cannot find ${selector}${text === null ? "" : ` with text ${text}`}`);
+    if (last.disabled === true) {
+      throw new Error(`${selector} is disabled while visible: ${JSON.stringify(last)}`);
+    }
+    if (last.hittable === true) {
+      await click(cdp, last.x, last.y);
+      return last;
+    }
+    await sleep(60);
+  }
+  throw new Error(`cannot reach ${selector}${text === null ? "" : ` with text ${text}`}`
+    + ` (covered or off-panel): ${JSON.stringify(last)}`);
+}
+
 /** Focus an input, select its content, type `value` and (optionally) press Enter. */
 export async function typeInto(cdp, selector, value, { index = 0, enter = true } = {}) {
   const deadline = Date.now() + 12_000;
@@ -5883,7 +5989,12 @@ async function scenarioSoundPlanning(cdp, context) {
           await clickSelector(cdp, ".plan-card .plan-head");
           await sleep(250);
         }
-        await clickText(cdp, ".draft-card .mini-btn.primary", "应用到工程");
+        // The plan-expand check scrolled the panel away from the bottom, so the
+        // draft's action row is below the fold; return there like a user would
+        // and only click once the button is genuinely under the pointer.
+        await revealPanelBottom(cdp);
+        const applyTarget = await clickWhenHittable(
+          cdp, '.draft-card [data-action="apply"]', { text: "应用到工程" });
         let revisionAfter = revisionBefore;
         const deadline = Date.now() + 25_000;
         while (Date.now() < deadline) {
@@ -5895,8 +6006,36 @@ async function scenarioSoundPlanning(cdp, context) {
         if (!(typeof revisionBefore === "number" && typeof revisionAfter === "number"
           && revisionAfter > revisionBefore)) {
           const panel = await textOf(".thinking-stream");
+          // Diagnose the click target itself: a disabled or covered button is a
+          // product problem, a mis-aimed automation click is a scenario problem.
+          const applyState = await evaluate(cdp, `(() => {
+            const button = document.querySelector('.draft-card [data-action="apply"]');
+            if (button === null) return { missing: true };
+            const rect = button.getBoundingClientRect();
+            const x = rect.x + rect.width / 2;
+            const y = rect.y + rect.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            const container = document.querySelector('.thinking-stream');
+            const box = container === null ? null : container.getBoundingClientRect();
+            return {
+              disabled: button.disabled,
+              text: (button.textContent || '').trim(),
+              rect: [Math.round(rect.top), Math.round(rect.bottom),
+                     Math.round(rect.left), Math.round(rect.right)],
+              viewport: [innerWidth, innerHeight],
+              hit: hit === null ? null : hit.tagName + '.' + String(hit.className || ''),
+              hitIsButton: hit === button || (hit !== null && button.contains(hit)),
+              scroll: container === null ? null
+                : [Math.round(box.top), Math.round(box.bottom),
+                   Math.round(container.scrollTop), container.scrollHeight,
+                   container.clientHeight],
+              draftCards: document.querySelectorAll('.draft-card').length,
+              appliedCards: document.querySelectorAll('.draft-card.applied').length,
+            };
+          })()`);
           throw new Error("apply did not advance the revision (" + revisionBefore
-            + " → " + revisionAfter + "); panel=" + String(panel).slice(0, 400));
+            + " → " + revisionAfter + "); applyState="
+            + JSON.stringify(applyState) + "; panel=" + String(panel).slice(0, 300));
         }
         if (typeof revisionBefore === "number" && typeof revisionAfter === "number"
           && revisionAfter <= revisionBefore) {
@@ -5913,7 +6052,96 @@ async function scenarioSoundPlanning(cdp, context) {
         await screenshotNamed(cdp, shotsDir, "sound-plan-03-applied");
         return "wav=" + wav.length + " bytes, revision " + revisionBefore + " → " + revisionAfter
           + ", plan applied"
-          + (await countOf(".draft-card.applied") > 0 ? ", card marked applied" : "");
+          + (await countOf(".draft-card.applied") > 0 ? ", card marked applied" : "")
+          + ", clicked at " + Math.round(applyTarget.x) + "," + Math.round(applyTarget.y)
+          + " (hit-tested)";
+      });
+
+    await rec.run(group, "m3-04.apply-undo-redo",
+      "The applied plan edit is one undoable step and redo restores it",
+      async () => {
+        const plannedNodes = firstPlan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId));
+        const graphNodes = async () => evaluate(cdp, `(async () => {
+          const value = await window.__migrationClient.graph(window.__migrationState.sessionId);
+          return value.graph.nodes.map((node) => node.id);
+        })()`);
+        const appliedRevision = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+        const before = await graphNodes();
+        if (!plannedNodes.every((node) => before.includes(node))) {
+          throw new Error("applied graph is missing planned nodes: " + JSON.stringify(before));
+        }
+        const chooseMenuItem = async (label, itemId) => {
+          await clickText(cdp, "button.lg-menu-trigger", label);
+          await waitFor(cdp,
+            `document.querySelector('.lg-morph-shell:not(.closing) .lg-menu-item[data-menu-item-id="${itemId}"]') !== null`,
+            { timeout: 5000 });
+          // The glass menu morphs open; clicking mid-animation lands on nothing.
+          await sleep(420);
+          const items = await evaluate(cdp,
+            `[...document.querySelectorAll('.lg-menu-item[data-menu-item-id]')].map((el) =>
+               el.dataset.menuItemId + ':' + (el.disabled ? 'disabled' : 'enabled'))`);
+          if (!items.some((item) => item === itemId + ":enabled")) {
+            throw new Error("menu item " + itemId + " is not enabled: " + JSON.stringify(items));
+          }
+          let hit = null;
+          for (let attempt = 0; attempt < 12; attempt += 1) {
+            hit = await evaluate(cdp, `(() => {
+              const element = document.querySelector('.lg-menu-item[data-menu-item-id="${itemId}"]');
+              if (element === null) return { missing: true };
+              const rect = element.getBoundingClientRect();
+              const x = rect.x + rect.width / 2;
+              const y = rect.y + rect.height / 2;
+              const top = document.elementFromPoint(x, y);
+              return { x, y, hittable: top === element || (top !== null && element.contains(top)) };
+            })()`);
+            if (hit.missing === true) break;
+            if (hit.hittable === true) break;
+            await sleep(120);
+          }
+          if (hit === null || hit.missing === true || hit.hittable !== true) {
+            throw new Error("menu item " + itemId + " is not clickable: " + JSON.stringify(hit));
+          }
+          await click(cdp, hit.x, hit.y);
+          await waitFor(cdp, "document.querySelector('.lg-menu-item') === null",
+            { timeout: 6000 }).catch(() => null);
+        };
+        await chooseMenuItem("编辑", "undo");
+        try {
+          await waitFor(cdp, `window.__migrationState?.revision > ${appliedRevision}`,
+            { timeout: 20_000 });
+        } catch (error) {
+          const state = await evaluate(cdp, `(() => ({
+            revision: window.__migrationState?.revision ?? null,
+            busy: window.__migrationState?.busy ?? null,
+            error: (document.querySelector('.error-banner')?.textContent || '').trim(),
+            status: (document.querySelector('.status-bar')?.textContent || '').trim().slice(0, 120),
+            menus: [...document.querySelectorAll('.lg-menu-item[data-menu-item-id]')]
+              .map((el) => el.dataset.menuItemId + ':' + (el.disabled ? 'disabled' : 'enabled')),
+            undoDepth: window.__migrationState?.undoDepth ?? null,
+            redoDepth: window.__migrationState?.redoDepth ?? null,
+            serverDepth: null,
+          }))()`);
+          state.serverDepth = await evaluate(cdp,
+            "(async () => await window.__migrationClient.history(window.__migrationState.sessionId))()");
+          throw new Error(error.message + "; state=" + JSON.stringify(state));
+        }
+        const undone = await graphNodes();
+        if (plannedNodes.some((node) => undone.includes(node))) {
+          throw new Error("undo kept the draft nodes: " + JSON.stringify(undone));
+        }
+        const undoneRevision = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+        await chooseMenuItem("编辑", "redo");
+        await waitFor(cdp, `window.__migrationState?.revision > ${undoneRevision}`,
+          { timeout: 20_000 });
+        const redone = await graphNodes();
+        if (!plannedNodes.every((node) => redone.includes(node))) {
+          throw new Error("redo did not restore the draft nodes: " + JSON.stringify(redone));
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-05-undo-redo");
+        return "undo removed " + plannedNodes.length + " planned node(s), redo restored them ("
+          + appliedRevision + " → " + undoneRevision + " → "
+          + (await evaluate(cdp, "window.__migrationState?.revision ?? null")) + ")";
       });
 
     await rec.run(group, "m3-04.distinct-plans",
@@ -5970,6 +6198,173 @@ async function scenarioSoundPlanning(cdp, context) {
         return plans.length + " plans, history state "
           + String(history.value.status?.state ?? "unknown")
           + ", no extra model calls";
+      });
+
+    await rec.run(group, "m3-04.save-reopen-plan",
+      "Saving the project stores the plan, and reopening restores it read-only",
+      async () => {
+        const projectFile = "m3-04-plan-" + Date.now() + ".soundgraph";
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const savedId = await sessionId();
+        const saved = await getJson("/api/anae/v1/projects/" + savedId + "/project-history");
+        if (saved.ok !== true || saved.value.status.state !== "ok") {
+          throw new Error("history not saved: " + JSON.stringify(saved.error ?? saved.value?.status));
+        }
+        const records = saved.value.bundle.plans ?? [];
+        if (records.length === 0) throw new Error("history has no plan record");
+        const record = records.find((item) => item.planId === firstPlan.planId);
+        if (record === undefined) throw new Error("the applied plan is missing from history");
+        if (record.status !== "applied") {
+          throw new Error("saved plan status is " + record.status);
+        }
+        if (record.plan?.mapping?.summary?.implemented !== firstPlan.layers.length) {
+          throw new Error("saved plan lost its mapping: "
+            + JSON.stringify(record.plan?.mapping?.summary));
+        }
+        const serialized = JSON.stringify(records);
+        for (const forbidden of ["reasoning", "apiKey", "api_key", "authorization"]) {
+          if (serialized.includes(forbidden)) {
+            throw new Error("history persisted a private field: " + forbidden);
+          }
+        }
+        // Reopen the saved project from the URL: the Studio restores the
+        // conversation and the saved plans.
+        const savedUrl = await evaluate(cdp, "window.location.href");
+        if (!savedUrl.includes("project=")) throw new Error("saved project is not in the URL");
+        const chatCallsBefore = fake.chatRequests().length;
+        await navigate(cdp, savedUrl);
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, 'document.querySelector(".plan-card[data-sound-plan]") !== null',
+          { timeout: 25_000 });
+        const restoredId = await evaluate(cdp,
+          'document.querySelector(".plan-card[data-sound-plan]").dataset.planId');
+        // The card shows this conversation's most recent saved plan; the applied
+        // one must still be readable from the reopened session.
+        const savedIds = records.map((item) => item.planId);
+        if (!savedIds.includes(restoredId)) {
+          throw new Error("restored plan " + restoredId + " is not one of the saved plans "
+            + JSON.stringify(savedIds));
+        }
+        if (await countOf(".plan-card .plan-restored") === 0) {
+          throw new Error("restored plan is not marked read-only in the card");
+        }
+        const reopenedPlans = await getJson(
+          "/api/anae/v1/projects/" + (await sessionId()) + "/agent/plans");
+        if (reopenedPlans.ok !== true
+          || !reopenedPlans.value.plans.some((plan) => plan.planId === firstPlan.planId)) {
+          throw new Error("the plan is not readable from the reopened session");
+        }
+        if (fake.chatRequests().length !== chatCallsBefore) {
+          throw new Error("restoring the plan called the model again");
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-06-reopened");
+        return "saved " + records.length + " plan record(s); reopened plan "
+          + restoredId + " read-only, applied plan " + firstPlan.planId
+          + " still readable, no model call";
+      });
+
+    await rec.run(group, "m3-04.partial-mapping-shown",
+      "A build that keeps the ids but breaks the shared output is shown as partial",
+      async () => {
+        // The plan says gain 0.6 on the shared output; the program keeps every id
+        // but zeroes that gain and its envelope. M3-04a must report 部分实现 and
+        // name the shared path instead of claiming the plan was implemented.
+        const brokenPlan = {
+          schemaVersion: "1.0",
+          intent: { summary: "共享输出被归零的对照计划", designType: "oneshot",
+                    durationSeconds: 1.2 },
+          layers: [
+            { layerId: "body", name: "主体层", role: "振荡器主体",
+              nodes: [{ nodeId: "probe-src", moduleId: "anae.sawtooth",
+                        moduleVersion: "0.1.0", parameters: { frequency: 220 } }] },
+            { layerId: "tail", name: "尾音层", role: "滤波尾音",
+              nodes: [{ nodeId: "probe-tail", moduleId: "anae.lowpass",
+                        moduleVersion: "0.1.0",
+                        parameters: { frequency: 1200, resonance: 1 } }],
+              sharedNodeIds: ["probe-out"] },
+          ],
+          sharedNodes: [{ nodeId: "probe-out", moduleId: "anae.gain",
+                          moduleVersion: "0.1.0", parameters: { gain: 0.6 },
+                          envelopes: { gain: [
+                            { timeSeconds: 0.0, value: 0.9 },
+                            { timeSeconds: 1.0, value: 0.0 }] } }],
+          connections: [
+            { connectionId: "probe-src-tail",
+              from: { nodeId: "probe-src", portId: "audioOut" },
+              to: { nodeId: "probe-tail", portId: "audioIn" } },
+            { connectionId: "probe-tail-out",
+              from: { nodeId: "probe-tail", portId: "audioOut" },
+              to: { nodeId: "probe-out", portId: "audioIn" } },
+          ],
+          output: { nodeId: "probe-out", portId: "audioOut" },
+        };
+        const brokenProgram = {
+          summary: "保持 id，但把共享输出归零",
+          operations: [
+            { type: "node.add", node: { id: "probe-src", moduleId: "anae.sawtooth",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 220 } } },
+            { type: "node.add", node: { id: "probe-tail", moduleId: "anae.lowpass",
+              moduleVersion: "0.1.0", layerId: "main",
+              parameters: { frequency: 1200, resonance: 1 } } },
+            { type: "node.add", node: { id: "probe-out", moduleId: "anae.gain",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { gain: 0 } } },
+            { type: "connection.add", connection: { id: "probe-src-tail",
+              from: { nodeId: "probe-src", portId: "audioOut" },
+              to: { nodeId: "probe-tail", portId: "audioIn" } } },
+            { type: "connection.add", connection: { id: "probe-tail-out",
+              from: { nodeId: "probe-tail", portId: "audioOut" },
+              to: { nodeId: "probe-out", portId: "audioIn" } } },
+            { type: "envelope.set", nodeId: "probe-out", parameterId: "gain",
+              points: [{ timeSeconds: 0.0, value: 0 }, { timeSeconds: 1.0, value: 0 }] },
+            { type: "output.set", output: { nodeId: "probe-out", portId: "audioOut" } },
+          ],
+        };
+        fake.state.planContent = JSON.stringify({ summary: brokenPlan.intent.summary,
+                                                  plan: brokenPlan });
+        fake.state.draftContent = JSON.stringify(brokenProgram);
+        fake.state.routeContent = JSON.stringify({
+          action: "draft", instruction: "做一声被归零的对照声音",
+          reason: "对照计划",
+        });
+        await typeInto(cdp, ".capsule-input", "做一声被归零的对照声音", { enter: true });
+        await waitText(".plan-card .plan-head", "共享输出被归零", 30_000);
+        await waitFor(cdp, 'document.querySelectorAll(".draft-card").length >= 1',
+          { timeout: 45_000 });
+        // The mapping must name the shared path, not just the layers.
+        await revealPanelBottom(cdp);
+        if (await countOf(".plan-card [data-plan-body]") === 0) {
+          await clickSelector(cdp, ".plan-card .plan-head");
+          await sleep(250);
+        }
+        await waitText(".plan-card .plan-body", "共用输出路径", 20_000);
+        const body = await textOf(".plan-card .plan-body");
+        if (!(body ?? "").includes("gain")) {
+          throw new Error("shared-path reason does not name the parameter: " + body);
+        }
+        const badges = await evaluate(cdp,
+          '[...document.querySelectorAll(".plan-card .layer-row .status-badge")].map((el) => (el.textContent || "").trim())');
+        if (!badges.some((text) => text.includes("部分"))) {
+          throw new Error("no layer was marked partial: " + JSON.stringify(badges));
+        }
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        if (!stages.some((item) => item.startsWith("mapping:"))) {
+          throw new Error("mapping stage missing: " + JSON.stringify(stages));
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-07-partial");
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        return "shared-path difference shown: badges=" + JSON.stringify(badges);
       });
   } finally {
     await fake.close();

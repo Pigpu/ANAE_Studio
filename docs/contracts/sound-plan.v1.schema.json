@@ -365,7 +365,63 @@
           "minimum": 0
         },
         "usage": {
-          "$ref": "#/$defs/modelUsage"
+          "description": "真实调用计数；null 表示未报告。规范形状是 camelCase 计数，旧计划用下划线键。",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/modelUsage"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "M3-04 早期保存的计划沿用了 Provider 适配器的原始计数键（下划线命名，另带 reported/synthetic）。旧文件仍可读取，新计划一律写规范计数。",
+              "properties": {
+                "input_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "output_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "total_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "reasoning_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "reported": {
+                  "type": "boolean"
+                },
+                "synthetic": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "synthetic": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "true 表示这些计数来自确定性 Mock Provider（测试模式），不是真实账单；null 表示未报告。"
         }
       }
     },
@@ -1545,27 +1601,19 @@
           "description": "参数 id（来自模块目录）。"
         },
         "plannedValue": {
-          "oneOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "envelope"
-            }
-          ]
+          "type": [
+            "number",
+            "string"
+          ],
+          "description": "计划值；包络用 \"envelope\" 表示整条曲线。"
         },
         "actualValue": {
-          "oneOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "envelope"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": [
+            "number",
+            "string",
+            "null"
+          ],
+          "description": "实际值；包络不匹配时是差异说明（例如“第 2 个包络值计划 0.6，实际 0”）。"
         },
         "status": {
           "enum": [
@@ -1612,7 +1660,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/nodeId"
-          }
+          },
+          "description": "计划声明、且端点与计划一致的该层连线 id。"
         },
         "parameterTargets": {
           "type": "array",
@@ -1622,7 +1671,7 @@
         },
         "outputPath": {
           "type": "boolean",
-          "description": "该声层已存在的节点是否都在通往声明输出的音频路径上。"
+          "description": "该声层节点是否真的存在一条通往输出的音频路径。"
         },
         "missingNodeIds": {
           "type": "array",
@@ -1634,12 +1683,22 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/nodeId"
-          }
+          },
+          "description": "计划声明、但缺失或端点与计划不一致的该层连线 id。"
         },
         "reason": {
           "type": "string",
           "maxLength": 8000,
           "description": "该层为什么不是 implemented 的可读原因；最多可能列出几十个缺失节点/连线 id，因此上限放宽到 8000。"
+        },
+        "pathConnectionIds": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": "该声层到输出实际经过的连线 id（取自候选工程，不是计划声明）。"
         }
       }
     },
@@ -1705,7 +1764,21 @@
             "partial",
             "missing",
             "unsupported"
-          ]
+          ],
+          "description": "implemented：共用节点、参数、包络与输出路径都符合计划；partial：存在差异；missing：共用节点没有建立。"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "M3-04a 新增：共用路径的差异说明。旧计划没有该字段（可选），为空或缺失都表示“没有报告差异”。"
+        },
+        "parameterTargets": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/parameterTarget"
+          },
+          "description": "共用节点上按计划核对过的参数与包络目标。"
         }
       }
     },
@@ -1804,6 +1877,33 @@
             "maxLength": 200
           },
           "description": "候选工程里不由本计划任何声层/sharedNodes 声明的节点 id（模型额外添加的辅助节点）。这些是 SoundGraph 节点 id（上限 128，可能比计划内节点 id 长），不用计划节点的 64 字符模式约束。不属于 _MAPPING_KEYS，但宿主映射输出会带上，故作为可选字段。"
+        },
+        "output": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "planned",
+            "actual",
+            "matches"
+          ],
+          "description": "M3-04a 新增：计划输出端点与候选工程实际输出端点的对照。旧计划没有该字段（可选），读取时应视为“未报告”。",
+          "properties": {
+            "planned": {
+              "$ref": "#/$defs/nullableEndpoint",
+              "description": "计划声明的输出端点。"
+            },
+            "actual": {
+              "$ref": "#/$defs/nullableEndpoint",
+              "description": "候选工程实际的输出端点。"
+            },
+            "matches": {
+              "type": "boolean",
+              "description": "两者是否一致；不一致时全部声层都会降级。"
+            }
+          }
         }
       }
     }

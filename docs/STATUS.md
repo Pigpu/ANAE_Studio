@@ -1,8 +1,8 @@
 # ANAE Studio 当前状态
 
-2026-12-14 · **M3-04 独立验收未通过，待 M3-04a 返修（I-019 至 I-021）。**M3-03 技术验收通过；M3-02g（I-013 同路径编辑保存后历史恢复）已通过 Tech Leader 定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
+2026-12-14 · **M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）**。M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
 
-2026-12-14 · [M3-04 交付报告](development/m3-04-sound-planning.md) · [SoundPlan 契约](contracts/sound-plan.md) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)
+2026-12-14 · [M3-04a 返修报告](development/m3-04a-sound-planning-repair.md) · [M3-04 交付报告](development/m3-04-sound-planning.md) · [SoundPlan 契约](contracts/sound-plan.md) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)
 
 2026-12-14 · [本轮证据](PROGRESS.md) · [M3-02g 报告](development/m3-02g-history-save.md) · [定向返修报告](development/m3-02-m3-03-targeted-repair.md) · [M3-03 交付报告](development/m3-03-script-execution.md)
 
@@ -22,6 +22,8 @@ M3-02 两个关键缺陷已按真实 HTTP 反例修复并自测；M3-03 受控�
 | I-011 | P1 隔离不可用时默认继续执行：产品入口默认且不可关闭地要求已验证 AppContainer，探测失败/弱模式统一拒绝（同步/异步一致），不自动修复、不生成草稿、不改工程、无残留；`job_limited` 仅测试显式构造且不产出可应用草稿。 |
 | M3-03 | Script Execution：AppContainer lowbox + Job Object 独立执行进程（禁网/只读授权/禁子进程/资源与墙钟上限）、宿主二次校验、结构化诊断与默认 1 次有限自动修复、真实事件执行面板、草稿原生引擎试听、确认后一次可撤销事务应用。Programmer 自测：Python 915 运行 913 通过 2 跳过，Node 817，agent-draft 浏览器 12/12，隔离与宿主复核专项 13/13。M3-02f（I-010）和 M3-03a（I-011）复验通过。M3-02g（I-013）复验通过，M3-02 与 M3-03 联合技术验收通过。 |
 | M3-04 | Sound Planning：版本化 SoundPlan 契约（`anae-sound-plan/1`，Schema 0.1 之外的独立格式版本 `1.0`）、宿主校验（单位/范围/唯一性/引用/真实模块与参数/端口/锁/预算）、**计划驱动**的受限操作生成、计划↔候选工程映射核对（`implemented/partial/missing/unsupported`）、`plan.*` 加性事件、计划卡 UI、按运行的 `.anae` 历史计划恢复。新增 `envelope.set` 与 `timeline.add` 两类早已存在于 Core 的操作。Programmer 自测：Python 972 运行 971 通过 1 跳过，Node 856 通过，浏览器 sound-planning 8/8、agent-draft 13/13，`npm run build` 通过，`git diff --check` 干净。真实模型与听评未验证。 |
+
+| M3-04a | 映射与 Schema 定向返修：映射改为逐项核对真实候选图（模块版本、参数值、包络点、连线两端端口、输出端点、音频通路），共享路径差异降级依赖声层；差异进入同一次修复预算并重检，耗尽后如实 `partial`；历史 Schema 与真实序列化对齐（`plans`/`fileSha256`/`message.draft`/完整草稿），计划正文引用版本化契约；`preview-apply` 判定为自动化缺陷并修正脚本。Programmer 自测：Python 1014 运行 1013 通过 1 跳过，Node 856 通过，浏览器 sound-planning 10/10（两种分辨率）、agent-draft 13/13、agent 26/27（既有 I-001）。I-019/020 已修复，I-021 已判定。真实模型与听评未验证。 |
 
 ## 本轮能力边界
 

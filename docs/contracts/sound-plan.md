@@ -45,7 +45,13 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | `draftId` | string \| null | 由该计划生成的草稿 |
 | `appliedRevision` / `appliedAt` | int \| null / ISO \| null | 应用后的工程修订与时间 |
 | `status` | `validated` \| `applied` \| `discarded` \| `expired` | 计划生命周期 |
-| `model` | `{model, provider, route, latencyMs, usage}` | 真实调用信息，`null` 表示未报告 |
+| `model` | `{model, provider, route, latencyMs, usage, synthetic}` | 真实调用信息，`null` 表示未报告 |
+
+`model.usage` 用 camelCase 计数（`inputTokens`/`outputTokens`/`totalTokens`/`reasoningTokens`），
+`null` 表示该 provider 没有报告。M3-04 曾把 Provider 适配器的原始形状
+（`input_tokens`/`output_tokens`/`reported`/`synthetic`）写进计划，M3-04a 起由宿主编成规范计数；
+**旧计划仍保留原键，读取端必须同时接受两种形状**（Schema 的 legacy 分支）。
+`model.synthetic` 为 `true` 表示计数来自确定性 Mock Provider，不是真实账单。
 
 `status` 只由宿主推进：校验通过即 `validated`；用户应用为 `applied`；丢弃或草稿过期
 为 `discarded` / `expired`。被拒绝或取消的计划**不持久化**，只在事件里出现
@@ -247,10 +253,21 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 
 | 状态 | 条件 |
 | --- | --- |
-| `implemented` | 该层所有声明节点都存在、模块与版本一致、声明的参数（含包络）已落实、且所有节点都在通往输出的音频路径上 |
-| `partial` | 有节点但缺节点/缺连线/参数不符/存在未接到输出的节点 |
+| `implemented` | 该层所有声明节点都存在、模块与版本一致、**声明的每个参数值与包络点都一致**、该层声明的连线两端节点与端口都与计划一致、所有节点都在通往输出的音频路径上，且工程输出端点等于计划输出 |
+| `partial` | 有节点但存在以下任一差异：缺节点、模块或版本不符、参数值不符、包络点数/时间点/数值不符、连线缺失或端点不符、节点没接到输出、输出端点不符、路径经过未按计划落实的节点（典型是共享总线） |
 | `missing` | 该层的节点在候选工程里一个都不存在 |
 | `unsupported` | 计划层本身标注当前 SDK 无法实现 |
+
+数值比较有明确容差：参数与包络的绝对差不超过 `1e-6`（相对误差同量级）即视为一致。
+**不能仅凭节点或连线 id 存在就判定实现**——保留 id、改掉参数或端点必须被识别为差异。
+
+`mapping.shared` 单独给共享节点与输出路径的核对结果（`implemented`/`partial`/`missing`），
+并带 `reason` 与 `parameterTargets`。共享路径有问题时，**所有经由它到输出的声层同步降级**；
+计划没有声明共享节点时该段为 `implemented`（无事可核对，不是缺失）。
+
+`mapping.layers[].pathConnectionIds` 是该层实际使用的音频通路，
+`connectionIds` 是计划声明且端点一致的该层连线，`missingConnectionIds` 是后者中缺失或端点不符的部分。
+`mapping.output` 对照计划输出端点与工程实际输出端点。
 
 结构映射只能证明工程结构是否落实，**不能替代音频分析与主观听评**。
 
@@ -303,6 +320,15 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | 规划 | 1 | **本轮新增的唯一一次独立调用** |
 | 生成 | 1 | 输入是已校验的 SoundPlan + 当前工程 + 真实目录 |
 | 自动修复 | ≤1 | 修的是「图操作」，**不重新规划**；与生成合计 ≤2 |
+
+修复的触发点有两个，都受同一个预算约束：
+
+1. **构建前**：首次尝试的操作批次与计划结构不一致（节点/模块/参数/包络/连线端点/输出）→ 带上诊断重试一次。
+2. **构建后**：宿主按真实候选工程核对出差异（见 §9）→ 把差异作为诊断再重试一次。
+
+修复轮不再被构建前门禁拦截（模型可能因此改动节点 id），最终由构建后的映射判定。
+预算耗尽后仍存在差异时，草稿照常生成，但映射与 `plan.partial` 如实标注，`repair.stopReason`
+为 `mapping_incomplete`，**不返回完整成功**。
 
 - 允许 `POST .../draft/tasks` 带 `candidatePlan`：意图路由在信息充分时可以顺带返回候选
   计划，宿主若能用当前目录/工程/修订完整校验通过就直接复用，**不再发起规划调用**；否则

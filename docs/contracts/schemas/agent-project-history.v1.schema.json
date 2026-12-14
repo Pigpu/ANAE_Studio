@@ -69,6 +69,14 @@
       "type": "array",
       "maxItems": 0,
       "description": "Reserved for M3-11. v1 MUST be empty: this delivery does not fabricate checkpoints and later fields are added by a versioned migration, not by filling this array in place."
+    },
+    "plans": {
+      "type": "array",
+      "maxItems": 24,
+      "description": "M3-04 加性字段：按运行保存的 SoundPlan 与它的候选工程映射。旧文件没有该字段仍然可读；计划正文由版本化 SoundPlan 契约校验。",
+      "items": {
+        "$ref": "#/$defs/planRecord"
+      }
     }
   },
   "$defs": {
@@ -136,6 +144,14 @@
         "createdAt": {
           "$ref": "#/$defs/utcTimestamp",
           "description": "First time this project identity was bound to a history bundle. Save-as may reset or preserve it; it is diagnostic."
+        },
+        "fileSha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "历史写入时工程文件的 SHA-256。M3-02g 用它判断一次保存是不是自身造成的指纹变化；null 表示尚未绑定（首次保存前）。"
         }
       }
     },
@@ -231,11 +247,15 @@
         },
         "status": {
           "enum": [
-            "completed",
+            "applied",
             "cancelled",
+            "completed",
+            "created",
+            "discarded",
+            "expired",
             "failed"
           ],
-          "description": "Persisted terminal status only. M3-01 user messages reported as 'sent' are stored as 'completed' by the 02b writer; pending/streaming are runtime states and are never persisted."
+          "description": "消息状态。带草稿的消息沿用草稿状态（created/applied/discarded/expired），普通消息为 completed/cancelled/failed。"
         },
         "runId": {
           "$ref": "#/$defs/nullableIdentifier",
@@ -264,6 +284,16 @@
           "items": {
             "$ref": "#/$defs/attachment"
           }
+        },
+        "draft": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/draftSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -434,7 +464,7 @@
         "createdAt",
         "operationCount"
       ],
-      "description": "A host-validated proposal that was shown to the user, plus the minimum facts needed to explain it later. Applying a draft is one ordinary project transaction; this record never becomes the project authority.",
+      "description": "一次声音草稿的持久化记录。M3-02 只写摘要级字段；M3-02c 起追加 instruction/operations/code；M3-03 追加 execution；M3-04 追加 planId。新增成员一律可选，旧文件仍然合法。",
       "properties": {
         "draftId": {
           "$ref": "#/$defs/identifier"
@@ -491,6 +521,231 @@
             "null"
           ],
           "description": "M3-03 optional execution summary (isolation mode, repair attempts, resources, stop reason). Additive to v1: histories written before M3-03 omit it, and the writer bounds it to 64 KiB with a top-level key whitelist and a credential-key scan. It never contains source code, prompts, reasoning, credentials or raw logs."
+        },
+        "draftGraphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "instruction": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "用户原始需求；M3-02a/02b 的旧草稿没有该字段。"
+        },
+        "latencyMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operations": {
+          "type": "array",
+          "maxItems": 128,
+          "description": "受限图操作批次；旧草稿没有该字段。",
+          "items": {
+            "$ref": "#/$defs/graphOperation"
+          }
+        },
+        "planId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "draftSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "会话消息里引用的一次声音草稿（摘要，不是完整草稿记录）。",
+      "required": [
+        "draftId",
+        "summary",
+        "operationCount",
+        "baseGraphRevision",
+        "status"
+      ],
+      "properties": {
+        "draftId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "operationCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "baseGraphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "created",
+            "applied",
+            "discarded",
+            "expired"
+          ]
+        }
+      }
+    },
+    "graphOperation": {
+      "type": "object",
+      "description": "一条受限图操作（node.add/connection.add/parameter.set/envelope.set/timeline.add/output.set）。",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "node.add",
+            "connection.add",
+            "parameter.set",
+            "envelope.set",
+            "timeline.add",
+            "output.set"
+          ]
+        },
+        "node": {
+          "type": "object"
+        },
+        "connection": {
+          "type": "object"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "points": {
+          "type": "array"
+        },
+        "event": {
+          "type": "object"
+        },
+        "output": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "planRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "一条保存下来的创作计划。plan 正文遵循版本化 SoundPlan 契约（urn:anae:contract:sound-plan:v1）；mapping 是它与候选工程的核对结果。",
+      "required": [
+        "planId",
+        "plan",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "planId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "plan": {
+          "$ref": "urn:anae:contract:sound-plan:v1"
+        },
+        "mapping": {
+          "anyOf": [
+            {
+              "$ref": "urn:anae:contract:sound-plan:v1#/$defs/mapping"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "计划与候选工程的核对结果；null 表示该次运行没有生成草稿。"
+        },
+        "draftId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "validated",
+            "applied",
+            "discarded",
+            "expired",
+            "unsupported-version"
+          ],
+          "description": "unsupported-version 表示计划格式版本未知，只读保留。"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "appliedRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "appliedAt": {
+          "$ref": "#/$defs/nullableUtcTimestamp"
+        },
+        "conversationId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }

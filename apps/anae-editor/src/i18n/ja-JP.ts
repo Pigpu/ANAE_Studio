@@ -657,6 +657,7 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "agent.planUnimplementedFeature": "未対応機能：{feature}",
   "agent.planUnimplementedLayer": "レイヤー {layer} · {status}",
   "agent.planUnimplementedControl": "コントロール {control} · {status}",
+    "agent.planUnimplementedShared": "共有出力パス · {status}",
   "agent.planFeatureNodeGraph": "ノードと接続グラフ",
   "agent.planFeatureStaticParameters": "静的パラメータ",
   "agent.planFeatureEnvelopes": "パラメータエンベロープ",

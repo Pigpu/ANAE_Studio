@@ -657,6 +657,7 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "agent.planUnimplementedFeature": "Unsupported capability: {feature}",
   "agent.planUnimplementedLayer": "Layer {layer} · {status}",
   "agent.planUnimplementedControl": "Control {control} · {status}",
+    "agent.planUnimplementedShared": "Shared output path · {status}",
   "agent.planFeatureNodeGraph": "Node & connection graph",
   "agent.planFeatureStaticParameters": "Static parameters",
   "agent.planFeatureEnvelopes": "Parameter envelopes",

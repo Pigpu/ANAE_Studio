@@ -1187,7 +1187,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                        "provider": (generated or {}).get("provider"),
                        "route": route,
                        "latencyMs": (generated or {}).get("latencyMs"),
-                       "usage": (generated or {}).get("usage")})
+                       "usage": (generated or {}).get("usage"),
+                       # Providers mark deterministic mock numbers; the plan
+                       # keeps that flag so no UI can present them as a bill.
+                       "synthetic": ((generated or {}).get("usage") or {})
+                       .get("synthetic")})
             bound["intent"]["requestText"] = sound_planning.plan_request_text(
                 instruction, bound)
             bound = soundplan.apply_support_to_layers(bound)
@@ -1465,7 +1469,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             # first attempt only: a repair is told to fix named diagnostics and
             # may legitimately move node ids, so re-gating it would deadlock;
             # the mapping check judges the repaired build instead.
-            if planned_total and planned_present == 0 and attempt == 1:
+            # First attempt: any real mismatch with the plan is worth one repair
+            # before paying for an isolated build that would not match the
+            # design. Later attempts are not re-gated — a repair is told to fix
+            # named diagnostics and may legitimately move node ids — so the
+            # post-build mapping check is what judges the repaired candidate.
+            if conformance and attempt == 1:
                 diagnostics = diagnostics + conformance
             validation_duration = int(
                 (time.monotonic() - validation_started) * 1000)
@@ -1537,6 +1546,44 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "resources": outcome.resources,
                     "hostVerified": outcome.host_verified,
                     "durationMs": execution_duration})
+                # -- M3-04a: verify the *built* structure, not the ids ------
+                # The mapping checks the real candidate graph (nodes, module
+                # versions, parameter values, envelope points, connection
+                # endpoints, output and audio path). A real difference is fed
+                # back into the same bounded repair budget; when the budget is
+                # exhausted the draft is still produced, but the mapping and
+                # plan.partial say exactly what is missing.
+                attempt_mapping = soundplan.map_plan_to_graph(
+                    plan, outcome.graph, catalog=catalog, checked_at=_iso_now())
+                attempt_differences = soundplan.mapping_differences(attempt_mapping)
+                attempts[-1]["mapping"] = {
+                    "summary": attempt_mapping["summary"],
+                    "shared": attempt_mapping["shared"]["status"],
+                    "differences": [item["id"] for item in attempt_differences],
+                }
+                if attempt_differences:
+                    emit("plan.mapping", {
+                        "stage": "mapping", "label": "核对计划与候选工程",
+                        "planId": plan["planId"],
+                        "checkedAt": attempt_mapping["checkedAt"],
+                        "graphRevision": attempt_mapping["graphRevision"],
+                        "summary": attempt_mapping["summary"],
+                        "layers": attempt_mapping["layers"],
+                        "controls": attempt_mapping["controls"],
+                        "shared": attempt_mapping["shared"],
+                        "attempt": attempt})
+                if (attempt_differences and attempt <= repair_budget
+                        and not (cancel_event is not None and cancel_event.is_set())):
+                    repair_diagnostics = soundplan.mapping_diagnostics(attempt_mapping)
+                    previous_diagnostics = repair_diagnostics
+                    previous_operations = list(operations)
+                    emit("repair.started", {
+                        "stage": "repair", "label": "计划与候选工程不一致，按差异修正",
+                        "attempt": attempt, "nextAttempt": attempt + 1,
+                        "budget": repair_budget,
+                        "reason": "plan_mapping",
+                        "diagnosticCount": len(repair_diagnostics)})
+                    continue
                 if attempt > 1:
                     emit("repair.completed", {
                         "stage": "repair", "label": "修正成功",
@@ -1595,17 +1642,21 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "graphRevision": mapping["graphRevision"],
             "summary": mapping["summary"], "layers": mapping["layers"],
             "controls": mapping["controls"],
+            "shared": mapping["shared"], "output": mapping["output"],
+            "differences": soundplan.mapping_differences(mapping),
             "durationMs": int((time.monotonic() - mapping_started) * 1000)})
         incomplete = [layer for layer in mapping["layers"]
-                      if layer["status"] != "implemented"]
+                      if layer["status"] not in ("implemented", "unsupported")]
         if incomplete:
             emit("plan.partial", {
                 "stage": "mapping", "label": "部分声层未完全落实",
                 "planId": plan["planId"], "summary": mapping["summary"],
+                "shared": mapping["shared"],
                 "incomplete": [{"layerId": layer["layerId"],
                                 "status": layer["status"],
                                 "reason": layer["reason"]}
                                for layer in incomplete]})
+        plan_differences = soundplan.mapping_differences(mapping)
         plan["mapping"] = mapping
         plan["draftId"] = draft_id
 
@@ -1623,7 +1674,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "repair": {
                 "budget": repair_budget,
                 "used": max(0, len(attempts) - 1),
-                "stopReason": "completed",
+                # Honest stop reason: the build finished, but the design may
+                # still be only partly implemented.
+                "stopReason": ("completed" if not plan_differences
+                               else "mapping_incomplete"),
+                "differences": plan_differences,
             },
             "modelCalls": model_calls + planning_calls,
             "planning": {

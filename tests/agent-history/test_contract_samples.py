@@ -111,6 +111,10 @@ class SchemaFileTests(unittest.TestCase):
         # (and client-built bundles) still validate; the server always stamps
         # them on write.
         optional = {"revision", "writeId"}
+        # M3-04 adds the per-run sound plans (`plans`). It is optional for the
+        # same reason: every history saved before M3-04 has no plans at all, and
+        # the Studio sends the array only when this project produced a plan.
+        optional = optional | {"plans"}
         self.assertEqual(set(schema["required"]), required)
         self.assertEqual(set(schema["properties"]), required | optional)
         self.assertEqual(schema["properties"]["revision"]["minimum"], 0)
@@ -146,6 +150,14 @@ class SchemaFileTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["checkpoints"]["maxItems"], 0)
         message = schema["$defs"]["message"]["properties"]
         self.assertEqual(message["text"]["maxLength"], 8000)
+        # M3-04a: a message that carries a draft summary reuses the draft's
+        # status word (created/applied/discarded/expired), because the writer
+        # stores `draft.status` on the message. The schema and the writer must
+        # agree; keeping the schema on the three terminal words rejected real
+        # saved conversations (I-020).
+        self.assertIn("created", message["status"]["enum"])
+        self.assertIn("applied", message["status"]["enum"])
+        self.assertIn("draft", message)
         self.assertEqual(message["attachments"]["maxItems"], 4)
         draft = schema["$defs"]["draft"]["properties"]
         self.assertEqual(draft["operationCount"]["maximum"], 128)

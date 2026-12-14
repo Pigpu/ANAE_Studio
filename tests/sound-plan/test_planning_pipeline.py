@@ -638,6 +638,130 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertEqual(listed.json["value"]["plans"], [])
         self.assertEqual(self.revision(), before)
 
+    # -- M3-04a: the built structure is verified, not the ids -------------
+
+    def silence_operations(self) -> list:
+        """Correct ids, but the shared output gain and every envelope is 0."""
+
+        operations = metal_operations()
+        for operation in operations:
+            node = operation.get("node")
+            if isinstance(node, dict) and node.get("id") == "metal-out":
+                node["parameters"]["gain"] = 0
+        for operation in operations:
+            if operation.get("type") == "envelope.set":
+                for point in operation["points"]:
+                    point["value"] = 0
+        return operations
+
+    def routed_operations(self) -> list:
+        """Connection ids kept, mixer target ports swapped."""
+
+        operations = metal_operations()
+        low = next(op for op in operations
+                   if op.get("connection", {}).get("id") == "wire-low-mix")
+        high = next(op for op in operations
+                    if op.get("connection", {}).get("id") == "wire-high-mix")
+        low["connection"]["to"], high["connection"]["to"] = (
+            high["connection"]["to"], low["connection"]["to"])
+        return operations
+
+    def draft_event(self, events: list, kind: str = "draft.created") -> dict:
+        return next(event for event in events if event["type"] == kind)
+
+    def test_zeroed_shared_gain_is_reported_partial_after_the_repair_budget(self) -> None:
+        broken = self.silence_operations()
+        self.script(metal_plan(), broken, broken)
+        events = self.start_task()
+        kinds = types_of(events)
+        self.assertIn("repair.started", kinds)
+        self.assertIn("plan.partial", kinds)
+        draft = self.draft_event(events)["payload"]["draft"]
+        mapping = draft["mapping"]
+        self.assertEqual(mapping["summary"]["implemented"], 0, mapping["summary"])
+        self.assertEqual(mapping["shared"]["status"], "partial")
+        self.assertIn("gain", mapping["shared"]["reason"])
+        self.assertIn("0.6", mapping["shared"]["reason"])
+        # Budget exhausted: the reason is honest, not a silent success.
+        self.assertEqual(draft["execution"]["repair"]["used"], 1)
+        self.assertEqual(draft["execution"]["repair"]["stopReason"],
+                         "mapping_incomplete")
+        self.assertTrue(draft["execution"]["repair"]["differences"])
+        # The candidate really is silent, which is what the mapping claims.
+        preview = self.client.request(
+            "POST",
+            f"{PROJECTS}/{self.session}/agent/drafts/{draft['draftId']}/preview",
+            {"durationSeconds": 1, "sampleRate": 48000, "channels": 1})
+        self.assertEqual(preview.status_code, 200, preview.text[:200])
+        samples = struct.unpack("<" + "h" * ((len(preview.body) - 44) // 2),
+                                preview.body[44:])
+        self.assertEqual(max(map(abs, samples)), 0)
+        self.assertEqual(self.graph()["nodes"], [])
+
+    def test_swapped_mixer_ports_are_reported_partial(self) -> None:
+        routed = self.routed_operations()
+        self.script(metal_plan(), routed, routed)
+        events = self.start_task()
+        self.assertIn("plan.partial", types_of(events))
+        draft = self.draft_event(events)["payload"]["draft"]
+        statuses = {layer["layerId"]: layer["status"]
+                    for layer in draft["mapping"]["layers"]}
+        self.assertEqual(statuses["metal-low"], "partial")
+        self.assertEqual(statuses["metal-high"], "partial")
+        reasons = " ".join(layer["reason"] for layer in draft["mapping"]["layers"])
+        self.assertIn("wire-low-mix", reasons)
+        self.assertIn("in1", reasons)
+        self.assertEqual(draft["mapping"]["shared"]["status"], "implemented")
+
+    def test_repair_after_a_broken_build_is_rechecked_and_passes(self) -> None:
+        self.script(metal_plan(), self.silence_operations(), metal_operations())
+        events = self.start_task()
+        kinds = types_of(events)
+        self.assertIn("repair.started", kinds)
+        self.assertNotIn("plan.partial", kinds)
+        draft = self.draft_event(events)["payload"]["draft"]
+        self.assertEqual(draft["mapping"]["summary"]["implemented"], 3,
+                         draft["mapping"]["summary"])
+        self.assertEqual(draft["mapping"]["shared"]["status"], "implemented")
+        self.assertEqual(draft["execution"]["repair"]["used"], 1)
+        self.assertEqual(draft["execution"]["repair"]["stopReason"], "completed")
+        self.assertEqual(draft["execution"]["repair"]["differences"], [])
+        # The accepted attempt records the mapping it was judged by.
+        accepted = [attempt for attempt in draft["execution"]["attempts"]
+                    if attempt["outcome"] == "accepted"]
+        self.assertTrue(accepted and accepted[-1]["mapping"]["summary"]["implemented"] == 3)
+
+    def test_module_swap_is_partial_not_success(self) -> None:
+        operations = metal_operations()
+        for operation in operations:
+            node = operation.get("node")
+            if isinstance(node, dict) and node.get("id") == "metal-high":
+                # Keeps the planned node id but builds a different module (with
+                # compatible ports, so the graph itself is still valid).
+                node["moduleId"] = "anae.bandpass"
+                node["parameters"] = {"frequency": 1900, "q": 1.0}
+        self.script(metal_plan(), operations, operations)
+        events = self.start_task()
+        draft = self.draft_event(events)["payload"]["draft"]
+        high = next(layer for layer in draft["mapping"]["layers"]
+                    if layer["layerId"] == "metal-high")
+        self.assertEqual(high["status"], "partial")
+        self.assertIn("模块计划", high["reason"])
+
+    def test_plan_mapping_event_carries_the_shared_reason(self) -> None:
+        broken = self.silence_operations()
+        self.script(metal_plan(), broken, broken)
+        events = self.start_task()
+        mapping_events = [event for event in events if event["type"] == "plan.mapping"]
+        self.assertTrue(mapping_events)
+        payload = mapping_events[-1]["payload"]
+        self.assertEqual(payload["shared"]["status"], "partial")
+        self.assertTrue(payload["shared"]["reason"])
+        self.assertTrue(payload["differences"])
+        partial = self.draft_event(events, "plan.partial")["payload"]
+        self.assertTrue(partial["incomplete"])
+        self.assertEqual(partial["shared"]["status"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main()

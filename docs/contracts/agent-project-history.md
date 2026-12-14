@@ -392,6 +392,33 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 
 规则：历史**不自动**作为模型上下文；02b/02c 若需要给模型“历史摘要”，必须由用户可见数据显式组装并评审，不得读取隐藏推理。导出声音资产默认排除 `.anae/`。历史文件是本机隐私数据，不随工程资产默认分发。
 
+### 4.11 M3-02c / M3-03 / M3-04 的加性成员
+
+实施过程中追加的成员全部是**可选**的：旧文件（只含 02b 字段）继续合法，新写入方总是带上它们。
+公开 JSON Schema 与本节一一对应（I-020 修复了两者漂移）。
+
+| 位置 | 成员 | 引入 | 说明 |
+| --- | --- | --- | --- |
+| `project` | `fileSha256` | 02g | 写入时工程文件的 SHA-256；`null` 表示尚未绑定。用它判断一次保存是不是自身造成的指纹变化。 |
+| `message` | `draft` | 02c | 草稿摘要 `{draftId, summary, operationCount, baseGraphRevision, status}`。带草稿的消息，其 `status` 沿用草稿状态（`created`/`applied`/`discarded`/`expired`）。 |
+| `draft` | `instruction`, `operations`, `code`, `diagnostics`, `draftGraphRevision`, `model`, `provider`, `usage`, `latencyMs` | 02c | 完整的草稿记录；`operations` 只允许 `node.add`/`connection.add`/`parameter.set`/`envelope.set`/`timeline.add`/`output.set`。 |
+| `draft` | `execution` | 03 | 隔离执行证据（`attempts`/`repair`/`resources`/`isolation`/`codeSha256`/`graphSha256`），最大 64 KiB。 |
+| `draft` | `planId` | 04 | 关联到 `plans[]` 里的计划；草稿本身不再重复保存整份计划。 |
+| 根 | `plans` | 04 | 按运行保存的计划记录数组（≤24 条，单条 ≤64 KiB）。 |
+
+`plans[]` 每条记录：
+
+```text
+{ planId, plan, mapping|null, draftId|null, status,
+  createdAt, updatedAt, appliedRevision|null, appliedAt|null, conversationId|null }
+```
+
+- `plan` 是宿主规范形态的 SoundPlan，正文由 [SoundPlan 契约](sound-plan.md)（`urn:anae:contract:sound-plan:v1`）校验；
+  `mapping` 使用同一契约的映射定义。
+- `status` ∈ `validated`/`applied`/`discarded`/`expired`/`unsupported-version`。
+  最后一项表示计划格式版本未知：记录原样保留、只读回看、不允许应用，也不阻断工程打开。
+- 隐私规则同样适用：计划里不得出现隐藏推理、凭据或原始网络日志；写入方在持久化前拒绝这些字段。
+
 ## 5. 读取/写入规则
 
 ### 5.1 读取状态机（02b 实现，02a 以参考实现与样例固化）
@@ -784,3 +811,5 @@ def copy_history(source_path: str, target_path: str, graph_id: str) -> dict: ...
 | 日期 | 版本 | 变更 | 作者 |
 | --- | --- | --- | --- |
 | 2026-12-13 | 草案 v1（M3-02a） | 初版：身份/布局/格式/读写/一致性/样例/接口提案；未接入生产。 | Programmer (M3-02a) |
+| 2026-12-14 | v1（M3-02c/03/04 加性） | 记录 §4.11 的加性成员：`project.fileSha256`、`message.draft` 与草稿状态词、完整 `draft` 记录、`draft.execution`、`draft.planId`、根 `plans[]`。 | Programmer (M3-04) |
+| 2026-12-14 | v1（M3-04a / I-020） | 公开 Schema 与真实序列化对齐：补 `plans`、`fileSha256`、`message.draft`、完整草稿与 `graphOperation`；计划记录以 `urn:anae:contract:sound-plan:v1` 引用 SoundPlan 契约。新增成员保持可选，旧文件仍合法。 | Programmer (M3-04a) |

@@ -235,6 +235,8 @@ class SchemaDocumentTests(unittest.TestCase):
             "proceduralEvent": soundplan._EVENT_KEYS,
             "support": soundplan._SUPPORT_KEYS,
             "mappingLayer": soundplan._MAPPING_LAYER_KEYS,
+            "mapping": soundplan._MAPPING_KEYS,
+            "mappingShared": soundplan._MAPPING_SHARED_KEYS,
             "mappingControl": soundplan._MAPPING_CONTROL_KEYS,
             "mappingSummary": soundplan._MAPPING_SUMMARY_KEYS,
         }
@@ -245,13 +247,20 @@ class SchemaDocumentTests(unittest.TestCase):
         # The capability matrix is driven by FEATURES, not by a frozenset.
         self.assertEqual(set(definitions["featureSet"]["properties"]),
                          set(soundplan.FEATURES))
-        # mapping is the one object with an additive host key: map_plan_to_graph
-        # returns unmappedNodeIds although it is absent from _MAPPING_KEYS.
+        # The mapping object is fully described by _MAPPING_KEYS. Two members are
+        # intentionally optional: `unmappedNodeIds` (only present when the build
+        # added nodes the plan never declared) and `output` (added in M3-04a, so
+        # plans saved before it stay valid and read as "not reported").
         self.assertEqual(set(definitions["mapping"]["properties"]),
-                         set(soundplan._MAPPING_KEYS) | {"unmappedNodeIds"})
-        self.assertEqual(set(definitions["mapping"]["required"]),
                          set(soundplan._MAPPING_KEYS))
-        self.assertNotIn("unmappedNodeIds", definitions["mapping"]["required"])
+        optional = {"unmappedNodeIds", "output"}
+        self.assertEqual(set(definitions["mapping"]["required"]),
+                         set(soundplan._MAPPING_KEYS) - optional)
+        for name in optional:
+            self.assertNotIn(name, definitions["mapping"]["required"])
+        self.assertIn("parameterTargets",
+                      definitions["mappingShared"]["properties"])
+        self.assertNotIn("reason", definitions["mappingShared"]["required"])
         self.assertEqual(set(definitions["parameterTarget"]["properties"]),
                          {"nodeId", "parameterId", "plannedValue", "actualValue",
                           "status"})

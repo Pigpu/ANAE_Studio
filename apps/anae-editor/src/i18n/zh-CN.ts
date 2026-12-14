@@ -655,6 +655,7 @@ export const zhCN = {
   "agent.planUnimplementedFeature": "未实现能力：{feature}",
   "agent.planUnimplementedLayer": "声层 {layer} · {status}",
   "agent.planUnimplementedControl": "控制 {control} · {status}",
+    "agent.planUnimplementedShared": "共用输出路径 · {status}",
   "agent.planFeatureNodeGraph": "节点与连线图",
   "agent.planFeatureStaticParameters": "静态参数",
   "agent.planFeatureEnvelopes": "参数包络",

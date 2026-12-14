@@ -50,6 +50,13 @@ MAPPING_STATUSES = ("implemented", "partial", "missing", "unsupported")
 #: What the host can really wire today, per dynamic-control feature.
 SUPPORT_LEVELS = ("wired", "partial", "unsupported")
 
+#: Numerical slack when comparing a planned value with the built one. The plan
+#: states design values, so a build that lands within this tolerance counts as
+#: the same value; anything beyond it is a real difference, not a rounding note.
+PARAMETER_TOLERANCE = 1e-6
+ENVELOPE_TIME_TOLERANCE = 1e-6
+ENVELOPE_VALUE_TOLERANCE = 1e-6
+
 DESIGN_TYPES = ("oneshot", "procedural")
 CONSTRAINT_KINDS = ("hard", "soft")
 CONSTRAINT_SOURCES = ("user", "model")
@@ -101,7 +108,10 @@ _TOP_KEYS = {
     "procedural", "support", "diagnostics", "mapping",
 }
 _PROJECT_KEYS = {"sessionId", "graphId", "fileName"}
-_MODEL_KEYS = {"model", "provider", "route", "latencyMs", "usage"}
+_MODEL_KEYS = {"model", "provider", "route", "latencyMs", "usage",
+               # M3-04a: providers mark deterministic mock numbers, and the plan
+               # keeps that flag so no UI can present them as a real bill.
+               "synthetic"}
 _USAGE_KEYS = {"inputTokens", "outputTokens", "totalTokens", "reasoningTokens"}
 _INTENT_KEYS = {
     "summary", "requestText", "designType", "durationSeconds", "sources",
@@ -150,15 +160,23 @@ _TRANSITION_KEYS = {"from", "to", "seconds"}
 _EVENT_KEYS = {"eventId", "label", "controlId", "description"}
 _SUPPORT_KEYS = {"host", "contract", "features", "unsupported"}
 _MAPPING_KEYS = {"checkedAt", "graphRevision", "draftId", "layers", "shared",
-                 "controls", "summary"}
+                 "controls", "summary", "output",
+                 # Candidate nodes the plan never declared (host-added helpers).
+                 "unmappedNodeIds"}
 _MAPPING_LAYER_KEYS = {
     "layerId", "status", "nodeIds", "connectionIds", "parameterTargets",
     "outputPath", "missingNodeIds", "missingConnectionIds", "reason",
+    # M3-04a: the audio path actually used, next to the plan's own connections.
+    "pathConnectionIds",
 }
 _MAPPING_CONTROL_KEYS = {"controlId", "layerIds", "status", "wiredNodeIds",
                          "reason"}
 _MAPPING_SUMMARY_KEYS = {"implemented", "partial", "missing", "unsupported",
                          "total"}
+#: The shared (bus/effect/output) block advertises its own status and reasons so
+#: a broken shared path is never hidden behind per-layer results.
+_MAPPING_SHARED_KEYS = {"nodeIds", "status", "reason", "parameterTargets"}
+_MAPPING_OUTPUT_KEYS = {"planned", "actual", "matches"}
 
 
 class SoundPlanError(Exception):
@@ -1394,12 +1412,43 @@ def bind_host_identity(plan: Mapping[str, Any], *, identity: Mapping[str, Any],
         "provider": None if model is None else model.get("provider"),
         "route": None if model is None else model.get("route"),
         "latencyMs": None if model is None else model.get("latencyMs"),
-        "usage": None if model is None else model.get("usage"),
+        "usage": _canonical_usage(None if model is None else model.get("usage")),
+        "synthetic": None if model is None else model.get("synthetic"),
     }
     bound.setdefault("support", {})
     bound.setdefault("diagnostics", [])
     bound.setdefault("mapping", None)
     return bound
+
+
+def _canonical_usage(value: Any) -> Optional[Dict[str, Any]]:
+    """Normalise provider usage to the plan's camelCase counters.
+
+    M3-04 first persisted whatever the provider adapter returned
+    (``input_tokens``/``output_tokens``/``total_tokens`` plus ``reported`` and
+    ``synthetic``), which is the agent-contract shape, not the SoundPlan shape.
+    The plan now stores the canonical counters; older saved plans keep their
+    original keys and remain readable (see the schema's legacy branch).
+    """
+
+    if not isinstance(value, Mapping):
+        return None
+    aliases = {
+        "inputTokens": ("inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+        "outputTokens": ("outputTokens", "output_tokens", "completionTokens",
+                         "completion_tokens"),
+        "totalTokens": ("totalTokens", "total_tokens"),
+        "reasoningTokens": ("reasoningTokens", "reasoning_tokens"),
+    }
+    result: Dict[str, Any] = {}
+    for canonical, sources in aliases.items():
+        for source in sources:
+            candidate = value.get(source)
+            if isinstance(candidate, int) and not isinstance(candidate, bool) \
+                    and candidate >= 0:
+                result[canonical] = candidate
+                break
+    return result or None
 
 
 # ---------------------------------------------------------------------------
@@ -1542,7 +1591,7 @@ def check_operation_conformance(plan: Mapping[str, Any],
                     "PLAN_PARAMETER_MISSING", f"$nodes.{node_id}.{parameter_id}",
                     f"计划要求节点 {node_id} 的 {parameter_id}={value}，实际缺失。",
                     "按计划设置该参数。"))
-            elif abs(float(actual) - float(value)) > 1e-6:
+            elif not _close(value, actual):
                 diagnostics.append(_conformance(
                     "PLAN_PARAMETER_MISMATCH", f"$nodes.{node_id}.{parameter_id}",
                     f"计划要求节点 {node_id} 的 {parameter_id}={value}，"
@@ -1554,6 +1603,13 @@ def check_operation_conformance(plan: Mapping[str, Any],
                     "PLAN_ENVELOPE_MISSING", f"$nodes.{node_id}.{parameter_id}",
                     f"计划要求节点 {node_id} 的 {parameter_id} 包络没有落实。",
                     "补一条 envelope.set。"))
+                continue
+            mismatch = _envelope_mismatch(points, envelopes[(node_id, parameter_id)])
+            if mismatch is not None:
+                diagnostics.append(_conformance(
+                    "PLAN_ENVELOPE_MISMATCH", f"$nodes.{node_id}.{parameter_id}",
+                    f"计划要求节点 {node_id} 的 {parameter_id} 包络与计划不一致：{mismatch}。",
+                    "按计划的包络时间点与数值重写 envelope.set。"))
     for connection in plan.get("connections") or []:
         connection_id = connection["connectionId"]
         built = connections.get(connection_id)
@@ -1662,129 +1718,346 @@ def _reachable_from_output(graph: Mapping[str, Any]) -> Set[str]:
     return reached
 
 
+def _close(planned: Any, actual: Any) -> bool:
+    """Whether a built value matches a planned one within the documented slack."""
+
+    if not _is_number(planned) or not _is_number(actual):
+        return False
+    expected = float(planned)
+    return abs(float(actual) - expected) <= PARAMETER_TOLERANCE * max(1.0, abs(expected))
+
+
+def _envelope_mismatch(planned_points: Sequence[Mapping[str, Any]],
+                       actual_points: Any) -> Optional[str]:
+    """``None`` when the built envelope matches, otherwise a readable reason."""
+
+    if not isinstance(actual_points, (list, tuple)) or len(actual_points) == 0:
+        return "包络缺失"
+    if len(actual_points) != len(planned_points):
+        return f"包络点数计划 {len(planned_points)}，实际 {len(actual_points)}"
+    for index, (planned, actual) in enumerate(zip(planned_points, actual_points), start=1):
+        if not isinstance(actual, Mapping):
+            return f"第 {index} 个包络点不是对象"
+        if not _is_number(actual.get("timeSeconds")) \
+                or abs(float(actual["timeSeconds"])
+                       - float(planned.get("timeSeconds") or 0.0)) > ENVELOPE_TIME_TOLERANCE:
+            return (f"第 {index} 个包络时间计划 "
+                    f"{planned.get('timeSeconds')}s，实际 {actual.get('timeSeconds')}")
+        if not _is_number(actual.get("value")) \
+                or abs(float(actual["value"])
+                       - float(planned.get("value") or 0.0)) > ENVELOPE_VALUE_TOLERANCE:
+            return (f"第 {index} 个包络值计划 {planned.get('value')}，"
+                    f"实际 {actual.get('value')}")
+    return None
+
+
+def _endpoint_matches(planned: Mapping[str, Any], actual: Any) -> bool:
+    return (isinstance(actual, Mapping)
+            and str(actual.get("nodeId")) == str(planned.get("nodeId"))
+            and str(actual.get("portId")) == str(planned.get("portId")))
+
+
+def _forward_path(connections: Sequence[Mapping[str, Any]], start: str,
+                  target: Optional[str]) -> Optional[Tuple[List[str], List[str]]]:
+    """Shortest connection path from ``start`` to ``target`` (node-to-node).
+
+    Returns ``(connection ids, node ids)`` including both ends, or ``None`` when
+    the node cannot reach the declared output. With no declared output every
+    node counts as reaching.
+    """
+
+    if target is None:
+        return ([], [start])
+    forward: Dict[str, List[Tuple[str, str]]] = {}
+    for connection in connections:
+        if not isinstance(connection, Mapping):
+            continue
+        source = (connection.get("from") or {}).get("nodeId")
+        sink = (connection.get("to") or {}).get("nodeId")
+        if isinstance(source, str) and isinstance(sink, str):
+            forward.setdefault(source, []).append((sink, str(connection.get("id"))))
+    queue: List[Tuple[str, List[str], List[str]]] = [(start, [], [start])]
+    seen = {start}
+    while queue:
+        node_id, used, visited = queue.pop(0)
+        if node_id == target:
+            return used, visited
+        for sink, connection_id in forward.get(node_id, []):
+            if sink in seen:
+                continue
+            seen.add(sink)
+            queue.append((sink, used + [connection_id], visited + [sink]))
+    return None
+
+
+def _shared_node_ids(plan: Mapping[str, Any]) -> Set[str]:
+    return {str(node["nodeId"]) for node in plan.get("sharedNodes") or []}
+
+
 def map_plan_to_graph(plan: Mapping[str, Any], graph: Mapping[str, Any], *,
                       catalog: Optional[Sequence[Mapping[str, Any]]] = None,
                       checked_at: Optional[str] = None,
                       draft_id: Optional[str] = None) -> Dict[str, Any]:
     """Verify the plan against the *real* built candidate graph.
 
-    Never trusts the model: a layer counts as implemented only when its nodes
-    exist, carry the planned module and parameters, and sit on an audio path
-    into the output. Layers whose planned nodes are entirely absent are
-    ``missing``; partially built layers are ``partial``.
+    The plan is only obeyed when the built document really carries it, so this
+    checks the structure itself, never the presence of an id:
+
+    * every declared node (layer nodes *and* shared nodes) exists with the
+      planned module id and version;
+    * every declared static parameter is present and equal within tolerance;
+    * every declared envelope is present with the same points, times and values;
+    * every declared connection exists, with the planned source node/port and the
+      planned target node/port (a preserved id with swapped endpoints fails);
+    * the graph's output endpoint is the planned one;
+    * each layer node can reach that output through the current graph, and the
+      path does not run through a node or a connection that failed above.
+
+    A layer therefore degrades when the shared bus it depends on is broken, and
+    the shared block reports its own status and reasons. ``implemented`` means
+    "the structure matches"; it is not an audio measurement.
     """
 
     nodes = {str(node.get("id")): node for node in graph.get("nodes") or []
              if isinstance(node, Mapping)}
     connections = {str(item.get("id")): item for item in graph.get("connections") or []
                    if isinstance(item, Mapping)}
-    reached = _reachable_from_output(graph)
+    graph_connections = list(connections.values())
+    declared_output = plan.get("output")
+    graph_output = graph.get("output")
+    output_matches = (
+        declared_output is None
+        or (isinstance(graph_output, Mapping)
+            and _endpoint_matches(declared_output, graph_output)))
+    output_target = (str(declared_output["nodeId"])
+                     if isinstance(declared_output, Mapping) else None)
+
+    # -- node health ----------------------------------------------------
+    node_reports: Dict[str, Dict[str, Any]] = {}
+    unhealthy: Set[str] = set()
+    for node in _all_nodes(plan.get("layers") or [], plan.get("sharedNodes") or []):
+        node_id = str(node["nodeId"])
+        built = nodes.get(node_id)
+        report: Dict[str, Any] = {
+            "nodeId": node_id, "present": built is not None,
+            "moduleOk": False, "reachable": False,
+            "parameterTargets": [], "reason": "",
+        }
+        if built is None:
+            report["reason"] = f"节点 {node_id} 不在候选工程中"
+            node_reports[node_id] = report
+            unhealthy.add(node_id)
+            continue
+        module_ok = (built.get("moduleId") == node["moduleId"]
+                     and built.get("moduleVersion") == node["moduleVersion"])
+        report["moduleOk"] = module_ok
+        reasons: List[str] = []
+        if not module_ok:
+            reasons.append(
+                f"节点 {node_id} 模块计划 {node['moduleId']}@{node['moduleVersion']}，"
+                f"实际 {built.get('moduleId')}@{built.get('moduleVersion')}")
+        built_parameters = built.get("parameters") or {}
+        for parameter_id, value in (node.get("parameters") or {}).items():
+            actual = built_parameters.get(parameter_id)
+            matched = _close(value, actual)
+            report["parameterTargets"].append({
+                "nodeId": node_id, "parameterId": parameter_id,
+                "plannedValue": value, "actualValue": actual,
+                "status": "matched" if matched else "mismatched",
+            })
+            if not matched:
+                reasons.append(
+                    f"节点 {node_id} 的 {parameter_id} 计划 {value}，实际 {actual}")
+        built_envelopes = built.get("envelopes") or {}
+        for parameter_id, points in (node.get("envelopes") or {}).items():
+            mismatch = _envelope_mismatch(points, built_envelopes.get(parameter_id))
+            report["parameterTargets"].append({
+                "nodeId": node_id, "parameterId": parameter_id,
+                "plannedValue": "envelope",
+                "actualValue": "envelope" if mismatch is None else mismatch,
+                "status": "matched" if mismatch is None else "mismatched",
+            })
+            if mismatch is not None:
+                reasons.append(f"节点 {node_id} 的 {parameter_id} {mismatch}")
+        report["reason"] = "；".join(reasons)
+        if reasons:
+            unhealthy.add(node_id)
+        node_reports[node_id] = report
+
+    # -- connection health (id *and* both endpoints) --------------------
+    connection_reports: Dict[str, Dict[str, Any]] = {}
+    bad_connections: Set[str] = set()
+    for connection in plan.get("connections") or []:
+        connection_id = str(connection["connectionId"])
+        built = connections.get(connection_id)
+        report = {"connectionId": connection_id, "present": built is not None,
+                  "endpointsOk": False, "reason": ""}
+        if built is None:
+            report["reason"] = f"连线 {connection_id} 不在候选工程中"
+            connection_reports[connection_id] = report
+            bad_connections.add(connection_id)
+            continue
+        problems = []
+        if not _endpoint_matches(connection["from"], built.get("from")):
+            problems.append(
+                f"起点计划 {connection['from'].get('nodeId')}."
+                f"{connection['from'].get('portId')}，实际 "
+                f"{(built.get('from') or {}).get('nodeId')}."
+                f"{(built.get('from') or {}).get('portId')}")
+        if not _endpoint_matches(connection["to"], built.get("to")):
+            problems.append(
+                f"终点计划 {connection['to'].get('nodeId')}."
+                f"{connection['to'].get('portId')}，实际 "
+                f"{(built.get('to') or {}).get('nodeId')}."
+                f"{(built.get('to') or {}).get('portId')}")
+        report["endpointsOk"] = not problems
+        if problems:
+            report["reason"] = f"连线 {connection_id} " + "；".join(problems)
+            bad_connections.add(connection_id)
+        connection_reports[connection_id] = report
+
+    # -- shared block ---------------------------------------------------
+    # Follow the plan's declaration order so the published mapping is stable
+    # (a set would reorder between processes).
+    declared_shared = [str(node["nodeId"]) for node in plan.get("sharedNodes") or []]
+    shared_ids = set(declared_shared)
+    shared_present = [node_id for node_id in declared_shared if node_id in nodes]
+    shared_reasons: List[str] = []
+    if not shared_ids:
+        # A plan may declare no shared bus at all; there is then nothing to
+        # verify and nothing to repair. "missing" would read as a defect and
+        # would send every such build through the repair budget.
+        shared_status = "implemented"
+    elif not shared_present:
+        shared_status = "missing"
+        shared_reasons.append("计划声明的共用节点一个都没有建立")
+    else:
+        if len(shared_present) != len(shared_ids):
+            shared_reasons.append(
+                "缺少共用节点 "
+                + ", ".join(sorted(shared_ids - set(shared_present))))
+        for node_id in shared_present:
+            report = node_reports.get(node_id) or {}
+            if report.get("reason"):
+                shared_reasons.append(report["reason"])
+            elif _forward_path(graph_connections, node_id, output_target) is None:
+                shared_reasons.append(f"共用节点 {node_id} 没有接到输出")
+        for connection in plan.get("connections") or []:
+            endpoints = {str(connection["from"].get("nodeId")),
+                         str(connection["to"].get("nodeId"))}
+            if endpoints and endpoints <= shared_ids:
+                report = connection_reports.get(str(connection["connectionId"])) or {}
+                if report.get("reason"):
+                    shared_reasons.append(report["reason"])
+        if not output_matches:
+            shared_reasons.append("工程输出与计划的输出端点不一致")
+        shared_status = "implemented" if not shared_reasons else "partial"
+
+    # -- layers ---------------------------------------------------------
+    layer_results: List[dict] = []
+    counts = {status: 0 for status in MAPPING_STATUSES}
+    for layer in plan.get("layers") or []:
+        layer_id = str(layer["layerId"])
+        planned_nodes = list(layer.get("nodes") or [])
+        present: List[str] = []
+        missing: List[str] = []
+        targets: List[dict] = []
+        reasons: List[str] = []
+        path_connections: List[str] = []
+        output_path = False
+        for planned in planned_nodes:
+            node_id = str(planned["nodeId"])
+            report = node_reports.get(node_id) or {}
+            if not report.get("present"):
+                missing.append(node_id)
+                continue
+            present.append(node_id)
+            targets.extend(report.get("parameterTargets") or [])
+            if report.get("reason"):
+                reasons.append(report["reason"])
+        for node_id in present:
+            path = _forward_path(graph_connections, node_id, output_target)
+            if path is None:
+                reasons.append(f"声层 {layer_id} 的节点 {node_id} 没有接到输出")
+                continue
+            path_connections.extend(path[0])
+            # A broken node anywhere on the way to the output (typically the
+            # shared bus the layer routes through) really changes this layer.
+            unhealthy_on_path = [item for item in path[1] if item in unhealthy]
+            if unhealthy_on_path:
+                reasons.append(
+                    f"声层 {layer_id} 到输出的路径经过未按计划落实的节点 "
+                    + ", ".join(sorted(set(unhealthy_on_path))))
+        if present:
+            output_path = all(
+                _forward_path(graph_connections, node_id, output_target) is not None
+                for node_id in present)
+        if present and not output_matches:
+            reasons.append("工程输出端点与计划不一致")
+        # Connections that touch this layer's own nodes must match the plan.
+        declared_connections: List[str] = []
+        broken_connections: List[str] = []
+        for connection in plan.get("connections") or []:
+            endpoints = {str(connection["from"].get("nodeId")),
+                         str(connection["to"].get("nodeId"))}
+            if not endpoints & set(str(node["nodeId"]) for node in planned_nodes):
+                continue
+            connection_id = str(connection["connectionId"])
+            report = connection_reports.get(connection_id) or {}
+            if report.get("reason"):
+                reasons.append(report["reason"])
+                broken_connections.append(connection_id)
+            else:
+                declared_connections.append(connection_id)
+        # A shared bus this layer routes through must really be healthy.
+        shared_on_path = sorted(shared_ids & set(present))
+        for shared in (layer.get("sharedNodeIds") or []):
+            if shared not in shared_ids:
+                continue
+            if shared not in nodes:
+                reasons.append(f"共用节点 {shared} 不在候选工程中")
+        if shared_status == "missing" and (layer.get("sharedNodeIds") or []):
+            reasons.append("该声层依赖的共用路径没有建立")
+        # Deduplicate while keeping order.
+        unique_reasons = list(dict.fromkeys(reasons))
+        if layer.get("support") == "unsupported":
+            status = "unsupported"
+            unique_reasons = [layer.get("supportReason")
+                              or "当前 SDK 无法实现该声层。"]
+        elif not planned_nodes:
+            status = "missing"
+            unique_reasons = ["计划声层没有声明任何候选节点。"]
+        elif not present:
+            status = "missing"
+        elif unique_reasons:
+            status = "partial"
+        else:
+            status = "implemented"
+        counts[status] += 1
+        layer_results.append({
+            "layerId": layer_id, "status": status,
+            "nodeIds": sorted(present),
+            # Plan attribution: the declared connections this layer owns.
+            "connectionIds": sorted(set(declared_connections)),
+            # Audio path actually used to reach the output.
+            "pathConnectionIds": sorted(set(path_connections)),
+            "parameterTargets": targets,
+            "outputPath": bool(output_path),
+            "missingNodeIds": sorted(missing),
+            "missingConnectionIds": sorted(set(broken_connections)),
+            "reason": "；".join(unique_reasons),
+        })
+
+    # Connection ids used by a layer's path are real graph content; the plan's
+    # own declared connections are reported separately by `shared`/`layers`.
+    control_results: List[dict] = []
     node_owner: Dict[str, str] = {}
     for layer in plan.get("layers") or []:
         for node in layer.get("nodes") or []:
             node_owner[str(node["nodeId"])] = str(layer["layerId"])
-
-    layer_results: List[dict] = []
-    counts = {status: 0 for status in MAPPING_STATUSES}
-    for layer in plan.get("layers") or []:
-        planned_nodes = list(layer.get("nodes") or [])
-        layer_id = str(layer["layerId"])
-        present: List[str] = []
-        missing: List[str] = []
-        mismatched: List[str] = []
-        targets: List[dict] = []
-        for planned in planned_nodes:
-            node_id = str(planned["nodeId"])
-            built = nodes.get(node_id)
-            if built is None:
-                missing.append(node_id)
-                continue
-            present.append(node_id)
-            if built.get("moduleId") != planned["moduleId"] \
-                    or built.get("moduleVersion") != planned["moduleVersion"]:
-                mismatched.append(node_id)
-            built_parameters = built.get("parameters") or {}
-            for parameter_id, value in (planned.get("parameters") or {}).items():
-                actual = built_parameters.get(parameter_id)
-                ok = _is_number(actual) and abs(float(actual) - float(value)) <= 1e-6
-                targets.append({
-                    "nodeId": node_id, "parameterId": parameter_id,
-                    "plannedValue": value,
-                    "actualValue": actual,
-                    "status": "matched" if ok else "mismatched",
-                })
-            for parameter_id in (planned.get("envelopes") or {}):
-                actual_envelope = (built.get("envelopes") or {}).get(parameter_id)
-                targets.append({
-                    "nodeId": node_id, "parameterId": parameter_id,
-                    "plannedValue": "envelope",
-                    "actualValue": "envelope" if actual_envelope else None,
-                    "status": "matched" if actual_envelope else "mismatched",
-                })
-        present_connections: List[str] = []
-        missing_connections: List[str] = []
-        for connection in plan.get("connections") or []:
-            connection_id = str(connection["connectionId"])
-            endpoints = {str(connection["from"].get("nodeId")),
-                         str(connection["to"].get("nodeId"))}
-            if not endpoints & set(present):
-                continue
-            if connection_id in connections:
-                present_connections.append(connection_id)
-            else:
-                missing_connections.append(connection_id)
-        output_path = bool(present) and all(node_id in reached for node_id in present)
-        mismatched_targets = [item for item in targets
-                              if item["status"] != "matched"]
-        if not planned_nodes:
-            status = "missing"
-            reason = "计划声层没有声明任何候选节点。"
-        elif not present:
-            status = "missing"
-            reason = "候选工程里没有该声层的任何节点。"
-        elif missing or missing_connections or mismatched or mismatched_targets \
-                or not output_path:
-            status = "partial"
-            reasons: List[str] = []
-            if missing:
-                reasons.append(f"缺少节点 {', '.join(sorted(missing))}")
-            if missing_connections:
-                reasons.append(f"缺少连线 {', '.join(sorted(missing_connections))}")
-            if mismatched:
-                reasons.append(f"模块不符 {', '.join(sorted(mismatched))}")
-            if mismatched_targets:
-                reasons.append(f"{len(mismatched_targets)} 个参数未按计划落实")
-            if not output_path:
-                reasons.append("存在没有接到输出的节点")
-            reason = "；".join(reasons)
-        else:
-            status = "implemented"
-            reason = ""
-        if layer.get("support") == "unsupported":
-            status = "unsupported"
-            reason = layer.get("supportReason") or "当前 SDK 无法实现该声层。"
-        counts[status] += 1
-        layer_results.append({
-            "layerId": layer_id, "status": status,
-            "nodeIds": sorted(present), "connectionIds": sorted(present_connections),
-            "parameterTargets": targets, "outputPath": output_path,
-            "missingNodeIds": sorted(missing),
-            "missingConnectionIds": sorted(missing_connections),
-            "reason": reason,
-        })
-
-    shared_nodes = list(plan.get("sharedNodes") or [])
-    shared_present = [str(node["nodeId"]) for node in shared_nodes
-                      if str(node["nodeId"]) in nodes]
-    shared_status = ("missing" if not shared_nodes else
-                     "implemented" if len(shared_present) == len(shared_nodes)
-                     else "partial")
-
-    control_results: List[dict] = []
     for control in plan.get("controls") or []:
         affected = list(control.get("affectsLayerIds") or [])
         wired_nodes: List[str] = []
-        # A control is wired only when a control connection drives a real node.
         for connection in connections.values():
             source = (connection.get("from") or {}).get("nodeId")
             if not isinstance(source, str) or source not in nodes:
@@ -1812,18 +2085,101 @@ def map_plan_to_graph(plan: Mapping[str, Any], graph: Mapping[str, Any], *,
         "unsupported": counts.get("unsupported", 0),
         "total": len(layer_results),
     }
-    unmapped = sorted(set(nodes) - set(node_owner) - {str(node["nodeId"])
-                                                     for node in shared_nodes})
+    unmapped = sorted(set(nodes) - set(node_owner) - shared_ids)
     return {
         "checkedAt": checked_at,
         "graphRevision": graph.get("revision"),
         "draftId": draft_id,
         "layers": layer_results,
-        "shared": {"nodeIds": shared_present, "status": shared_status},
+        "shared": {
+            "nodeIds": shared_present,
+            "status": shared_status,
+            "reason": "；".join(dict.fromkeys(shared_reasons)),
+            "parameterTargets": [
+                target
+                for node_id in shared_present
+                for target in (node_reports.get(node_id) or {}).get("parameterTargets") or []
+            ],
+        },
         "controls": control_results,
         "summary": summary,
         "unmappedNodeIds": unmapped,
+        "output": {
+            "planned": declared_output,
+            "actual": graph_output,
+            "matches": output_matches,
+        },
     }
+
+
+def mapping_differences(mapping: Mapping[str, Any]) -> List[dict]:
+    """Everything the built graph does not match, in plan order.
+
+    ``unsupported`` layers are not differences: the plan itself says the SDK
+    cannot build them, so retrying would not help.
+    """
+
+    differences: List[dict] = []
+    shared = mapping.get("shared") or {}
+    if shared.get("status") in ("missing", "partial"):
+        differences.append({
+            "kind": "shared", "id": "shared",
+            "status": shared.get("status"), "reason": shared.get("reason") or "",
+        })
+    for layer in mapping.get("layers") or []:
+        status = layer.get("status")
+        if status == "implemented" or status == "unsupported":
+            continue
+        differences.append({
+            "kind": "layer", "id": str(layer.get("layerId")),
+            "status": status, "reason": layer.get("reason") or "",
+        })
+    return differences
+
+
+def mapping_diagnostics(mapping: Mapping[str, Any]) -> List[dict]:
+    """Repair diagnostics for the generation step, with expected vs actual."""
+
+    diagnostics: List[dict] = []
+    for difference in mapping_differences(mapping):
+        if difference["kind"] == "shared":
+            diagnostics.append({
+                "severity": "error", "code": "PLAN_SHARED_PATH_MISMATCH",
+                "path": "$.sharedNodes",
+                "message": "共用节点或输出路径没有按计划落实："
+                           + (difference["reason"] or "结构不一致"),
+                "suggestion": "按计划设置共用节点的参数与包络，并保持混音器到输出的连线端点。",
+                "repairable": True,
+            })
+            continue
+        layer_id = difference["id"]
+        layer = next((item for item in mapping.get("layers") or []
+                      if str(item.get("layerId")) == layer_id), {})
+        if difference["status"] == "missing":
+            missing = ", ".join(layer.get("missingNodeIds") or []) or "（无节点）"
+            diagnostics.append({
+                "severity": "error", "code": "PLAN_LAYER_MISSING",
+                "path": f"$.layers[{layer_id}]", "layerId": layer_id,
+                "message": f"声层 {layer_id} 的节点没有建立：{missing}",
+                "suggestion": "按计划补上该声层的节点与连线。",
+                "repairable": True,
+            })
+            continue
+        mismatched = [target for target in layer.get("parameterTargets") or []
+                      if target.get("status") != "matched"]
+        details = [difference["reason"]] if difference["reason"] else []
+        for target in mismatched[:6]:
+            details.append(
+                f"{target['nodeId']}.{target['parameterId']} 计划 "
+                f"{target.get('plannedValue')}，实际 {target.get('actualValue')}")
+        diagnostics.append({
+            "severity": "error", "code": "PLAN_LAYER_PARTIAL",
+            "path": f"$.layers[{layer_id}]", "layerId": layer_id,
+            "message": f"声层 {layer_id} 只部分落实：" + "；".join(details[:8]),
+            "suggestion": "按计划修正节点参数、包络、连线端点与输出路径。",
+            "repairable": True,
+        })
+    return diagnostics
 
 
 # ---------------------------------------------------------------------------

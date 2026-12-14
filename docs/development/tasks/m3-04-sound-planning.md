@@ -1,6 +1,6 @@
 # M3-04 · Sound Planning
 
-2026-12-14 · M3-04 独立验收未通过，待 M3-04a 返修（I-019 至 I-021）。基线 ab0d2e0，feat/m3-01-model-provider。依赖 M3-02g 和 M3-03a。连续开发、自测、统一交付。不启动 M3-05。返修从 M3-04a 编号。
+2026-12-14 · M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）。基线 ab0d2e0，feat/m3-01-model-provider。依赖 M3-02g 和 M3-03a。连续开发、自测、统一交付。不启动 M3-05。返修从 M3-04a 编号。
 
 ## 目标和入口
 
@@ -79,3 +79,38 @@
 沿用本卡范围与测试，基线 3ee46d2。按 issue.md I-019 至 I-021 复现。
 核对实际候选模块版本、参数、包络点、连接类型与两端端口、共享输出路径，差异传递到受影响声层、汇总、事件、历史与 UI。修复后重验，不增加预算。补脚步、引擎、天气结构对照。
 同步 Schema、类型与样例，实存历史往返校验含旧文件与隐私反例。真实 Studio 核验试听、应用请求、修订递增一次、撤销与重开。交付复现日志和音频指标，不开始 M3-05。
+
+状态：**Programmer 自测通过，Tech Leader 已复验通过。**基线 `3ee46d2`，未切分支、未提交、
+未推送，未触碰 5199 与 `work/tl-04/`。完整报告见
+[m3-04a-sound-planning-repair.md](../m3-04a-sound-planning-repair.md)。
+
+### 结论
+
+| 问题 | 结论 |
+| --- | --- |
+| I-019（P1） | 已修复：映射改为逐项核对结构，不认 id；共享路径差异降级依赖层；差异进入同一次修复预算，耗尽后如实 `partial`。 |
+| I-020（P2） | 已修复：两份实存历史由 14 条 Schema 错误降到 0；补 `plans`/`fileSha256`/`message.draft`/完整草稿/`graphOperation`，计划正文改为 `$ref` 版本化契约。 |
+| I-021 | 判定为自动化缺陷（应用按钮在面板可视区之下并被输入条覆盖；撤销项点击早于玻璃菜单动画结束），已修脚本并加入命中测试；产品代码未因此改动。 |
+
+### 修改
+
+- `anae_agent/soundplan.py`：重写 `map_plan_to_graph`；新增 `mapping_differences`/`mapping_diagnostics`；
+  参数与包络容差；`plan_operations(catalog)` 补默认参数；`model.usage` 规范化与 `synthetic`。
+- `app.py`：首次尝试的计划一致性门禁；构建后按映射差异使用同一次修复预算并重检；
+  `repair.stopReason` 区分 `completed`/`mapping_incomplete`；尝试记录带映射摘要。
+- Schema：`sound-plan.v1.schema.json` 增映射新成员与 `model.usage` 兼容分支；
+  `schemas/agent-project-history.v1.schema.json` 与真实序列化对齐。
+- 类型与 UI：`sound-plan.ts` 同步；计划卡「未实现部分」新增共用输出路径条目（三语）。
+- 测试：新增 `tests/sound-plan/test_mapping_verification.py`（26 项）与 `test_history_schema.py`（11 项）；
+  `test_planning_pipeline.py` 增 5 项真实 HTTP/隔离构建/原生渲染回归；`scripts/browser-verify.mjs` 增
+  `m3-04.apply-undo-redo`、`m3-04.save-reopen-plan`、`m3-04.partial-mapping-shown`。
+
+### 验收读数
+
+Python **1014 运行 / 1013 通过 / 1 跳过**（sound-plan 131、project-history 67、programming 25、
+script-execution 19、agent-history 86、agent-provider 76、python-core 357、python-sdk 161、anae-api 92）；
+`npm test` 856 通过；`npm run build` 通过；`git diff --check` 干净。
+浏览器：`sound-planning` 10/10（1920×1080 与 1600×900 各一次）、`agent-draft` 13/13、`agent` 26/27
+（失败项是本轮之前就存在的 `agent.thinking-toggle`，见 I-001，与 Tech Leader 本轮验收日志一致）。
+
+未完成：真实模型与听评（无授权凭据）；动态控制仍 `unsupported`（I-016）；未启动 M3-05。
