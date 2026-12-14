@@ -1,8 +1,94 @@
+# 2026-12-14 · M3-02g 独立复验通过
+
+基线 04b95d2 加本批交付。原反例 work/tl-03r/edit-save-review.py 通过真实 HTTP、TS Client 和 Studio 保存逻辑验证编辑、同路径保存、同步、重试、关闭重开，历史 ok 且保留对话。work/tl-03/history-review.py 复验旧窗口写入被拒，追加保留 2 条，清空保留 0 条。M3-02 与 M3-03 联合技术验收通过。M3-04 未启动。
+
+独立构建 npm run build 通过，npm test 825 通过。unittest discover 执行 project-history 67、agent-history 86、anae-api 92，共 245 运行、244 通过、1 跳过。5298 独立服务 browser-verify agent-draft 共 12 项功能和 1 项环境通过，图修订 2→3 后对话与 19 操作草稿保留。取消 404 仍记 I-012。证据 work/tl-02g/all/results-ui.json、ui.log 与各套件日志。未重跑全量浏览器，未验证真实模型和人工听感。历史写入失败后应在当前服务会话内重试，重启恢复限制见 M3-02g 报告第 7 节。
+
+# 2026-12-14 · M3-02g 同路径编辑保存后的创作历史恢复（I-013）
+
+范围仅 I-013；未提交、未推送、未切分支、未占用 5199。报告：
+[m3-02g-history-save.md](development/m3-02g-history-save.md)。
+
+- 根因：正常保存改变工程文件 SHA，历史绑定仍是旧 SHA；保存响应 `history.state=ok`（不校验 SHA）
+  与随后的 GET `mismatch` 冲突；前端普通保存又用“保存响应版本 vs 重新 GET 版本”做防御比较，
+  且重试从 GET mismatch 出发，导致历史同步与重试失败、重开历史为空。历史文件未损坏或删除。
+- 修复：`POST /save` 保存前记录历史绑定与旧文件 SHA，保存后返回
+  `history.previousFileShaMatched/needsRelink/fileSha256`；可信保存（旧 SHA 匹配或属于本 session
+  打开/保存 SHA 链）时历史版本保持不变，前端用**本地基础版本**写回 bundle，backend 重新绑定新
+  SHA；保存后文件 SHA 恰好等于存储 SHA 时绑定直接恢复。外部替换不采纳并在显式清空前拒绝历史写入
+  （409 `HISTORY_MISMATCH`），SHA 校验与版本 CAS 均保留。写失败可用同一版本重试。
+- 读数：项目历史套件 67 通过（新增同路径编辑保存 6 项、真实 HTTP+TS Client 2 项）；前端
+  `agent-save-history` 13 项；浏览器 agent-draft 13/13（新增 `m3-02g.edit-save-relink`）；
+  受影响 Python 365 运行、364 通过、1 跳过；Node 825 通过；`vue-tsc`、生产构建、
+  `git diff --check` 通过。Tech Leader `work/tl-03r/edit-save-review.py` 原样复跑：
+  `sync true after [1]`、`reopened history ok 1`（`work/tl-02g/edit-save-review-recheck.log`）。
+- 未重跑全量浏览器组合；M3-03 隔离机制未改动；M3-02f 追加/清空冲突与另存为独立性回归通过。
+
+# 2026-12-14 · M3-02f / M3-03a 独立复验
+
+M3-02f（I-010）和 M3-03a（I-011）复验通过。M3-03 技术验收通过，M3-02g（I-013）待返修，暂缓联合验收。
+
+旧窗口追加消息反例保留 2 条，清空后仍为 0。模拟 AppContainer 不可用，环境变量未设置、0 和 1 均拒绝执行。生产构建、Node 821 项、git diff --check 通过。Python 五组 281 运行、280 通过、1 跳过。5298 默认配置 agent-draft 11 项功能及 1 项环境通过，取消请求 404 延续 I-012。证据 work/tl-03r/。本轮未重跑全量浏览器、真实模型或人工听评。新增 [I-013](../issue.md) 已复现至关闭重开。未提交、未推送，未启动 M3-04。
+
+# 2026-12-14 · M3-02f / M3-03a 联合定向返修（I-010、I-011）
+
+范围严格限定为 Tech Leader 复验的两个阻塞问题；未提交、未推送、未切分支、未占用 5199。
+报告：[m3-02-m3-03-targeted-repair.md](development/m3-02-m3-03-targeted-repair.md)。
+
+- I-010（P0）历史并发冲突数据丢失：根因是前端检测到服务器版本变化后重新读取最新版本作 CAS
+  令牌，再用过时本地内容整包覆盖；同 ID 只按 ID 去重；清空后 `null` 版本被当作首次写入。
+  修复：普通保存只使用本地加载/上次成功写入的基础版本；版本不一致（服务器修改/清空/同 ID 内容
+  变化）即拒绝写入并保留本地内容与明确冲突诊断；重试仍不一致继续拒绝，只有服务器回到基础版本
+  才写入；首次保存/另存为使用目标版本。UI 提供 Liquid Glass 冲突卡（重试同步 / 另存为新工程）。
+  反例修复前后：追加 `sync true 2→1` → `sync false 2→2`；清空 `sync true 0→1` → `sync false 0→0`。
+- I-011（P1）隔离不可用默认继续执行：根因是默认从环境变量读取强制开关，未设置时静默降级
+  `job_limited` 并产出可应用草稿。修复：产品默认且不可通过普通配置关闭地要求已验证 AppContainer；
+  探测失败/未验证/弱模式统一拒绝（同步/异步同一路径），返回明确诊断与建议；不自动修复、不重复
+  调用模型、不生成草稿、不改工程、不点亮执行阶段、无进程/staging 残留；`job_limited` 仅测试显式
+  构造且 `run_build` 拒绝产出可应用草稿。反例前后：`ok job_limited` → `failed unavailable
+  isolation_unavailable`（默认与强制两种配置一致）。
+- 定向读数：受影响 Python 357 运行（356 通过、1 跳过：POSIX 向量）；Node 821；浏览器 agent-draft
+  12/12（正常 AppContainer 下仍可生成、试听、修正并应用）；`vue-tsc`、生产构建、`git diff --check`
+  通过；`work/tl-03` 两份反例复跑结果见 `work/tl-fix/*-recheck.log`。
+- 未重跑未受影响的大量套件与完整浏览器组合；I-001/I-012 等 P2 保持原状。
+
+# 2026-12-14 · M3-02e 与 M3-03 独立复验
+
+联合复验未通过，仅返修 I-010 历史冲突与 I-011 隔离失败处理。 [复现与验收条件](../issue.md)。基线 04b95d2 加未提交工作区。未启动 M3-04。
+
+npm run build、npm test 817 项、git diff --check 通过。Python unittest discover 11 组运行 915，913 通过、2 跳过。含隔离与宿主复核 13、历史与 API 52。严格隔离模式下 5298 独立服务匹配 sessions，browser-verify --scenario all 功能 200 项，186 通过、2 失败、8 人工、4 未自动化。失败项 agent.thinking-toggle, agent.stream-reply。控制台及网络各 10 条，含反例和取消 404。草稿专项 11 个功能检查全部通过，含应用前试听、自动修正、另存为、重开音频哈希一致。模拟 Provider，未验证真实模型与人工听感。
+
+本地证据 work/tl-03/ 下 history-review.py、isolation-review.py、对应日志及 all/results-ui.json。历史反例直接调用 Studio 组合函数与真实 HTTP，隔离反例只替换能力探测，使用真实执行服务。主流程强制隔离与默认配置结果分开判定。
+
+# 2026-12-14 · M3-02e 返修 + M3-03 Script Execution（Programmer 自测）
+
+分支 `feat/m3-01-model-provider`（基线 04b95d2）。未提交、未推送、未切分支。报告：
+[m3-03-script-execution.md](development/m3-03-script-execution.md)。证据：`work/m3-03-final/`。
+
+- P0 同秒旧历史覆盖：`history.py` 引入持久化 `revision`/`writeId`，CAS/校验/原子写同一临界区（进程内锁 +
+  跨进程文件锁）；`savedAt` 仅展示且严格递增；旧文件/旧客户端兼容。固定时钟 initial→new→stale 磁盘为 new；
+  覆盖并发 8 线程、跨进程重启、清空后迟到写、清空重建、另存为复制、真实 HTTP 409 与磁盘核对
+  （`tests/project-history/test_history_versions.py`）。
+- P1 另存为历史同步：保存响应返回目标历史版本；Studio 先绑定真实 `project.path`、再用目标版本 CAS 写入完整内存
+  历史（含未落盘对话/草稿/运行记录），保存流程等待历史同步；失败区分“工程已保存/历史待同步”，重试先 GET 并
+  合并后 CAS；A 历史不变（`tests/anae-editor/agent-save-history.test.ts`、真实 HTTP、浏览器 `save-as-history-sync`）。
+- M3-03 执行架构：ADR 0012 与执行契约；`sandbox.py`（AppContainer lowbox + Job Object + staging + 能力探测）、
+  `execution_runner.py`（可信子进程 runner）、`execution.py`（宿主二次校验/预算）、`app.py`（真实阶段事件、自动修复
+  循环、`execution` 草稿记录、预览接口、应用复核）、Studio 执行时间线与试听卡片。
+- 隔离实测（`tests/script-execution` 13/13：9 项隔离/限额 + 4 项宿主二次校验）：loopback TCP 拒绝、secret/工程文件读拒绝、staging 外写拒绝、
+  子进程派生拒绝（WinError 1816）、环境凭据隔离、墙钟/输出/内存/取消/崩溃回收、降级显式标注。
+- 读数：Python 915 运行（913 通过、2 跳过：POSIX 向量、真实模型无凭据）；Node 817；`vue-tsc`/生产构建通过；
+  浏览器 agent-draft 12/12（M3-02 返修 + M3-03 执行/试听/应用/自动修复/另存为历史）；agent 26/27（仅 I-001）；
+全量 201 项 185 通过、4 失败（3 项为 `--sessions` 与实际会话目录不一致的脚本路径检查，匹配目录单独复跑 basic 4/4
+通过；1 项 I-001）、8 人工、4 未自动化。真实模型、人工听评未做。
+- 已知问题登记于 [issue.md](../issue.md)：I-005 自动修复真实成本、I-006 profile/ACL 保留策略、I-007 宿主侧草稿
+  预览、I-008 真实模型 Script Execution 回归、I-009 任务事件并入统一运行统计。
+
 # 2026-12-14 · 开发快照与连续交付安排
 
-5183111 已推送功能分支，包含 Markdown 排版。排版与工程作用域专项共 12 项通过，未重新验收排版浏览器表现。已授权 [M3-02 第二轮返修与 M3-03](development/tasks/m3-03-script-execution.md) 连续开发，普通问题登记在 [issue.md](../issue.md)。
+5183111 已推送功能分支，包含 Markdown 排版。排版与工程作用域专项共 12 项通过，未重新验收排版浏览器表现。已授权 [M3-02e 返修与 M3-03](development/tasks/m3-03-script-execution.md) 连续开发，普通问题登记在 [issue.md](../issue.md)。
 
-# 2026-12-14 · M3-02 第一轮返修复验未通过，待修复同秒旧写覆盖和另存为历史冲突。M3-03 未启动。
+# 2026-12-14 · M3-02d 返修复验未通过，待修复同秒旧写覆盖和另存为历史冲突。M3-03 未启动。
 
 原始跨工程迟到反例复验通过，B 保存请求不含 A。构建通过，Node 801 通过，Python 880 运行、878 通过、2 跳过。隔离服务 5298 全量浏览器功能 196 项，182 通过、1 失败、8 人工、5 未自动化。控制台和网络各记 9 条，含异常路径。audio.monitor-lr 通过。模拟草稿 8/8，19 操作、8 节点、10 连线，早晚 RMS 781/0、峰值 3382，重开 WAV SHA 前缀 6aec8be03e08 一致，重存代码 1561 字符。9000 Hz 被拒并给出 40–2000 Hz，修正生成通过。未做真实模型、人工听评及排版验收。证据 work/tl-r1/all/results-ui.json、access.log 和各套件日志。
 
@@ -10,7 +96,7 @@
 2. P1 保存 A 的历史，跨秒另存为 B，historyCopied=true。用前端保留的 A 时间提交最新历史，再用失败后置空的版本重试，均为 422 HISTORY_CONFLICT。B 只剩旧副本。首次保存后组合函数 path 仍为空，面板重试依赖该路径。修复保存后身份、目标版本交接、失败重试及等待历史写完，补 Studio 端到端测试，确保未保存的新对话复制到 B，A 不变。
 3. P2 agent.thinking-toggle 读取到上轮“深度思考测试”。等待本轮输入匹配的流式请求并验证开关两态。access.log 第 1738 行路由 422 在两次取消后，随后 messages 200，符合错误注入顺序，不能归为开关失败原因。保留异常覆盖，按原卡统一回归。
 
-# 2026-12-14 · M3-02 第一轮返修（Programmer）
+# 2026-12-14 · M3-02d 返修（Programmer）
 
 Tech Leader 复验不通过后的集中返修：P0 历史跨工程污染（作用域代次 + 异步归属校验 +
 后端 CAS/绑定/文件指纹）；P1 草稿往返完整保留（code/operations/真实元数据，重开再保存

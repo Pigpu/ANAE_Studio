@@ -1,5 +1,11 @@
 # M3-02 · 工程创作历史与 SDK 编程
 
+2026-12-14 · M3-02f（I-010）和 M3-03a（I-011）复验通过。M3-02g（I-013）复验通过，M3-02 与 M3-03 联合技术验收通过。见 [issue.md](../../../issue.md)。
+
+当前任务见 [M3-02g](m3-02g-history-save.md)。
+
+## 此前开发与自测记录
+
 2026-12-14 · M3-02 第一轮复验未通过。已授权[第二轮返修后连续实施 M3-03](m3-03-script-execution.md)，统一交付。
 
 1. P0 真实 HTTP 反例。以同一个初始 savedAt 在同一秒按 initial、new、stale 顺序写入，三次 200，磁盘最终为 stale。采用每次写入必变的版本标识，在同一临界区比较并更新，覆盖同秒并发、清空后迟到写和重启。
@@ -49,7 +55,7 @@
 | 02c | 完成（15 单元 + 5 浏览器） | `anae_agent/programming.py`、`docs/contracts/agent-sdk-programming.md`、`tests/programming/`、浏览器金属碰撞演示 |
 
 Programmer 自测记录（2026-12-14）：三步串行完成，报告见
-[m3-02-sdk-programming.md](../../m3-02-sdk-programming.md)。Python 861、Node 796 全通过；
+[m3-02-sdk-programming.md](../m3-02-sdk-programming.md)。Python 861、Node 796 全通过；
 `vue-tsc`、生产构建、`git diff --check` 通过；浏览器全量 193 项功能 180 通过、1 失败（`audio.monitor-lr` 组合流程时序波动，独立 audio 复跑 3/3 通过）、8 人工、4 未自动化；agent 场景 25/25、agent-draft 5/5。未提交、未推送、等待 Tech Leader 独立复验。
 真实验证缺口：真实模型未授权，演示使用模拟 Provider。
 
@@ -60,4 +66,39 @@ P0 跨工程污染、P1 草稿往返丢失、P1 金属碰撞证据已修复/补�
 chat/project/draft）与真实阶段/耗时/取消/修正再生成已实现。Python 880 运行（878 通过、
 2 跳过），Node 801 通过，agent-draft 8/8；agent 场景 24/25（thinking-toggle 一次路由 422
 待复跑）。真实模型未验证（无授权凭据，跳过测试入口已提供）。详见
-[报告 9 节](../../m3-02-sdk-programming.md)。未提交、未推送，等待 Tech Leader 复验。
+[报告 9 节](../m3-02-sdk-programming.md)。未提交、未推送，等待 Tech Leader 复验。
+
+## 第二轮返修结果（2026-12-14）
+
+Tech Leader 复验复现的两个缺陷已修复，均为真实 HTTP 复现用例。
+
+### P0 同一秒内旧历史覆盖新历史（已修复）
+
+- 根因：历史 CAS 用秒级 `savedAt` 作唯一版本；同一秒内 initial → new → stale 三次写入版本相同，全部通过并最终落盘 stale。
+- 修复：`anae_agent/history.py` 引入持久化写入版本 `revision`（每次 +1）与 `writeId`（每次必变的 CAS 令牌），`savedAt` 只作可读时间并保证严格递增（同秒 +1 ms）。版本比较、生成、校验与原子写在同一临界区完成（进程内 RLock + 跨进程 advisory 文件锁）。
+- HTTP：`PUT /project-history` 新增 `expectedVersionId`（`null` 表示预期无历史）；旧客户端仍可用 `expectedSavedAt`；`GET`/`PUT`/`DELETE` 返回 `versionId`/`revision`；`POST /save` 返回目标工程 `history` 版本。
+- 兼容：`version` 仍为 1，新字段可选；旧历史文件可读并在下一次写入升级；旧客户端陈旧写被明确 409 `HISTORY_CONFLICT` 拒绝。
+- 覆盖测试（`tests/project-history/test_history_versions.py`，14 项 + 2 项执行记录）：固定时钟 initial→new→stale、旧 `expectedSavedAt` 同秒反例、并发 8 线程单赢家、跨进程重启后旧版本写、清空后迟到写、清空重建、另存为复制、旧文件升级、真实 HTTP 409 与磁盘内容核对。
+
+### P1 另存为后历史同步失败（已修复）
+
+- 根因：保存响应只给 `historyCopied`，前端仍用 A 的 `savedAt` 写 B；后端复制已把 B 的 `savedAt`/版本推进，前端首次 422 后把版本清空重试，第二次仍 422；首存后 `agent.project.path` 仍为 null，重试入口不可用。
+- 修复：保存响应返回目标工程 `history.versionId/revision`；前端 `handleProjectSaved` 先绑定真实 `project.path`、再用**目标版本** CAS 写入内存 bundle（保留未落盘对话/草稿/运行记录）；保存流程 `await` 历史同步后才结束；失败时 UI 区分“工程已保存 / 历史待同步”并提供重试；重试先 GET 最新版本、按 id 合并其他窗口记录后 CAS 写入，不清空版本盲目覆盖；A 的历史保持不变。
+- 覆盖测试：`tests/anae-editor/agent-save-history.test.ts` 5 项（首存绑定、另存为用 B 版本、失败后合并不覆盖、无路径重试报错、迟到作用域拒绝）；`tests/project-history/test_history_versions.py` 另存为真实 HTTP 用例（B 收到最新会话与 19 操作草稿、A 不变）；浏览器 `m3-02.save-as-history-sync`。
+
+### 自测读数（2026-12-14）
+
+Python 915 运行、913 通过、2 跳过（POSIX 固定向量、真实模型无凭据）；Node 817 通过；`vue-tsc`、生产构建、`git diff --check` 通过；浏览器 agent-draft 场景见统一交付报告。未提交、未推送，等待 Tech Leader 复验。
+
+## M3-02f · I-010（2026-12-14，Tech Leader 复验后）
+
+- 根因：前端检测到服务器版本变化后重新读取最新版本并作为 CAS 令牌，再用过时本地内容整包覆盖；
+  同一会话 ID 只按 ID 去重；清空历史后 `null` 版本被当作首次写入，复活已删除内容。
+- 修复：普通保存只使用本地加载/上次成功写入的基础版本；目标版本不一致（服务器已修改/清空/
+  同 ID 内容变化/读取不一致）即拒绝写入，保留本地内容与明确冲突诊断；重试读取当前版本，仍不
+  一致继续拒绝，只有服务器回到基础版本（如临时写错误）才写入；首次保存与另存为使用目标工程
+  版本；冲突提供“重试同步 / 另存为新工程（保留本地内容）”恢复入口（Liquid Glass 组件）；历史
+  失败不影响工程、修订与撤销。
+- 测试：前端 `agent-save-history.test.ts` 9 项；真实 HTTP + TS Client + useAgentChat
+  `tests/project-history/test_history_conflict_api.py` 5 项（追加消息、清空、普通保存、另存为、
+  磁盘最终内容）；`work/tl-03/history-review.py` 前后结果见交付报告。

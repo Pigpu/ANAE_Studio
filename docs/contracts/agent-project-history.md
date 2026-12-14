@@ -126,7 +126,7 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 | 只读目录/卷不可写 | 工程可正常打开、另存 | 历史不可用 | HISTORY_UNAVAILABLE 提示 + 工程继续；保存工程不受影响 | §5.4 |
 | 无法确认归属 | — | — | 视为无历史 | I3 |
 
-**2.4.1 另存为规则**：先保存工程文件（新路径）；保存成功后，把 Studio 当前内存中的历史 bundle 重绑到新路径（服务端重算 key，重写 `project/path/fileName/graphId/savedAt`）并写入新 key。源工程历史保持原样。写入失败不回滚工程；新工程以“无历史”打开并可重试。之后两边清空/写入完全独立。
+**2.4.1 另存为规则**：先保存工程文件（新路径）；保存成功后，服务端把源 key 的历史复制并重绑到新 key（重算 `project/path/fileName/graphId`，分配新的 `revision`/`writeId`），并在**保存响应**里返回目标工程的历史版本（`history.copied/versionId/revision`）。Studio 随即用这个目标版本以 CAS 写入当前内存中的完整历史（包含尚未落盘的对话、草稿与运行记录），因此 B 包含截至该次保存的全部历史。源工程历史保持原样。写入失败不回滚工程；Studio 明确显示“工程已保存、历史待同步”并提供重试；重试先用 GET 读取目标最新版本并在需要时合并其他窗口记录，再写入。之后两边清空/写入完全独立。
 
 ### 2.5 02b 操作表
 
@@ -214,7 +214,9 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 | `format` | string | 是 | 固定 `"anae-project-history"` |
 | `version` | integer | 是 | 固定 `1` |
 | `project` | object | 是 | §4.3 |
-| `savedAt` | UTC timestamp | 是 | 服务端写入时刻；客户端提供值被忽略 |
+| `savedAt` | UTC timestamp | 是 | 服务端写入时刻，仅用于展示/诊断；**不是新旧依据**。同一秒内重复写入时至少 +1 ms，保证可读时间也单调递增 |
+| `revision` | integer | 否 | 持久化写入版本：旧文件缺失视为 `0`；每次成功写入 +1。服务端赋值，客户端值被忽略 |
+| `writeId` | string\|null | 否 | 每次成功写入必变的 CAS 版本令牌（`^hw-[0-9a-f]{16,40}$`）；旧文件缺失视为 `null`。服务端赋值，客户端值被忽略 |
 | `conversations` | array | 是 | §4.4，≤50 |
 | `runs` | array | 是 | §4.5，≤200 |
 | `drafts` | array | 是 | §4.6，≤50 |
@@ -420,13 +422,17 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 
 前置：session 已保存到某个 path（否则 `HISTORY_UNBOUND`，工程先保存）；请求来自该 session；写入是**整包替换**（PUT 语义）。
 
-1. **重算绑定**：从 session 的 canonical path 与 graphId 重建 `project.key/path/fileName/graphId`；`savedAt` 由服务端在成功时赋值。**绝不信任**客户端提交的绑定字段：客户端伪造的 key/path/graphId 被覆盖（推荐同时对显式不一致返回 `HISTORY_MISMATCH`，绝不按客户端绑定写到别的 key）。
+1. **重算绑定**：从 session 的 canonical path 与 graphId 重建 `project.key/path/fileName/graphId`；`savedAt`、`revision`、`writeId` 由服务端在同一临界区内赋值。**绝不信任**客户端提交的绑定/版本字段：客户端伪造的 key/path/graphId 被覆盖（推荐同时对显式不一致返回 `HISTORY_MISMATCH`，绝不按客户端绑定写到别的 key）。
 2. **校验**：schema + 语义规则 + 限额（含序列化后文件字节数、`draft.code` UTF-8 字节数）。
-3. **新鲜度（CAS）**：若请求带 `expectedSavedAt`，与当前文件 `savedAt` 比较；不等 → `HISTORY_CONFLICT`（409），保留当前文件（§6.2）。
+3. **新鲜度（CAS，同一临界区）**：先取当前文件的 `writeId`/`revision`，比较、生成新版本、校验并原子写全部在同一个受控临界区内完成（进程内锁 + 跨进程 advisory 文件锁），因此两个并发写不可能都通过比较。
+   - 请求带 `expectedVersionId`（新客户端）：与当前 `writeId` 比较；`null` 表示“预期尚无历史”。
+   - 请求只带 `expectedSavedAt`（旧客户端）：`null` 表示“预期尚无历史”，否则必须与当前 `savedAt` 完全相等。
+   - 不相等 → `HISTORY_CONFLICT`（409），保留当前文件（§6.2）。
+   - 两者都不带是服务端显式重绑路径（首次创建、另存为复制、修复损坏历史），Studio 的常规保存流程不得使用。
 4. **目录**：按需创建 `.anae/history/<key>/`；失败 → `HISTORY_UNAVAILABLE`。
 5. **原子写**：同目录临时文件（`.history-*.tmp`）写入 → `flush` + `fsync` → `os.replace` 覆盖目标；任何异常删除临时文件、保留旧文件、返回 `HISTORY_WRITE_FAILED`（与 `anae_sdk/project_io.py::write_text_atomic` 同一模式）。
-6. **savedAt**：服务端写入成功前生成，严格大于该工程上一次 `savedAt`（相等时 +1 ms），用于 §6.2 的新旧判断。
-7. **返回**：`{savedAt, projectKey, path, bytes, counts}` 供 Studio 更新本地状态与下一次 CAS。
+6. **版本生成**：`revision = 当前 revision + 1`（无文件/清空后从 1 开始）；`writeId` 每次新生成，即使时钟被冻结/回拨也必变；`savedAt` 严格大于上一次（相同或更早时 +1 ms）。三者随写入一起持久化，服务重启后从文件恢复。
+7. **返回**：`{savedAt, versionId, revision, projectKey, path, bytes, counts}` 供 Studio 更新本地状态与下一次 CAS。
 
 禁止：写工程文件、写 `.soundgraph`、整目录删除、写另一个 key、用客户端 path 决定目标、把“历史失败”包成工程失败。
 
@@ -438,7 +444,7 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 | `HISTORY_TOO_LARGE` | 413 | 序列化后 >2 MiB 或 `draft.code` >128 KiB | 否（先裁剪/清空） |
 | `HISTORY_UNSUPPORTED_VERSION` | 409 | 客户端提交非 v1 格式 | 否（升级前端） |
 | `HISTORY_MISMATCH` | 409 | 提交的绑定与当前 session 不一致（或读取发现错配时的诊断） | 否（重读/重开） |
-| `HISTORY_CONFLICT` | 409 | `expectedSavedAt` 过期（迟到/陈旧写） | 是（重读后重试） |
+| `HISTORY_CONFLICT` | 409 | `expectedVersionId`/`expectedSavedAt` 过期（迟到、陈旧写、清空后迟到写） | 是（重读/合并后重试） |
 | `HISTORY_UNBOUND` | 409 | 当前工程尚未保存、没有可在磁盘上绑定的路径 | 否（先保存工程） |
 | `HISTORY_UNAVAILABLE` | 503 | 目录/卷不可用或不可写（只读、权限、磁盘挂载） | 是（恢复后重试） |
 | `HISTORY_WRITE_FAILED` | 503 | 原子写失败（磁盘满、fsync/rename 失败） | 是 |
@@ -457,6 +463,8 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 - 服务端单进程、单 worker（anae-http-api.md 部署边界）：同一 canonical 工程 path 一个 `ProjectSession`，`open` 幂等复用；历史写入由 session 串行化。
 - 历史接口按 session 作用域：客户端只能写当前 session；不允许跨 session 写。
 - 两个标签页/两个窗口：同一 canonical path 复用同一 session（或保存时 423 `LOCKED_SCOPE`）；历史写入以 session 为准；陈旧标签页带旧 `expectedSavedAt` → 409，前端必须重读，不得盲目覆盖。
+- 并发写入：`revision`/`writeId` 在同一临界区内比较并生成，同一 `expectedVersionId` 的并发请求只有一个成功，其余 409；成功者写盘，失败者不得覆盖。磁盘校验以最终文件内容为准，不信任响应顺序。
+- 服务重启：版本随文件持久化；重启前读取的旧版本在重启后写入仍返回 409；清空后的旧版本写入同样 409，不得复活已清空历史。
 - 取消：用户取消 run 时写入 cancelled 的 assistant 消息（保留可见部分文本），`run.status=cancelled`；不存推理。
 - 流中断：终态 `failed` + 公开 `errorCode`（如 `STREAM_INTERRUPTED`）。
 - 迟到事件：run/message 只有在 (a) 同一 session 与 graphId 绑定、(b) `conversationId` 仍存在于写入的 bundle 中、(c) 当前文件 `savedAt` 未更新（CAS 通过）时才允许补写；否则丢弃内存中的迟到变更，不回写。清空历史后，旧 pending 写必须因 CAS/绑定失败而被拒绝，**不得复活**。
@@ -464,9 +472,9 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 
 ### 5.6 清空（DELETE）
 
-- 语义：**只**删除当前 session 工程 key 的 `project-history.v1.json`；随后只对**空目录**做 `rmdir`（key 目录、`history/`、`.anae/` 逐层，空才删）。禁止递归删除、禁止通配、禁止按路径/前缀删除、禁止删除工程文件、素材、其他工程的历史。
+- 语义：**只**删除当前 session 工程 key 的 `project-history.v1.json`；随后只对**空目录**做 `rmdir`（key 目录、`history/`、`.anae/` 逐层，空才删）。禁止递归删除、禁止通配、禁止按路径/前缀删除、禁止删除工程文件、素材、其他工程的历史。返回 `{removed, clearedVersionId, clearedRevision, clearedAt}` 供 Studio 丢弃内存版本。
 - 必须由用户显式确认（Studio 对话框）后调用；接口幂等：文件已不存在时返回 `removed: false`，不报错。
-- 清空后重新打开该工程不得复现历史；Studio 必须同时丢弃内存历史缓存与待重试写，后续过期写因 CAS/绑定失败被拒（§6.2）。
+- 清空后重新打开该工程不得复现历史；Studio 必须同时丢弃内存历史缓存与待重试写，后续过期写（带清空前的 `expectedVersionId`/`expectedSavedAt`）因 CAS 失败被拒（§6.2），不得复活。清空后由用户显式发起的首次写入使用 `expectedVersionId: null`。
 - 损坏/超大/未知版本的历史同样允许通过清空移除（用户显式操作），因为读取路径永不删除文件（I5）。
 - 清空不改变工程 `graphId`/修订/文件；不触发历史恢复；不影响其他 key。
 
@@ -488,21 +496,84 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 | 成功 | 失败 | 工程新、历史旧/缺 | 工程视为已保存；提示历史待重试；不清空内存历史 | 下次保存/显式重试；不阻塞打开 |
 | 失败 | 跳过 | 工程与历史都保持旧 | 显示工程保存错误；历史不变 | 用户重试保存 |
 | 历史成功但响应丢失 | — | 历史已更新 | 客户端重读 GET 对齐；整包 PUT 幂等，不产生损坏 | 重读，不盲目重发旧包 |
-| 另存为：工程成功、历史 rebind 失败 | — | 新工程无历史；源历史不变 | 新工程以空历史打开 + 提示可重试 | 再触发另存为/重试历史 |
+| 另存为：工程成功、历史复制/同步失败 | — | 新工程无历史或仅有复制副本；源历史不变 | 明确显示“工程已保存、历史待同步”；新工程路径与目标版本已绑定 | 「重试保存历史」：GET 最新版本并合并后 CAS 写入 |
 | 另存为：历史 rebind 成功、工程响应丢失 | — | 可能两处都有旧/新副本 | 重新 open 新路径确认；不自动删源 | 以服务端返回为准 |
 
 不允许“工程保存失败但历史写成功”，也不允许为了历史一致性回滚已保存工程。
 
-### 6.2 旧修订/迟到写入不得覆盖较新 bundle（02b 规则）
+### 6.2 旧修订/迟到写入不得覆盖较新 bundle（第二轮返修）
 
-1. `savedAt` 是唯一的新旧依据（服务端赋值、严格递增）；`project.graphId` 必须匹配；v1 不存 bundle 级 graphRevision，`draft.baseGraphRevision` 只作解释。若 02b 认为需要一个 bundle 级修订 watermark，只能在 v2 中新增 `project.graphRevision` 并走显式迁移；v1 不得用它裁决新旧，避免把会话内 `definitionRevision` 与持久化 `graphRevision` 混用。
-2. 每次 PUT 必须带上一份成功读/写响应中的 `expectedSavedAt`（Studio 内存持有）。服务端比较：相等才接受；不相等 → 409 `HISTORY_CONFLICT`，保留当前文件。
-3. 无 `expectedSavedAt` 仅允许：该 key 首次创建、或显式清空/另存为后的首次写入。02b 不得用“最后写入者赢”绕开 CAS。
-4. 迟到 run/message 的补写必须基于**最新读取的完整 bundle** 修改后整包 PUT，并携带最新 `expectedSavedAt`；禁止把旧包或部分记录合并进较新文件。
-5. 若同一日志/运行记录出现时间更早的版本（`run.startedAt`/`message.createdAt` 更旧或 run 已存在），丢弃该迟到记录，不覆盖。
-6. graphId 不同 → 409 `HISTORY_MISMATCH`，不写、不合并。
-7. 并发：服务端 session 串行化 + CAS 双保险；跨进程部署不在本契约范围（需要锁实现，见 anae-http-api.md 边界）。
-8. 历史从不回滚工程；M3-11 的检查点恢复必须产生新的工程修订，并作为普通事务提交。
+**根因与修复**：第一版把秒级 `savedAt` 当作唯一新旧依据。同一秒内 `initial → new → stale` 三次写入的 `savedAt` 完全相同，CAS 全部通过，最终磁盘为 stale。第二轮定义持久化写入版本：`revision`（整数、每次 +1）与 `writeId`（每次必变的 CAS 令牌）。二者写入同一 JSON 文件，服务重启后依旧有效；`savedAt` 只保留为可读时间并保证单调（同秒 +1 ms），不再裁决新旧。
+
+1. `revision`/`writeId` 由服务端在同一临界区内生成并持久化；`project.graphId` 必须匹配；v1 不存 bundle 级 graphRevision，`draft.baseGraphRevision` 只作解释。
+2. 每次 PUT 必须带上最近一次成功读/写响应中的 `expectedVersionId`（Studio 内存持有）。服务端比较 `writeId`：相等才接受；不相等 → 409 `HISTORY_CONFLICT`，保留当前文件。旧客户端可继续发送 `expectedSavedAt`，按 §5.2 的兼容规则比较。
+3. 无版本字段仅允许：该 key 首次创建、显式清空后的首次写入、或服务端的另存为复制。Studio 不得用“最后写入者赢”绕开 CAS。
+4. 迟到 run/message 的补写必须基于**最新读取的完整 bundle** 修改后整包 PUT，并携带最新 `expectedVersionId`；禁止把旧包或部分记录合并进较新文件。重试失败的历史同步时，前端先 GET 最新 bundle 并按 id 合并本地未落盘记录，再以最新版本写入。
+5. 清空历史后，旧 `expectedVersionId`/`expectedSavedAt` 的迟到写必须 409 拒绝；不得因文件不存在而当作“首次创建”复活。
+6. 若同一日志/运行记录出现时间更早的版本（`run.startedAt`/`message.createdAt` 更旧或 run 已存在），丢弃该迟到记录，不覆盖。
+7. graphId 不同 → 409 `HISTORY_MISMATCH`，不写、不合并。
+8. 并发：服务端 session 串行化 + 进程内 RLock + 跨进程 advisory 文件锁 + 持久化版本 CAS；同一版本只有一次写成功。跨进程部署仍建议单 writer，但锁与版本语义已可用于多进程。
+9. 历史从不回滚工程；M3-11 的检查点恢复必须产生新的工程修订，并作为普通事务提交。
+
+**兼容性**：`version` 仍为 `1`，新增字段为可选；没有新字段的旧历史文件可正常读取（`revision=0`、`writeId=null`），下一次写入自动升级为新格式。旧客户端只发 `expectedSavedAt` 时继续可用；其陈旧写入因严格递增的 `savedAt`/版本 CAS 被明确拒绝。
+
+### 6.3 普通保存的内容冲突保护（I-010 定向返修）
+
+第二轮修复解决了“同一秒版本相同”的写入冲突，但前端仍可能在检测到服务器版本变化后，
+先读取服务器最新版本作为 CAS 令牌，再用**过时的本地内存内容**整包覆盖。同一 `conversationId`
+不代表内部消息完全相同；历史被清空时把 `expectedVersionId` 置空还会复活已删除内容。现规定：
+
+1. **普通保存使用本地基础版本**：Studio 只持有“加载/上次成功写入该工程历史时”的版本
+   （`historyStatus.versionId`，`null` 表示加载时无历史）。普通保存必须用该版本作为
+   `expectedVersionId`，不得用新读到的服务器版本绕过 CAS。
+2. **服务器已变化即拒绝**：保存响应/读取显示目标工程版本与本地基础版本不一致（包括同一会话
+   追加消息、同 ID 草稿/运行状态变化、其他窗口写入、历史被清空/重建）时，本次历史写入必须
+   拒绝（`sync:false`），不得静默覆盖，也不得复活已清空的数据。
+3. **保留本地内容与诊断**：拒绝时本地内存中的对话、草稿、运行记录保持不动，Studio 显示
+   明确冲突（类型：服务器已修改/已清空/不可读）与恢复入口；推荐恢复方式是“另存为新工程”
+   保留本地内容，而不是覆盖服务器。
+4. **重试同样受保护**：重试先读取服务器当前版本；仍与本地基础版本不一致则继续拒绝并保留
+   诊断；只有服务器回到本地基础版本（例如首次失败是临时写错误）才允许用该版本重写。
+   禁止“读取最新版本后直接覆盖”的重试。
+5. **首次保存/另存为**：目标身份是新的，本地内存历史是该身份的内容来源，使用服务端返回的
+   目标历史版本写入；另存为不得改动源工程历史。若另存为覆盖了一个与本工程无关的已有历史，
+   同样转为冲突拒绝而不是静默替换。
+6. **失败不影响工程**：历史写入失败/冲突只影响历史同步状态，工程文件、修订、撤销栈、声音
+   播放与 `.soundgraph` 独立可用性不变；历史读取仍按 §5.1 容错为空历史。
+7. **覆盖范围**：保护按版本令牌适用于 bundle 内的会话、运行与草稿（不依赖同 ID 内容比较）；
+   完整三方合并与多人协同不在本版范围，显式冲突拒绝与另存为恢复是本版策略。
+
+验收证据：`tests/anae-editor/agent-save-history.test.ts`（追加消息、清空、同 ID 草稿状态、
+重试保护、普通保存、另存为、作用域迟到响应）、`tests/project-history/test_history_conflict_api.py`
+（真实 HTTP + TS Client + useAgentChat 反例与磁盘内容核对）。
+
+### 6.4 同路径保存后的文件指纹衔接（M3-02g / I-013）
+
+工程文件是权威来源；Studio 正常保存会改变工程文件 SHA，而历史绑定里保存的是**上一次写入时**的
+文件 SHA。若把“保存后的 GET mismatch”直接当作外部替换，普通编辑保存会丢失可读历史。规则：
+
+1. **可信保存判定（服务端）**：`POST /projects/{id}/save` 在写工程文件前记录历史绑定（key/path/
+   graphId/`fileSha256`）与保存前文件 SHA；保存后返回
+   `history.previousFileShaMatched` 与 `history.needsRelink`：
+   - 存储 SHA 与保存前 SHA 相同，或两者都属于本 session 已知的可信保存链（打开时的文件 SHA +
+     本 session 每次保存后的 SHA），视为 Studio 内部可信保存；
+   - 保存后的文件 SHA 与存储 SHA 相同则绑定重新有效（`needsRelink=false`）；
+   - 否则 `needsRelink=true`，历史版本**保持不变**，等待 Studio 用本地基础版本写入。
+2. **客户端写回（前端）**：普通保存只能使用本地加载/上次成功写入的历史版本作为
+   `expectedVersionId`；收到 `previousFileShaMatched=true` 时允许用该版本写入 bundle（backend 在
+   写入时重新计算并绑定新的 `fileSha256`），从而同时保留历史内容、新增内容和新指纹。
+   `needsRelink` 失败（如磁盘错误）可通过“重试同步”再次用同一版本写入；服务端版本未变，CAS 仍
+   拒绝并发修改。
+3. **外部替换隔离**：存储 SHA 与保存前 SHA 不一致且不在可信链（`previousFileShaMatched=false`）
+   时，不得自动采纳：保存响应 `state=mismatch`，session 标记 distrust；后续历史 PUT 返回
+   `HISTORY_MISMATCH`（409），直到用户显式清空历史（DELETE 清除 distrust）后重新创建。
+   若保存后的文件 SHA 恰好等于存储 SHA（Studio 保存恢复了同一内容），绑定自然有效，可继续使用。
+4. **不变量**：SHA 校验不删除；版本 CAS 不绕过；首次保存/另存为仍使用目标工程版本；另存为不改
+   源历史。工程文件格式与 SoundGraph 权威来源不变。
+5. **验收证据**：`tests/project-history/test_history_resave_api.py`（同路径编辑保存、连续保存、
+   写失败重试、外部替换、首次保存）、`tests/project-history/test_history_conflict_api.py`（TS
+   Client + useAgentChat 的同路径保存与外部替换）、`tests/anae-editor/agent-save-history.test.ts`
+   （relink、重试、外部替换、连续保存）、浏览器 agent-draft `m3-02g.edit-save-relink`。
 
 ## 7. 合成样例与验收矩阵
 
@@ -649,15 +720,16 @@ def copy_history(source_path: str, target_path: str, graph_id: str) -> dict: ...
 
 | 方法 · 路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /api/anae/v1/projects/{sessionId}/project-history` | — | `200 {ok:true, value:{bundle, status:{state, reason, message, savedAt}}}`；未保存工程 `bundle:null, status.state:"unsaved"`；未知 session → 404 `NOT_FOUND` |
-| `PUT /api/anae/v1/projects/{sessionId}/project-history` | `{bundle: <§4 bundle>, expectedSavedAt?: "<UTC>"}` | `200 {ok:true, value:{savedAt, projectKey, path, bytes, counts:{conversations,runs,drafts}}}` |
-| `DELETE /api/anae/v1/projects/{sessionId}/project-history` | — | `200 {ok:true, value:{removed:boolean}}`（幂等） |
+| `GET /api/anae/v1/projects/{sessionId}/project-history` | — | `200 {ok:true, value:{bundle, status:{state, reason, message, savedAt, versionId, revision}}}`；未保存工程 `bundle` 为空模板、`status.state:"unsaved"`；未知 session → 404 `NOT_FOUND` |
+| `PUT /api/anae/v1/projects/{sessionId}/project-history` | `{bundle: <§4 bundle>, expectedVersionId?: "<writeId>"\|null, expectedSavedAt?: "<UTC>"\|null}`（同一请求二选一；新客户端用 `expectedVersionId`） | `200 {ok:true, value:{savedAt, versionId, revision, projectKey, path, bytes, counts:{conversations,runs,drafts}}}`；冲突 → 409 `HISTORY_CONFLICT` |
+| `DELETE /api/anae/v1/projects/{sessionId}/project-history` | — | `200 {ok:true, value:{removed:boolean, clearedVersionId, clearedRevision, clearedAt}}`（幂等） |
+| `POST /api/anae/v1/projects/{sessionId}/save` | `{path}` | `200 {ok:true, value:{path, bytes, sha256, revision, historyCopied?, historyCopyReason?, history:{state, copied, savedAt, versionId, revision, projectKey}}}`；`history` 给出保存后目标工程的历史版本，供 Studio 立即 CAS 同步 |
 
 服务端规则：
 
 - **只接受当前 session 的工程路径**：请求体/查询串中不出现 path；服务端用 `session.path` 计算 canonical path 与 key。未保存工程（path=null）：GET 返回 unsaved；PUT/DELETE → 409 `HISTORY_UNBOUND`。
 - **重算绑定、忽略伪造**：PUT 内的 `project`/`savedAt` 不参与决策；服务端用 session 的 key/path/fileName/graphId 重写。若客户端显式提交的绑定与当前 session 不一致，推荐返回 409 `HISTORY_MISMATCH` 而不是按客户端绑定写盘（两种做法都不得写到其他 key）。
-- **整包替换 + CAS**：`expectedSavedAt` 语义见 §6.2；缺失时只在首次创建/清空后允许。
+- **整包替换 + CAS**：`expectedVersionId` 语义见 §6.2；缺失时只在首次创建/清空后/另存为复制允许。`expectedSavedAt` 仅为旧客户端兼容保留。
 - **错误映射**：§5.3；`Cache-Control: no-store`；沿用 `{ok:true, value}` / `{ok:false, error:{code,message}}` 信封；历史读取失败不改变工程打开状态。
 - **不需要**写 revision 头（历史不是工程修订）；若服务端已有工程会话，可在响应中附带 `projectKey` 便于客户端诊断，但不得据此放行跨工程写入。
 - 大小限制：路由层先拒 >2 MiB 请求体（`HISTORY_TOO_LARGE`/413），再做 JSON 解析。
@@ -665,8 +737,9 @@ def copy_history(source_path: str, target_path: str, graph_id: str) -> dict: ...
 
 ### 8.3 Studio 接入点（02b）
 
-- `projectStore.ts`：`persistProjectFile()` 成功后触发历史刷新（按顺序，工程优先）；打开/刷新（`openProjectPath`/bootstrap）在拿到 session path 后 GET 历史；未保存工程不调用历史接口。刷新恢复只持久化“已保存工程路径”并重新 open（见 §2.5），未保存工程刷新保持空白，该回归测试必须保留。
-- `saveProjectAs`：工程保存成功后，用内存中的 bundle 重绑并 PUT 到新身份；源历史不动；失败提示可重试，不回滚工程。
+- `projectStore.ts`：`persistProjectFile()` 把保存响应连同回调交给 `StudioShell` 并 **await** 历史同步，历史同步完成后保存动作才结束；打开/刷新（`openProjectPath`/bootstrap）在拿到 session path 后 GET 历史；未保存工程不调用历史接口。刷新恢复只持久化“已保存工程路径”并重新 open（见 §2.5），未保存工程刷新保持空白，该回归测试必须保留。
+- `saveProjectAs`：工程保存成功后，`StudioShell` 用响应里的目标历史版本把内存 bundle（含未落盘对话/草稿/运行记录）CAS 写入新身份；源历史不动；失败时明确提示可重试，不回滚工程。首次保存同样把 `project.path` 绑定到真实路径，保证重试入口可用。
+- 重试：`retryProjectHistory()` 先 GET 最新版本，按 id 合并其他窗口写入的对话/运行/草稿，再以最新版本 CAS 写入；禁止把版本置空后盲目重发。
 - `useAgentChat.ts`：把会话状态与工程绑定；读取历史只恢复“回看数据”，不自动播放/执行/发请求；新对话保留旧会话数组且首条请求不带旧上下文；删除/忽略旧 `anae.agentConversationId` 指针的跨工程复用（M3-01 已有一次性清理，02b 需保证不再用它恢复历史）。
 - 清空：确认对话框 → DELETE → 清空本地历史缓存；失败提示，不假装成功。
 - 错误提示：区分“历史不可用（工程正常）”与“工程保存失败”；历史待重试状态可见（例如保存按钮旁的可重试提示）。

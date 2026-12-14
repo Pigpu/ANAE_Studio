@@ -387,6 +387,30 @@ export interface SaveResult {
   readonly sha256: string;
   readonly revision: Revision;
   readonly diagnostics?: unknown;
+  /** M3-02b-2: whether a save-as copied the creative history, and the target
+   * identity's current history version. Studio uses this to address the new
+   * project's history with CAS instead of reusing the source project's version. */
+  readonly historyCopied?: boolean;
+  readonly historyCopyReason?: string | null;
+  readonly history?: ProjectSaveHistoryInfo;
+}
+
+/** History version reported by `POST /projects/{sid}/save`. */
+export interface ProjectSaveHistoryInfo {
+  readonly state: "ok" | "missing" | "invalid" | "mismatch" | string;
+  readonly copied: boolean;
+  readonly savedAt: string | null;
+  readonly versionId: string | null;
+  readonly revision: number;
+  readonly projectKey: string | null;
+  /** M3-02g: the stored history SHA matched the pre-save project file SHA,
+   * i.e. this project write is a trusted Studio save rather than an external
+   * replacement. Omitted by older backends. */
+  readonly previousFileShaMatched?: boolean;
+  /** The saved project file's fingerprint now differs from the stored history
+   * binding; the next history write relinks it without changing the CAS token. */
+  readonly needsRelink?: boolean;
+  readonly fileSha256?: string | null;
 }
 
 /** JSON projection returned by `POST /projects/{sid}/render/metadata`. */
@@ -780,6 +804,8 @@ export interface ProjectHistoryDraft {
   readonly provider?: string | null;
   readonly usage?: Readonly<Record<string, number | null>> | null;
   readonly latencyMs?: number | null;
+  /** M3-03: real execution summary persisted with the draft. */
+  readonly execution?: AgentDraftExecution | null;
 }
 
 /** The persisted creative history of one project (`.anae/history/...`). */
@@ -795,6 +821,10 @@ export interface ProjectHistoryBundle {
     readonly fileSha256?: string | null;
   };
   readonly savedAt: string;
+  /** Persisted write version (additive to v1; absent in histories written by
+   * the first M3-02b build and in client-built bundles). */
+  readonly revision?: number;
+  readonly writeId?: string | null;
   readonly conversations: readonly ProjectHistoryConversation[];
   readonly runs: readonly ProjectHistoryRunSummary[];
   readonly drafts: readonly ProjectHistoryDraft[];
@@ -805,6 +835,10 @@ export interface ProjectHistoryStatus {
   readonly state: "ok" | "missing" | "invalid" | "mismatch" | "unsaved";
   readonly message: string;
   readonly savedAt: string | null;
+  /** Opaque version changed by every accepted write; CAS token. */
+  readonly versionId?: string | null;
+  /** Monotonic per-project history revision. */
+  readonly revision?: number;
 }
 
 export interface ProjectHistorySnapshot {
@@ -812,8 +846,20 @@ export interface ProjectHistorySnapshot {
   readonly status: ProjectHistoryStatus;
 }
 
+/** CAS expectation for a history write.
+ *
+ * `expectedVersionId` is the authoritative persisted write version (use `null`
+ * to expect no history). `expectedSavedAt` is the legacy token kept for old
+ * clients; new code must send `expectedVersionId`. */
+export interface ProjectHistoryExpectation {
+  readonly expectedVersionId?: string | null;
+  readonly expectedSavedAt?: string | null;
+}
+
 export interface ProjectHistorySaved {
   readonly savedAt: string;
+  readonly versionId?: string;
+  readonly revision?: number;
   readonly path: string;
   readonly projectKey: string;
   readonly bytes: number;
@@ -863,6 +909,64 @@ export interface AgentSoundDraft {
   readonly latencyMs: number | null;
   readonly createdAt: string;
   readonly status: "created" | "applied" | "discarded" | "expired";
+  /** M3-03: real execution record (isolation, attempts, repair, resources). */
+  readonly execution?: AgentDraftExecution | null;
+  readonly diagnostics?: readonly Readonly<Record<string, unknown>>[];
+}
+
+/** One model/validation/execution attempt inside a draft task (M3-03). */
+export interface AgentDraftAttempt {
+  readonly attempt: number;
+  readonly repair: boolean;
+  readonly outcome: "accepted" | "rejected" | string;
+  readonly stage?: string;
+  readonly diagnostics?: readonly Readonly<Record<string, unknown>>[];
+  readonly resources?: AgentDraftResources;
+  readonly durationMs?: number;
+  readonly stopReason?: string;
+}
+
+export interface AgentDraftIsolation {
+  readonly mode: "appcontainer" | "job_limited" | "unavailable" | string;
+  readonly verified: boolean;
+  readonly warnings?: readonly string[];
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+export interface AgentDraftRepair {
+  readonly budget: number;
+  readonly used: number;
+  readonly stopReason: string;
+}
+
+export interface AgentDraftResources {
+  readonly wallMs: number;
+  readonly cpuMs: number;
+  readonly peakMemoryBytes: number;
+  readonly outputBytes: number;
+}
+
+/** The real execution record attached to a sound draft (M3-03). */
+export interface AgentDraftExecution {
+  readonly status?: "ok" | "failed" | string;
+  readonly taskId?: string;
+  readonly mode: string;
+  readonly isolation: AgentDraftIsolation;
+  readonly hostVerified?: boolean;
+  readonly graphId?: string | null;
+  readonly baseGraphRevision?: number | null;
+  readonly baseDefinitionRevision?: number | null;
+  readonly attempts?: readonly AgentDraftAttempt[];
+  readonly repair?: AgentDraftRepair;
+  readonly resources?: AgentDraftResources;
+  readonly startedAt?: string;
+  readonly finishedAt?: string;
+  readonly durationMs?: number;
+  readonly stopReason?: string;
+  readonly codeSha256?: string | null;
+  readonly graphSha256?: string | null;
+  readonly modelCalls?: number;
+  readonly isolationVerified?: boolean;
 }
 
 export interface AgentDraftTaskStart {
@@ -880,6 +984,11 @@ export interface AgentDraftTaskEvent {
     | "model.completed"
     | "validation.started"
     | "validation.failed"
+    | "repair.started"
+    | "repair.completed"
+    | "execution.started"
+    | "execution.completed"
+    | "execution.failed"
     | "draft.building"
     | "draft.created"
     | "draft.completed"
@@ -1120,7 +1229,7 @@ export interface AneApiClient {
 
   projectHistory(sessionId: string): Promise<ProjectHistorySnapshot>;
   saveProjectHistory(sessionId: string, bundle: ProjectHistoryBundle,
-                     expectedSavedAt?: string | null): Promise<ProjectHistorySaved>;
+                     expected?: ProjectHistoryExpectation): Promise<ProjectHistorySaved>;
   clearProjectHistory(sessionId: string): Promise<{ readonly removed: boolean }>;
   importAgentConversation(payload: {
     readonly id?: string;
@@ -1159,6 +1268,11 @@ export interface AneApiClient {
   cancelSoundDraftTask(sessionId: string, taskId: string): Promise<{ readonly taskId: string; readonly cancelled: boolean }>;
   applySoundDraft(sessionId: string, draftId: string,
                   request?: { readonly expectedGraphRevision?: number }): Promise<AgentDraftApplied>;
+  /** Render an unapplied draft with the native engine (no project change). */
+  previewSoundDraft(sessionId: string, draftId: string,
+                    options?: { readonly durationSeconds?: number;
+                                readonly sampleRate?: number;
+                                readonly channels?: number }): Promise<RenderedWav>;
   discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }>;
 }
 
@@ -1823,10 +1937,17 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
 
     async saveProjectHistory(sessionId: string,
                              bundle: ProjectHistoryBundle,
-                             expectedSavedAt?: string | null): Promise<ProjectHistorySaved> {
+                             expected: ProjectHistoryExpectation = {}): Promise<ProjectHistorySaved> {
+      const body: Record<string, unknown> = { bundle };
+      if (expected.expectedVersionId !== undefined) {
+        body["expectedVersionId"] = expected.expectedVersionId;
+      }
+      if (expected.expectedSavedAt !== undefined) {
+        body["expectedSavedAt"] = expected.expectedSavedAt;
+      }
       const value = expectRecord(await requestValue<unknown>(
         `/projects/${encodeURIComponent(sessionId)}/project-history`,
-        { method: "PUT", body: { bundle, expectedSavedAt: expectedSavedAt ?? null } }),
+        { method: "PUT", body }),
         "saveProjectHistory");
       return value as unknown as ProjectHistorySaved;
     },
@@ -1967,6 +2088,19 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
         `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}/apply`,
         { method: "POST", body: request }), "applySoundDraft");
       return value as unknown as AgentDraftApplied;
+    },
+
+    async previewSoundDraft(sessionId: string, draftId: string,
+                            options: { readonly durationSeconds?: number;
+                                       readonly sampleRate?: number;
+                                       readonly channels?: number } = {}): Promise<RenderedWav> {
+      const body: Record<string, unknown> = {};
+      if (options.durationSeconds !== undefined) body["durationSeconds"] = options.durationSeconds;
+      if (options.sampleRate !== undefined) body["sampleRate"] = options.sampleRate;
+      if (options.channels !== undefined) body["channels"] = options.channels;
+      return requestWav(
+        `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}/preview`,
+        body);
     },
 
     async discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }> {

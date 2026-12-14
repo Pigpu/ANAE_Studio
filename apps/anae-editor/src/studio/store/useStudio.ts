@@ -5,6 +5,7 @@ import {
   type ModuleDefinition,
   type NodeInstance,
   type ParameterDefinition,
+  type SaveResult,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import { formatModuleDisplayName, translate, type Locale, type MessageKey } from "../../i18n/index.ts";
 import { createBrowserAudioHost } from "./previewController.ts";
@@ -67,7 +68,7 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
 }
 
 export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?: {
-  readonly onProjectSaved?: (path: string) => void | Promise<void>;
+  readonly onProjectSaved?: (path: string, saved: SaveResult) => void | Promise<void>;
   readonly onProjectOpened?: (path: string) => void;
 }) {
   const apiBase = resolveApiBase();

@@ -4204,7 +4204,7 @@ async function scenarioHistoryUi(cdp, context) {
 async function startFakeProviderServer() {
   const state = {
     scenario: "fast", delay: 8, reasoning: false,
-    draftContent: null, routeContent: null, requests: [],
+    draftContent: null, routeContent: null, requests: [], draftSequence: [],
   };
   const server = createServer((req, res) => {
     let raw = "";
@@ -4242,7 +4242,9 @@ async function startFakeProviderServer() {
         const isRouter = systemText.includes("调度器");
         const content = isRouter
           ? (state.routeContent ?? '{"action":"chat","reason":"default chat"}')
-          : (state.draftContent ?? "OK");
+          : (state.draftSequence.length > 0
+            ? state.draftSequence.shift()
+            : (state.draftContent ?? "OK"));
         res.writeHead(200, { "content-type": "application/json", "connection": "close" });
         res.end(JSON.stringify({
           model: "fake-chat",
@@ -4944,14 +4946,51 @@ async function scenarioAgentDraft(cdp, context) {
         if (!(code ?? "").includes("duration=0.012") || !(code ?? "").includes("frequency=1900")) {
           throw new Error("generated code missing metal design: " + code);
         }
-        const events = await evaluate(cdp, 'document.querySelectorAll(".draft-card .draft-events li").length');
-        if (events < 3) throw new Error("draft events missing: " + events);
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        if (stages.length < 4) throw new Error("execution timeline missing: " + JSON.stringify(stages));
+        if (!stages.some((item) => item.startsWith("context:done"))) throw new Error("context stage not done: " + JSON.stringify(stages));
+        if (!stages.some((item) => item.startsWith("validation:done") || item.startsWith("validation:active"))) {
+          throw new Error("validation stage missing: " + JSON.stringify(stages));
+        }
+        if (!stages.some((item) => item.startsWith("execution:done"))) throw new Error("execution stage not done: " + JSON.stringify(stages));
+        const isolation = await evaluate(cdp, '(document.querySelector(".draft-card .exec-badge")?.dataset.isolation ?? null)');
+        if (isolation !== "appcontainer") throw new Error("isolation mode is not the verified appcontainer: " + isolation);
+        const verified = await evaluate(cdp, '(document.querySelector(".draft-card .exec-badge")?.dataset.verified ?? null)');
+        if (verified !== "true") throw new Error("isolation is not verified: " + verified);
+        const execText = await textOf(".draft-card .draft-execution");
+        if (!(execText ?? "").includes("宿主已复核")) throw new Error("host revalidation missing: " + execText);
+        if (await evaluate(cdp, 'document.querySelector(".draft-card [data-action=preview]") === null')) {
+          throw new Error("draft preview action missing");
+        }
         const diff = await textOf(".draft-card .draft-diff");
         if (!(diff ?? "").includes("hit-burst") || !(diff ?? "").includes("metal-high")) {
           throw new Error("diff missing added nodes: " + diff);
         }
         await screenshotNamed(cdp, shotsDir, "agent-30-draft");
-        return "draft with 19 operations, readable Python and " + events + " real execution steps";
+        return "draft with 19 operations, readable Python and stages: " + stages.join(", ");
+      });
+
+    await rec.run(group, "m3-03.preview-before-apply",
+      "An unapplied draft previews through the native engine without touching the project", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        const beforeGraph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph.nodes.length)");
+        await evaluate(cdp, 'document.querySelector(".draft-card [data-action=preview]").click()');
+        await waitFor(cdp, 'document.querySelector(".draft-card audio[data-draft-preview]") !== null',
+          { timeout: 30_000 });
+        const src = await evaluate(cdp,
+          'document.querySelector(".draft-card audio[data-draft-preview]").getAttribute("src")');
+        if (!String(src).startsWith("blob:")) throw new Error("preview did not produce an audio blob: " + src);
+        const after = await evaluate(cdp, "window.__migrationState.revision");
+        const afterGraph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph.nodes.length)");
+        if (after !== before || afterGraph !== beforeGraph) {
+          throw new Error("preview changed the project: " + before + "->" + after);
+        }
+        await evaluate(cdp, 'document.querySelector(".draft-card [data-action=clear-preview]").click()');
+        await screenshotNamed(cdp, shotsDir, "agent-30-preview");
+        return "draft WAV previewed locally; revision stayed " + before;
       });
 
     await rec.run(group, "m3-02.draft-apply",
@@ -5024,6 +5063,49 @@ async function scenarioAgentDraft(cdp, context) {
           + " peak=" + metrics.peak + " deterministic=" + metrics.same;
       });
 
+    await rec.run(group, "m3-03.auto-repair",
+      "An out-of-range parameter is fixed by one bounded repair model call", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        fake.state.draftSequence = [
+          JSON.stringify({ summary: "错误参数", operations: [
+            { type: "node.add", node: { id: "auto-bad", moduleId: "anae.modal-resonator",
+              moduleVersion: "0.1.0", layerId: "main", parameters: { frequency: 9000 } } },
+            { type: "output.set", output: { nodeId: "auto-bad", portId: "audioOut" } } ] }),
+          JSON.stringify({
+            summary: "自动修正后的金属碰撞（独立节点）",
+            operations: [
+              { type: "node.add", node: { id: "auto-ok-burst", moduleId: "anae.noise-burst",
+                moduleVersion: "0.1.0", layerId: "main", parameters: { duration: 0.014 } } },
+              { type: "node.add", node: { id: "auto-ok-metal",
+                moduleId: "anae.modal-resonator", moduleVersion: "0.1.0", layerId: "main",
+                parameters: { frequency: 1800, decay: 0.4, gain: 0.7 } } },
+              { type: "connection.add", connection: { id: "auto-ok-wire",
+                from: { nodeId: "auto-ok-burst", portId: "audioOut" },
+                to: { nodeId: "auto-ok-metal", portId: "audioIn" } } },
+              { type: "output.set", output: { nodeId: "auto-ok-metal",
+                                              portId: "audioOut" } },
+            ],
+          }),
+        ];
+        const requestsBefore = fake.chatRequests().length;
+        await typeInto(cdp, ".capsule-input",
+          "再做一个金属碰撞，共鸣频率要在范围内。", { enter: true });
+        await waitFor(cdp, 'document.querySelector(".draft-card:not(.applied)") !== null',
+          { timeout: 45_000 });
+        const calls = fake.chatRequests().length - requestsBefore;
+        const last = fake.chatRequests().at(-1);
+        const prompt = JSON.stringify(last?.body ?? {});
+        if (!prompt.includes("OUT_OF_RANGE") || !prompt.includes("2000")) {
+          throw new Error("repair prompt did not carry the real range diagnostic: " + prompt.slice(0, 400));
+        }
+        const execText = await textOf(".draft-card:not(.applied) .draft-execution");
+        if (!(execText ?? "").includes("自动修正")) throw new Error("repair record not shown: " + execText);
+        if ((await evaluate(cdp, "window.__migrationState.revision")) !== before) {
+          throw new Error("auto-repair changed the project before apply");
+        }
+        return "chat completions=" + calls + "; repair prompt carried OUT_OF_RANGE/2000; project unchanged";
+      });
+
     await rec.run(group, "m3-02.invalid-and-regenerate",
       "A rejected draft shows node, value and range, and can be repaired", async () => {
         const before = await evaluate(cdp, "window.__migrationState.revision");
@@ -5067,7 +5149,7 @@ async function scenarioAgentDraft(cdp, context) {
         });
         await clickText(cdp, ".draft-error-card .mini-btn.primary", "修正并重新生成");
         try {
-          await waitFor(cdp, 'document.querySelector(".draft-card") !== null', { timeout: 25_000 });
+          await waitFor(cdp, 'document.querySelector(".draft-card:not(.applied)") !== null', { timeout: 25_000 });
         } catch (error) {
           const panel = await textOf(".thinking-stream");
           throw new Error(error.message + " status=" + (await readStatus(cdp))
@@ -5109,10 +5191,100 @@ async function scenarioAgentDraft(cdp, context) {
         if (snapshot.status.state !== "ok") throw new Error("history not saved: " + JSON.stringify(snapshot.status));
         if (snapshot.bundle.conversations.length < 1) throw new Error("history has no conversation");
         if (snapshot.bundle.drafts.length < 1) throw new Error("history has no draft record");
+        if (!snapshot.bundle.drafts.some((draft) => draft.execution
+            && draft.execution.hostVerified === true)) {
+          throw new Error("history draft lost the M3-03 execution record");
+        }
         if (snapshot.bundle.conversations[0].messages.some((message) => message.reasoning)) {
           throw new Error("history persisted hidden reasoning");
         }
         return "history saved beside the project with " + snapshot.bundle.drafts.length + " draft record(s)";
+      });
+
+    await rec.run(group, "m3-02g.edit-save-relink",
+      "Editing a saved project and saving the same path keeps its creative history", async () => {
+        const before = await evaluate(cdp, "window.__migrationState.revision");
+        const edited = await evaluate(cdp, `(async () => {
+          const result = await window.__migrationClient.applyCommand(
+            window.__migrationState.sessionId, {
+              operations: [{ type: 'node.add', node: { id: 'relink-node',
+                moduleId: 'anae.sine', moduleVersion: '0.1.0', layerId: 'main',
+                parameters: { frequency: 440 } } }],
+              commandId: 'browser-relink-command',
+              expectedRevision: window.__migrationState.revision,
+              recordHistory: true,
+            });
+          return result.revision?.graphRevision ?? null;
+        })()`);
+        // The harness state mirrors the Studio store, so save through the
+        // production save flow (it also syncs the creative history).
+        await evaluate(cdp, "window.__studioSaveProject(window.__migrationState.projectPath)");
+        await waitFor(cdp, `window.__migrationState.revision > ${before}
+          && window.__migrationState.busy === false`, { timeout: 30_000 });
+        const snapshot = await evaluate(cdp, `(async () => {
+          const sid = window.__migrationState.sessionId;
+          for (let i = 0; i < 100; i += 1) {
+            const value = await window.__migrationClient.projectHistory(sid);
+            if (value.status.state === "ok") return value;
+            await new Promise((done) => setTimeout(done, 100));
+          }
+          return null;
+        })()`);
+        if (snapshot === null) {
+          throw new Error("history is not readable after a same-path save: "
+            + (await readStatus(cdp)));
+        }
+        if (snapshot.bundle.conversations.length < 1) {
+          throw new Error("history lost its conversations after relinking the file SHA");
+        }
+        if (!snapshot.bundle.drafts.some((draft) =>
+            Array.isArray(draft.operations) && draft.operations.length === 19)) {
+          throw new Error("history lost the metal draft after relinking the file SHA");
+        }
+        const graph = await evaluate(cdp,
+          "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph)");
+        if (!graph.nodes.some((node) => node.id === "relink-node")) {
+          throw new Error("the edit was not applied before the same-path save");
+        }
+        await screenshotNamed(cdp, shotsDir, "agent-34-relink");
+        return "same-path save relinked history; graph revision " + before
+          + " -> " + edited + "; conversations=" + snapshot.bundle.conversations.length;
+      });
+
+    await rec.run(group, "m3-02.save-as-history-sync",
+      "Save-as syncs the latest history to B and keeps A intact", async () => {
+        const copyFile = "metal-copy-" + Date.now() + ".soundgraph";
+        const readHistory = `(async () => {
+          const sid = window.__migrationState.sessionId;
+          for (let i = 0; i < 100; i += 1) {
+            const value = await window.__migrationClient.projectHistory(sid);
+            if (value.status.state === "ok") return value;
+            await new Promise((done) => setTimeout(done, 100));
+          }
+          return null;
+        })()`;
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(copyFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(copyFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const copied = await evaluate(cdp, readHistory);
+        if (copied === null) throw new Error("save-as did not sync the target history");
+        if (copied.bundle.conversations.length < 1) throw new Error("copied history has no conversation");
+        const copiedDraft = copied.bundle.drafts.find((draft) =>
+          Array.isArray(draft.operations) && draft.operations.length === 19);
+        if (copiedDraft === undefined) throw new Error("save-as history lost the 19-operation draft");
+        if (copiedDraft.execution === undefined || copiedDraft.execution.hostVerified !== true) {
+          throw new Error("copied draft lost its execution record");
+        }
+        await evaluate(cdp, `window.__studioOpenProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp, `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const original = await evaluate(cdp, readHistory);
+        if (original === null || original.bundle.conversations.length < 1) {
+          throw new Error("source project history was lost after save-as");
+        }
+        return "B synced with " + copied.bundle.conversations.length + " conversation(s) and the 19-op draft; A still reads";
       });
 
     await rec.run(group, "m3-02.reload-restore",

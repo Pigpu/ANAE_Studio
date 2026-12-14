@@ -29,7 +29,20 @@
     },
     "savedAt": {
       "$ref": "#/$defs/utcTimestamp",
-      "description": "Server-assigned write time. Used with project.graphId for freshness; not trusted from the client."
+      "description": "Server-assigned human-readable write time. Strictly increasing across writes (at least +1 ms when the wall clock repeats), but freshness is decided by revision/writeId, never by this field. Not trusted from the client."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Persisted write version for this project's history: 0 for a history file written before this field existed, then +1 for every accepted write. Server-assigned; clients never choose it."
+    },
+    "writeId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^hw-[0-9a-f]{16,40}$",
+      "description": "Opaque identifier that changes on every accepted write (CAS token). null only for legacy histories written before this field existed. Server-assigned; clients echo it back as expectedVersionId."
     },
     "conversations": {
       "type": "array",
@@ -471,6 +484,13 @@
           "items": {
             "$ref": "#/$defs/diagnostic"
           }
+        },
+        "execution": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "M3-03 optional execution summary (isolation mode, repair attempts, resources, stop reason). Additive to v1: histories written before M3-03 omit it, and the writer bounds it to 64 KiB with a top-level key whitelist and a credential-key scan. It never contains source code, prompts, reasoning, credentials or raw logs."
         }
       }
     }

@@ -244,3 +244,15 @@ Tech Leader 复验不通过，本轮针对已复现问题集中返修，未启�
 - 验证：`tests/anae-editor/markdown.test.ts` 7 项通过（含 XSS、链接协议、流式未闭合）；
   浏览器 agent 场景新增 `agent.markdown`，从流式片段中实际渲染出 `<strong>`、`<code>`、
   `<li>`，通过。
+
+## 11. 第二轮返修（2026-12-14）
+
+统一交付报告见 [M3-02 第二轮返修与 M3-03 Script Execution](m3-03-script-execution.md) §2。
+
+- P0 同秒旧历史覆盖：根因是秒级 `savedAt` 当版本；已改为持久化 `revision`/`writeId`，CAS/校验/原子写同一
+  临界区，`savedAt` 仅展示且严格递增；旧文件/旧客户端兼容。固定时钟反例、并发、重启、清空后迟到写、
+  真实 HTTP 409 与磁盘核对见 `tests/project-history/test_history_versions.py`。
+- P1 另存为历史同步：保存响应携带目标历史版本；Studio 先绑定真实路径与目标版本再 CAS 写入完整内存历史
+  （含未落盘对话/草稿/运行记录），保存等待历史完成；失败区分两种结果并可合并重试；A 历史不变。
+  见 `tests/anae-editor/agent-save-history.test.ts`、真实 HTTP 用例、浏览器 `m3-02.save-as-history-sync`。
+- 读数：Python 911 运行（909 通过、2 跳过）；Node 817；agent-draft 浏览器 12/12。未提交、未推送。

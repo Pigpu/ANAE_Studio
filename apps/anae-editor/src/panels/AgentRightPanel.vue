@@ -9,6 +9,7 @@
  */
 import { computed, nextTick, ref, watch } from "vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
+import LiquidActionButton from "../fx/glass/LiquidActionButton.vue";
 import type { MessageKey } from "../i18n/index.ts";
 import { agentErrorKey } from "../studio/agent/error-keys.ts";
 import {
@@ -32,6 +33,8 @@ const props = defineProps<{
   maxTabWidth?: number;
   agent: AgentChat;
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
+  /** Open the Studio save-as dialog so local content survives a conflict. */
+  onSaveAs?: () => void;
 }>();
 
 const emit = defineEmits<{
@@ -157,22 +160,24 @@ function applyDraft(): void {
 function discardDraft(): void {
   void props.agent.discardSoundDraft();
 }
-const draftStages = [
-  "agent.draftStageContext",
-  "agent.draftStageModel",
-  "agent.draftStageValidation",
-  "agent.draftStageBuilding",
-] as const;
+function previewDraft(): void {
+  void props.agent.previewSoundDraft();
+}
+function clearDraftPreview(): void {
+  props.agent.clearDraftPreview();
+}
+const draftStageLabels = {
+  context: "agent.draftStageContext",
+  model: "agent.draftStageModel",
+  validation: "agent.draftStageValidation",
+  repair: "agent.draftStageRepair",
+  execution: "agent.draftStageExecution",
+  building: "agent.draftStageBuilding",
+} as const;
+const draftStages = computed(() => props.agent.draftStages.value);
+const draftStageDetail = computed(() => props.agent.draftStages.value
+  .reduce((total, stage) => total + (stage.status === "failed" ? 1 : 0), 0));
 const draftElapsed = computed(() => Math.max(0, props.agent.draftElapsed.value));
-const draftStageIndex = computed(() => {
-  const phase = props.agent.draftTaskPhase.value;
-  if (phase === "starting") return 0;
-  if (phase === "context") return 0;
-  if (phase === "model") return 1;
-  if (phase === "validation") return 2;
-  if (phase === "building") return 3;
-  return 3;
-});
 const draftDiagnostics = computed(() =>
   (props.agent.draftError.value?.diagnostics ?? []).filter(
     (item): item is Readonly<Record<string, unknown>> & {
@@ -192,8 +197,15 @@ function regenerateDraft(): void {
   void props.agent.regenerateDraft();
 }
 function retryHistory(): void {
-  const path = props.agent.project.value?.path;
-  if (path) void props.agent.saveProjectHistory(path);
+  // Reads the current server version and merges other windows' records before
+  // writing; a retry never blind-overwrites a newer history (M3-02b-2).
+  void props.agent.retryProjectHistory();
+}
+function saveAsAfterConflict(): void {
+  props.onSaveAs?.();
+}
+function retryHistoryAction(): void {
+  retryHistory();
 }
 </script>
 
@@ -263,6 +275,28 @@ function retryHistory(): void {
           <p v-else-if="historyState === 'invalid'" class="history-error">{{ t("agent.historyCorrupt") }}</p>
         </div>
 
+        <div v-if="agent.historyConflict.value" class="history-conflict-card" role="alert"
+             data-history-conflict>
+          <strong>{{ t("agent.historyConflictTitle") }}</strong>
+          <p class="history-conflict-text">{{ agent.historyConflict.value.message }}</p>
+          <div class="history-conflict-actions">
+            <LiquidActionButton
+              :label="t('agent.historyConflictRetry')"
+              compact
+              :disabled="agent.historySaving.value"
+              data-history-conflict-retry
+              @click="retryHistoryAction"
+            />
+            <LiquidActionButton
+              v-if="props.onSaveAs"
+              :label="t('agent.historyConflictSaveAs')"
+              compact
+              data-history-conflict-save-as
+              @click="saveAsAfterConflict"
+            />
+          </div>
+        </div>
+
         <div v-if="!configured && settingsReady" class="config-banner" role="status">
           <strong>{{ t("agent.notConfiguredTitle") }}</strong>
           <p>{{ t("agent.notConfiguredHint") }}</p>
@@ -310,11 +344,17 @@ function retryHistory(): void {
             </button>
           </div>
           <ol class="draft-stages">
-            <li v-for="(stage, index) in draftStages" :key="stage"
-                :class="{ lit: index <= draftStageIndex, current: index === draftStageIndex }">
-              {{ t(stage) }}
+            <li v-for="stage in draftStages" :key="stage.id"
+                :class="[`stage-${stage.status}`]"
+                :data-stage="stage.id" :data-status="stage.status">
+              <span>{{ t(draftStageLabels[stage.id]) }}</span>
+              <small v-if="stage.durationMs !== null">{{ stage.durationMs }} ms</small>
+              <small v-for="detail in stage.detail" :key="detail" class="stage-detail">{{ detail }}</small>
             </li>
           </ol>
+          <p v-if="draftStageDetail > 0" class="draft-current">
+            {{ t("agent.draftStageFailedHint") }}
+          </p>
           <p class="draft-current">
             {{ agent.draftTaskLabel.value || t("agent.draftGenerating") }}
           </p>
@@ -351,11 +391,17 @@ function retryHistory(): void {
         <div v-if="agent.soundDraft.value" class="draft-wrap">
           <AgentDraftCard
             :draft="agent.soundDraft.value"
-            :events="agent.draftEvents.value"
+            :stages="agent.draftStages.value"
+            :diagnostics="(agent.soundDraft.value?.diagnostics ?? agent.draftError.value?.diagnostics ?? []) as readonly Readonly<Record<string, unknown>>[]"
+            :preview-url="agent.draftPreviewUrl.value"
+            :preview-loading="agent.draftPreviewLoading.value"
+            :preview-error="agent.draftPreviewError.value"
             :busy="agent.drafting.value"
             :t="t"
             @apply="applyDraft"
             @discard="discardDraft"
+            @preview="previewDraft"
+            @clear-preview="clearDraftPreview"
           />
         </div>
 
@@ -812,6 +858,36 @@ function retryHistory(): void {
   background: var(--anae-glass-pill-active);
 }
 
+.history-conflict-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 8px;
+  border-radius: var(--anae-radius-md);
+  border: 1px solid color-mix(in srgb, var(--anae-accent-danger) 45%, transparent);
+  background: color-mix(in srgb, var(--anae-accent-danger) 8%, var(--anae-glass-pill-active));
+  box-shadow: var(--anae-glass-rim-top);
+}
+
+.history-conflict-card strong {
+  font-size: 11px;
+  color: var(--anae-accent-danger);
+}
+
+.history-conflict-text {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.55;
+  color: var(--anae-text-secondary);
+}
+
+.history-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .history-empty,
 .history-error {
   margin: 0;
@@ -863,10 +939,17 @@ function retryHistory(): void {
 .draft-progress-head { display: flex; align-items: center; gap: 8px; }
 .draft-elapsed { margin-inline-start: auto; font-family: var(--anae-font-mono); font-size: 10px; color: var(--anae-text-muted); }
 .draft-stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 0; font-size: 9.5px; color: var(--anae-text-muted); }
+.draft-stages li { display: inline-flex; align-items: baseline; gap: 4px; }
 .draft-stages li::before { content: "○ "; }
-.draft-stages li.lit { color: var(--anae-accent-primary); }
-.draft-stages li.lit::before { content: "● "; }
-.draft-stages li.current { font-weight: 600; }
+.draft-stages li.stage-active { color: var(--anae-accent-primary); font-weight: 600; }
+.draft-stages li.stage-active::before { content: "◐ "; }
+.draft-stages li.stage-done { color: var(--anae-accent-play); }
+.draft-stages li.stage-done::before { content: "● "; }
+.draft-stages li.stage-failed { color: var(--anae-accent-danger); }
+.draft-stages li.stage-failed::before { content: "✕ "; }
+.draft-stages li.stage-skipped { opacity: 0.6; }
+.draft-stages li small { color: var(--anae-text-muted); font-size: 9px; }
+.draft-stages .stage-detail { flex-basis: 100%; }
 .draft-current { margin: 0; font-size: 10px; color: var(--anae-text-secondary); }
 .draft-error-card > p { margin: 0; font-size: 10.5px; line-height: 1.5; color: var(--anae-text-secondary); }
 .draft-diagnostics { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }

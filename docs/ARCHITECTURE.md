@@ -54,6 +54,13 @@ Studio reaches it through `/api/anae/v1/agent/*`; contracts are
 TypeScript agent prototype (`services/agent-runtime`, `services/api`) stays as a
 historical reference and does not serve the product entry.
 
+**Script execution** (`services/anae-api/anae_agent/sandbox.py` + `execution.py`, M3-03) runs the
+trusted SDK runner in a separate low-privilege Windows process (AppContainer lowbox token when
+verified, Job Object limits, no network/file/spawn access in the strong mode), then revalidates
+the candidate document with the host SDK before it can become a draft. Contracts:
+[agent-script-execution](contracts/agent-script-execution.md) and
+[ADR 0012](adr/0012-agent-script-execution.md).
+
 **Native engine** (`packages/native-engine`) compiles a prepared
 `anae-native-plan/1` into a miniaudio node graph and renders PCM. The render path
 parses nothing, allocates nothing and takes no locks; plan swaps carry compatible

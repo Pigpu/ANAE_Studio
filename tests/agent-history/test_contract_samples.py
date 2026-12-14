@@ -102,12 +102,18 @@ class SchemaFileTests(unittest.TestCase):
 
     def test_schema_requires_every_top_level_field(self):
         schema = samples.load_schema()
-        expected = {
+        required = {
             "format", "version", "project", "savedAt",
             "conversations", "runs", "drafts", "checkpoints",
         }
-        self.assertEqual(set(schema["required"]), expected)
-        self.assertEqual(set(schema["properties"]), expected)
+        # M3-02 second round adds the persisted write version. Both fields are
+        # optional in the schema so histories written by the first M3-02b build
+        # (and client-built bundles) still validate; the server always stamps
+        # them on write.
+        optional = {"revision", "writeId"}
+        self.assertEqual(set(schema["required"]), required)
+        self.assertEqual(set(schema["properties"]), required | optional)
+        self.assertEqual(schema["properties"]["revision"]["minimum"], 0)
 
     def test_valid_bundle_is_schema_valid(self):
         self.assertEqual(samples.schema_errors(samples.valid_bundle(EXAMPLE)), [])

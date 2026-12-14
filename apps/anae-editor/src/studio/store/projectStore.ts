@@ -181,8 +181,9 @@ export interface StudioControllerOptions {
    */
   readonly allowSwitch?: () => boolean;
   readonly autoStartProject?: boolean;
-  /** M3-02b: called after a project file was written successfully. */
-  readonly onProjectSaved?: (path: string) => void | Promise<void>;
+  /** M3-02b: called after a project file was written successfully. The save
+   * result carries the target history version so history sync can use CAS. */
+  readonly onProjectSaved?: (path: string, saved: SaveResult) => void | Promise<void>;
   /** M3-02b: called after an existing project file was opened successfully. */
   readonly onProjectOpened?: (path: string) => void;
 }
@@ -1374,7 +1375,7 @@ export function createStudioController(options: StudioControllerOptions): Studio
       };
       emit();
       writeLastProject(targetPath);
-      await options.onProjectSaved?.(targetPath);
+      await options.onProjectSaved?.(targetPath, saved);
     });
   }
 

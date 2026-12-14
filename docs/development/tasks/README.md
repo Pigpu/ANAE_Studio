@@ -8,11 +8,14 @@
 
 [M3 单人开发顺序和演示目标](../m3-execution-review.md)已更新。M3-01 模拟服务技术复验通过，真实云端及本地模型待实测。
 
-Programmer 统一负责前端、SDK、服务和测试。Tech Leader 独立复验。2026-12-14 · M3-02 第一轮复验未通过。已授权[第二轮返修后连续实施 M3-03](m3-03-script-execution.md)，统一交付。
+M3-02f（I-010）和 M3-03a（I-011）复验通过，M3-03 技术验收通过。M3-02g（I-013 同路径编辑保存后的历史恢复）已通过 Tech Leader 定向复验。 [M3-02g 任务卡](m3-02g-history-save.md) · [M3-02g 报告](../m3-02g-history-save.md) · [上轮报告](../m3-02-m3-03-targeted-repair.md)
+
+返修编号沿用主任务号，按小写字母顺延，各主任务独立计数。一次返修涉及多个主任务时分别编号。保留历史编号，不复用已占用后缀。M3-02a 至 c 是原开发子任务，d 为首次返修，e 为同秒写入和另存为，f 为历史冲突，g 为同路径保存。M3-03a 为隔离失败处理。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
-| 待返修 | [M3-02 工程创作历史与 SDK 编程](m3-02-sdk-programming.md) | 02a 契约 → 02b 持久化 → 02c SDK 草稿。逐步自测，统一交付。 |
+| 技术复验通过 | [M3-02 工程创作历史与 SDK 编程](m3-02-sdk-programming.md) | 02a 契约 → 02b 持久化 → 02c SDK 草稿；第二轮 P0 同秒历史覆盖、P1 另存为历史同步已修复并覆盖真实 HTTP/磁盘/浏览器。 |
+| 技术复验通过 | [M3-03 Script Execution](m3-03-script-execution.md) | 隔离执行进程（AppContainer + Job Object）、宿主二次校验、结构化诊断与有限自动修复、真实事件执行面板、草稿试听与确认应用。Python 915 运行、Node 817、agent-draft 浏览器 12/12、隔离与宿主复核专项 13/13。 |
 | 部分通过 | [M3-01 Model Provider](../m3-01-model-provider.md) | 统一 Provider 接口、BYOK 配置、真实流式对话、执行事件、深度思考与 Studio 集成。Programmer 自测：Provider 76 项、前端 39 项、浏览器 agent 场景 23/23 功能通过，原有 1419 项回归通过。[技术复验](../../PROGRESS.md)通过，真实模型待测。 |
 | 已验收 | [M2.5-10j](../m2-5-10j-recovery-history-repair.md) | Programmer 修复丢响应后的状态恢复及旧重做分支。未知结果进入恢复/未同步状态，一致性快照后采纳，不重发写入；`recordHistory:false` 仅空历史基线。独立复验通过。 |
 | 已验收 | [M2.5-10k](../m2-5-10k-evidence-audio-integrity.md) | Programmer 修复三入口漏检和音频统计窗口，复跑反例。证据结构校验、定义修订阶段断言、真实下载+独立渲染核对、K01–K30 反例、八组真实 UI 8/8。独立复验通过。 |

@@ -157,6 +157,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent.routes import create_agent_router
     from anae_agent.service import AgentService
     from anae_agent import history as project_history
+    from anae_agent import execution as execution_module
     from anae_agent import programming as sdk_programming
     from anae_agent.history import HistoryError
     from anae_sdk import create_sdk
@@ -169,6 +170,22 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     # instead of failing as UNSUPPORTED_CAPABILITY.
     sdk = create_sdk(catalog, library_path=library_path or os.environ.get("ANAE_NATIVE_LIBRARY"),
                      allow_node_lock=True, allow_layer_lock=True)
+    # M3-03: one isolated execution service per process. Its capability probe
+    # (AppContainer lowbox child) runs lazily on the first Agent draft, so
+    # ordinary API usage never pays for it.
+    execution_work_root = os.environ.get("ANAE_EXECUTION_WORK_ROOT", "").strip()
+    execution_service = execution_module.ExecutionService(
+        workspace_root=ROOT,
+        core_python=CORE_PYTHON,
+        catalog_path=Path(catalog_file),
+        runner_path=SERVICE_DIR / "anae_agent" / "execution_runner.py",
+        catalog=catalog,
+        sdk=sdk,
+        work_root=Path(execution_work_root).expanduser() if execution_work_root else None,
+    )
+    import atexit
+
+    atexit.register(execution_service.close)
     root = Path(sessions_root or os.environ.get("ANAE_SESSIONS_DIR", "")).expanduser() if (
         sessions_root or os.environ.get("ANAE_SESSIONS_DIR")) else None
     sessions: dict = {}
@@ -195,6 +212,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     )
     app.state.sdk = sdk
     app.state.catalog = catalog
+    app.state.execution = execution_service
+    execution_service.warmup()
     app.state.sessions = sessions
     # M3-01: one model-provider service per process; settings live outside the
     # project documents and the API key never reaches the browser.
@@ -299,11 +318,20 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
     def remember(session: Any, path: Optional[str] = None,
                  path_key: Optional[str] = None) -> dict:
+        trusted_shas: set = set()
+        if isinstance(path, str) and path:
+            current_sha = project_history.file_sha256(path)
+            if current_sha:
+                # The file this session opened is the trusted baseline; a file
+                # replaced behind the session's back never enters this set.
+                trusted_shas.add(current_sha)
         with lock:
             sessions[session.session_id] = {"session": session,
                                             "lock": threading.RLock(),
                                             "mutations": {},
-                                            "pathKey": path_key}
+                                            "pathKey": path_key,
+                                            "trustedFileShas": trusted_shas,
+                                            "historyDistrusted": False}
         summary = project_summary(session)
         summary["path"] = path
         return summary
@@ -719,6 +747,13 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         key = canonical_path(resolved)
         session = entry["session"]
         previous_path = session.path
+        # Capture the binding *before* writing the project file: this is what
+        # lets the save endpoint distinguish its own trusted write from an
+        # external replacement (stored history SHA vs pre-save file SHA).
+        graph_id_before = session.revision().get("graphId")
+        pre_save_sha = project_history.file_sha256(resolved)
+        history_before = project_history.history_binding(resolved, graph_id_before)
+        trusted_shas = entry.setdefault("trustedFileShas", set())
         with path_lock_for(key):
             owner_id = path_owner(key)
             if owner_id is not None and owner_id != session.session_id:
@@ -736,25 +771,158 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     del path_owners[old_key]
                 path_owners[saved_key] = session.session_id
                 entry["pathKey"] = saved_key
+        post_save_sha = saved["value"].get("sha256")
+        if isinstance(post_save_sha, str) and post_save_sha:
+            trusted_shas.add(post_save_sha)
         value = dict(saved["value"])
+        history_info: dict = {}
+        save_as = (isinstance(previous_path, str) and bool(previous_path)
+                   and isinstance(raw_path, str)
+                   and canonical_path(previous_path) != saved_key)
         # M3-02b: a save-as starts a new project identity; copy the creative
         # history beside the new file too. A failure never rolls back the save.
-        if isinstance(previous_path, str) and previous_path and isinstance(raw_path, str) \
-                and canonical_path(previous_path) != saved_key:
+        if save_as:
             graph_id = session.revision().get("graphId")
             try:
                 copied = project_history.copy_history(previous_path, raw_path, graph_id)
                 value["historyCopied"] = bool(copied.get("copied"))
                 value["historyCopyReason"] = copied.get("reason")
+                if copied.get("copied"):
+                    history_info = {
+                        "state": "ok",
+                        "copied": True,
+                        "savedAt": copied.get("savedAt"),
+                        "versionId": copied.get("versionId"),
+                        "revision": copied.get("revision", 0),
+                        "projectKey": copied.get("projectKey"),
+                        "previousFileShaMatched": True,
+                        "needsRelink": False,
+                        "fileSha256": post_save_sha,
+                    }
+                else:
+                    target_binding = project_history.history_binding(raw_path, graph_id)
+                    if target_binding.get("state") == "ok":
+                        # A save-as over an existing unrelated history must not
+                        # silently replace it.
+                        history_info = {
+                            "state": "mismatch",
+                            "copied": False,
+                            "savedAt": None,
+                            "versionId": None,
+                            "revision": 0,
+                            "projectKey": target_binding.get("projectKey"),
+                            "previousFileShaMatched": False,
+                            "needsRelink": False,
+                            "fileSha256": post_save_sha,
+                        }
+                    else:
+                        history_info = {
+                            "state": "missing" if target_binding.get("state") == "missing"
+                            else target_binding.get("state", "missing"),
+                            "copied": False,
+                            "savedAt": None,
+                            "versionId": None,
+                            "revision": 0,
+                            "projectKey": target_binding.get("projectKey"),
+                            "previousFileShaMatched": True,
+                            "needsRelink": False,
+                            "fileSha256": post_save_sha,
+                        }
             except (HistoryError, OSError) as error:
                 value["historyCopied"] = False
                 value["historyCopyReason"] = str(getattr(error, "message", error))
+        if not history_info and isinstance(raw_path, str) and raw_path:
+            # Plain save of an already-bound project identity. The stored file
+            # SHA is compared with the pre-save SHA captured above:
+            # - equal (or legacy missing SHA, or both SHAs belong to this
+            #   session's own trusted save chain): the project write is trusted;
+            #   the history version stays the same until Studio writes the
+            #   relinked bundle, so retries can keep using the same CAS token;
+            # - different while not part of the trusted chain: the file was
+            #   replaced outside Studio and the history must stay isolated.
+            state = history_before.get("state", "missing")
+            stored_sha = history_before.get("fileSha256")
+            # If the freshly saved file equals the file the history is bound to,
+            # the binding is valid again even when a pre-save replacement was
+            # detected (Studio restored the same content). Otherwise the save is
+            # trusted only when both SHAs belong to this session's own chain.
+            post_matches_stored = (
+                state == "ok" and isinstance(post_save_sha, str)
+                and stored_sha == post_save_sha)
+            chain_trusted = (
+                state == "ok" and (post_matches_stored or (
+                    not entry.get("historyDistrusted") and (
+                        stored_sha is None
+                        or (isinstance(pre_save_sha, str)
+                            and stored_sha == pre_save_sha)
+                        or (stored_sha in trusted_shas
+                            and isinstance(pre_save_sha, str)
+                            and pre_save_sha in trusted_shas)))))
+            if state == "ok" and chain_trusted:
+                if post_matches_stored:
+                    entry["historyDistrusted"] = False
+                if isinstance(pre_save_sha, str):
+                    trusted_shas.add(pre_save_sha)
+                history_info = {
+                    "state": "ok",
+                    "copied": False,
+                    "savedAt": history_before.get("savedAt"),
+                    "versionId": history_before.get("versionId"),
+                    "revision": history_before.get("revision", 0),
+                    "projectKey": history_before.get("projectKey"),
+                    "previousFileShaMatched": True,
+                    "needsRelink": (stored_sha is not None
+                                    and stored_sha != post_save_sha),
+                    "fileSha256": post_save_sha,
+                }
+            elif state == "ok":
+                entry["historyDistrusted"] = True
+                history_info = {
+                    "state": "mismatch",
+                    "copied": False,
+                    "savedAt": None,
+                    "versionId": None,
+                    "revision": 0,
+                    "projectKey": history_before.get("projectKey"),
+                    "previousFileShaMatched": False,
+                    "needsRelink": False,
+                    "fileSha256": post_save_sha,
+                }
+            elif state == "missing":
+                history_info = {
+                    "state": "missing",
+                    "copied": False,
+                    "savedAt": None,
+                    "versionId": None,
+                    "revision": 0,
+                    "projectKey": history_before.get("projectKey"),
+                    "previousFileShaMatched": True,
+                    "needsRelink": False,
+                    "fileSha256": post_save_sha,
+                }
+            else:
+                history_info = {
+                    "state": state,
+                    "copied": False,
+                    "savedAt": None,
+                    "versionId": None,
+                    "revision": 0,
+                    "projectKey": history_before.get("projectKey"),
+                    "previousFileShaMatched": False,
+                    "needsRelink": False,
+                    "fileSha256": post_save_sha,
+                }
+        value["history"] = history_info
         return value_response(value, revision_headers(saved["value"]["revision"]))
 
     # -- M3-02b: project-side creative history ---------------------------
 
     def history_failure(error: HistoryError) -> JSONResponse:
-        return result_response({"ok": False, "error": error.to_dict()})
+        # HistoryError carries its own public status (409 conflict, 413 too
+        # large, 503 unavailable); keep it instead of collapsing everything to
+        # the generic 422 so clients can distinguish stale writes.
+        return JSONResponse({"ok": False, "error": error.to_dict()},
+                            status_code=error.status)
 
     @app.get("/api/anae/v1/projects/{session_id}/project-history")
     def get_project_history(session_id: str) -> JSONResponse:
@@ -770,7 +938,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                                                        graph_id),
                 "status": {"state": "unsaved",
                            "message": "this project has not been saved yet",
-                           "savedAt": None},
+                           "savedAt": None,
+                           "versionId": None,
+                           "revision": 0},
             })
         return value_response(project_history.snapshot_for_api(path, graph_id))
 
@@ -791,13 +961,34 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         expected_saved_at = body.get("expectedSavedAt")
         if expected_saved_at is not None and not isinstance(expected_saved_at, str):
             return _bad_request("expectedSavedAt must be a string or null.")
+        expected_version_id = body.get("expectedVersionId")
+        if expected_version_id is not None and not isinstance(expected_version_id, str):
+            return _bad_request("expectedVersionId must be a string or null.")
+        if entry.get("historyDistrusted"):
+            # The project file was replaced outside Studio since this session
+            # opened it; writing the old creative history onto it would adopt
+            # foreign content. The safe recovery is an explicit clear first.
+            return history_failure(HistoryError(
+                "HISTORY_MISMATCH",
+                "the project file was replaced outside Studio; clear the history "
+                "before saving a new one.",
+                status=409))
         graph_id = session.revision().get("graphId")
         try:
             with session_lock(entry):
-                written = project_history.write_history(
-                    path, graph_id, bundle, expected_saved_at=expected_saved_at)
+                if "expectedVersionId" in body:
+                    written = project_history.write_history(
+                        path, graph_id, bundle,
+                        expected_version_id=expected_version_id)
+                else:
+                    written = project_history.write_history(
+                        path, graph_id, bundle, expected_saved_at=expected_saved_at)
         except HistoryError as error:
             return history_failure(error)
+        entry["historyDistrusted"] = False
+        current_sha = project_history.file_sha256(path)
+        if isinstance(current_sha, str):
+            entry.setdefault("trustedFileShas", set()).add(current_sha)
         return value_response(written)
 
     @app.delete("/api/anae/v1/projects/{session_id}/project-history")
@@ -813,6 +1004,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             cleared = project_history.clear_history(path)
         except HistoryError as error:
             return history_failure(error)
+        # An explicit clear also ends any external-replacement distrust: a new
+        # history may be created from the current, user-confirmed project file.
+        entry["historyDistrusted"] = False
+        current_sha = project_history.file_sha256(path)
+        if isinstance(current_sha, str):
+            entry.setdefault("trustedFileShas", set()).add(current_sha)
         return value_response(cleared)
 
     # -- M3-02c: SDK-programming drafts --------------------------------
@@ -850,137 +1047,399 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "diagnostics": payload.get("diagnostics") or [],
         })
 
-    def run_draft_task(task: dict, entry: dict, body: dict) -> None:
+    # -- M3-03: one shared draft pipeline (real model + isolated execution) --
+
+    def _iso_now() -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def _failure_code_for(outcome: Any) -> str:
+        stop = getattr(outcome, "stop_reason", "")
+        diagnostics = list(getattr(outcome, "diagnostics", []) or [])
+        if diagnostics:
+            return str(diagnostics[0].get("code") or "DRAFT_FAILED")
+        return {
+            "cancelled": "CANCELLED",
+            "timeout": "DRAFT_TIMEOUT",
+            "limit_exceeded": "EXECUTION_LIMIT_EXCEEDED",
+            "isolation_unavailable": "EXECUTION_ISOLATION_UNAVAILABLE",
+            "crash": "EXECUTION_CRASHED",
+            "result_mismatch": "EXECUTION_RESULT_MISMATCH",
+        }.get(stop, "DRAFT_FAILED")
+
+    def _run_draft_pipeline(entry: dict, body: dict, *, task_id: str,
+                            emit: Any, cancel_event: Any) -> dict:
+        """Model -> validation -> isolated execution, with bounded auto-repair.
+
+        Every stage reported to Studio is emitted only after it really happened;
+        timings come from the host clock. The project is never modified here.
+        """
         session = entry["session"]
+        session_id = session.session_id
         instruction = body["instruction"].strip()
         profile_id = body.get("profileId")
-        task["startedAtEpoch"] = time.time()
-        try:
-            draft_task_event(task, "draft.started", {
-                "stage": "started", "label": "准备工程上下文"})
-            with session_lock(entry):
-                revision = session.revision()
-                graph = session.read_graph()
-                document = session.read_document()
-                catalog = sdk_programming.module_catalog(session)
-            draft_task_event(task, "context.prepared", {
-                "stage": "context", "label": "已读取真实模块目录与工程",
-                "modules": len(catalog), "nodes": len(graph.get("nodes") or []),
-                "graphRevision": revision.get("graphRevision")})
-            if task["cancel"].is_set():
+        started = time.monotonic()
+        started_iso = _iso_now()
+        emit("draft.started", {
+            "stage": "started", "label": "准备工程上下文", "attempt": 1,
+            "taskId": task_id, "startedAt": started_iso})
+
+        context_started = time.monotonic()
+        with session_lock(entry):
+            revision = session.revision()
+            graph = session.read_graph()
+            document = session.read_document()
+            catalog = sdk_programming.module_catalog(session)
+        base_revision = {
+            "graphId": revision.get("graphId"),
+            "graphRevision": revision.get("graphRevision"),
+            "definitionRevision": revision.get("definitionRevision"),
+        }
+        emit("context.prepared", {
+            "stage": "context", "label": "已读取真实模块目录与工程", "attempt": 1,
+            "modules": len(catalog), "nodes": len(graph.get("nodes") or []),
+            "graphRevision": revision.get("graphRevision"),
+            "definitionRevision": revision.get("definitionRevision"),
+            "durationMs": int((time.monotonic() - context_started) * 1000)})
+
+        execution = app.state.execution
+        capability = execution.capability()
+        repair_budget = execution.repair_budget
+        previous_diagnostics: Any = body.get("repairDiagnostics")
+        previous_operations: Any = body.get("repairOperations")
+        if not isinstance(previous_diagnostics, list):
+            previous_diagnostics = None
+        if not isinstance(previous_operations, list):
+            previous_operations = None
+
+        attempts: list = []
+        model_calls = 0
+        usage_totals = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        last_outcome = None
+        summary = ""
+        operations: list = []
+        generated: dict = {}
+
+        for attempt in range(1, repair_budget + 2):
+            if cancel_event is not None and cancel_event.is_set():
                 raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
-            repair_diagnostics = body.get("repairDiagnostics")
-            repair_operations = body.get("repairOperations")
+            with session_lock(entry):
+                current = session.revision()
+            if (current.get("graphRevision") != base_revision["graphRevision"]
+                    or current.get("definitionRevision")
+                    != base_revision["definitionRevision"]):
+                raise sdk_programming.ProgrammingError(
+                    "REVISION_CONFLICT",
+                    "工程在草稿生成过程中已更新，本次草稿已过期。")
+            prompt_started = time.monotonic()
             messages = sdk_programming.build_prompt(
                 instruction, catalog, graph,
-                diagnostics=repair_diagnostics if isinstance(repair_diagnostics, list) else None,
-                previous_operations=repair_operations if isinstance(repair_operations, list) else None)
-            draft_task_event(task, "model.requested", {
-                "stage": "model", "label": "请求模型生成受限图操作"})
+                diagnostics=previous_diagnostics,
+                previous_operations=previous_operations)
+            emit("model.requested", {
+                "stage": "model", "label": "请求模型生成受限图操作",
+                "attempt": attempt, "repair": attempt > 1,
+                "durationMs": int((time.monotonic() - prompt_started) * 1000)})
+            model_started = time.monotonic()
             generated = agent.generate_once(
                 messages, profile_id=profile_id, max_tokens=2_400, temperature=0.2,
-                cancel_event=task["cancel"], provider_ref=task["providerRef"])
-            draft_task_event(task, "model.completed", {
-                "stage": "model", "label": "模型已返回",
+                cancel_event=cancel_event,
+                provider_ref=body.get("_providerRef") or {})
+            model_calls += 1
+            usage = generated.get("usage") or {}
+            for key in usage_totals:
+                value = usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    usage_totals[key] += value
+            model_duration = int((time.monotonic() - model_started) * 1000)
+            emit("model.completed", {
+                "stage": "model", "label": "模型已返回", "attempt": attempt,
                 "model": generated.get("model"), "provider": generated.get("provider"),
-                "latencyMs": generated.get("latencyMs"), "usage": generated.get("usage")})
-            if task["cancel"].is_set():
+                "latencyMs": generated.get("latencyMs"), "usage": usage,
+                "durationMs": model_duration})
+            if cancel_event is not None and cancel_event.is_set():
                 raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
-            draft_task_event(task, "validation.started", {
-                "stage": "validation", "label": "校验操作、参数与端口"})
+
+            emit("validation.started", {
+                "stage": "validation", "label": "校验操作、参数与端口",
+                "attempt": attempt})
+            validation_started = time.monotonic()
             try:
                 summary, operations = sdk_programming.parse_envelope(generated["content"])
-                diagnostics = sdk_programming.validate_operations(
-                    session, catalog, graph, operations)
-                if diagnostics:
-                    raise sdk_programming.ProgrammingError(
-                        "DRAFT_VALIDATION_FAILED",
-                        "草稿操作没有通过宿主校验，请按诊断修正。",
-                        diagnostics=diagnostics)
             except sdk_programming.ProgrammingError as error:
-                draft_task_event(task, "validation.failed", {
-                    "error": error.to_dict(),
-                    "diagnostics": error.diagnostics,
-                    "operations": locals().get("operations") or [],
-                    "summary": locals().get("summary") or "",
-                })
-                draft_task_event(task, "draft.failed", {
-                    "error": error.to_dict(),
-                    "diagnostics": error.diagnostics,
-                    "operations": locals().get("operations") or [],
-                    "summary": locals().get("summary") or "",
-                })
-                return
-            draft_task_event(task, "draft.building", {
-                "stage": "building", "label": "通过公开 Python SDK 构造草稿"})
+                diagnostic_payload = error.diagnostics or [{
+                    "severity": "error", "code": error.code,
+                    "operationIndex": None, "operationType": None,
+                    "nodeId": None, "parameterId": None, "value": None,
+                    "allowedRange": None, "unit": "", "message": error.message,
+                    "suggestion": "按 Skill 只输出 {summary, operations} 的 JSON。",
+                    "repairable": True,
+                }]
+                attempts.append({
+                    "attempt": attempt, "repair": attempt > 1,
+                    "outcome": "rejected", "stage": "parse",
+                    "diagnostics": diagnostic_payload,
+                    "durationMs": int((time.monotonic() - validation_started) * 1000),
+                    "modelLatencyMs": generated.get("latencyMs"),
+                    "usage": usage})
+                emit("validation.failed", {
+                    "stage": "validation", "label": "模型输出无法解析", "attempt": attempt,
+                    "error": error.to_dict(), "diagnostics": diagnostic_payload,
+                    "operations": [], "summary": "",
+                    "durationMs": int((time.monotonic() - validation_started) * 1000)})
+                if (attempt <= repair_budget
+                        and execution_module.diagnostics_repairable(diagnostic_payload)):
+                    previous_diagnostics = diagnostic_payload
+                    previous_operations = []
+                    emit("repair.started", {
+                        "stage": "repair", "label": "根据诊断修正并重新生成",
+                        "attempt": attempt, "nextAttempt": attempt + 1,
+                        "budget": repair_budget,
+                        "diagnosticCount": len(diagnostic_payload)})
+                    continue
+                raise sdk_programming.ProgrammingError(
+                    "DRAFT_REPAIR_BUDGET_EXHAUSTED" if attempt > repair_budget
+                    else error.code,
+                    error.message, diagnostics=diagnostic_payload) from None
 
-            def code_for(draft_session: Any) -> str:
-                return facade_for(draft_session).to_code()
+            diagnostics = sdk_programming.validate_operations(None, catalog, graph,
+                                                              operations)
+            validation_duration = int(
+                (time.monotonic() - validation_started) * 1000)
+            if diagnostics:
+                attempts.append({
+                    "attempt": attempt, "repair": attempt > 1,
+                    "outcome": "rejected", "stage": "validation",
+                    "diagnostics": diagnostics, "durationMs": validation_duration,
+                    "modelLatencyMs": generated.get("latencyMs"),
+                    "usage": usage})
+                emit("validation.failed", {
+                    "stage": "validation", "label": "校验未通过", "attempt": attempt,
+                    "error": {"code": "DRAFT_VALIDATION_FAILED",
+                              "message": "草稿操作没有通过宿主校验，请按诊断修正。",
+                              "retryable": True},
+                    "diagnostics": diagnostics, "operations": list(operations),
+                    "summary": summary, "durationMs": validation_duration})
+                if (attempt <= repair_budget
+                        and execution_module.diagnostics_repairable(diagnostics)):
+                    previous_diagnostics = diagnostics
+                    previous_operations = list(operations)
+                    emit("repair.started", {
+                        "stage": "repair", "label": "根据诊断修正并重新生成",
+                        "attempt": attempt, "nextAttempt": attempt + 1,
+                        "budget": repair_budget,
+                        "diagnosticCount": len(diagnostics)})
+                    continue
+                raise sdk_programming.ProgrammingError(
+                    "DRAFT_REPAIR_BUDGET_EXHAUSTED" if attempt > repair_budget
+                    else "DRAFT_VALIDATION_FAILED",
+                    "草稿操作没有通过宿主校验，自动修正预算已用完，请手动修正或重新生成。"
+                    if attempt > repair_budget
+                    else "草稿操作没有通过宿主校验，请按诊断修正。",
+                    diagnostics=diagnostics) from None
 
-            try:
-                built = sdk_programming.apply_operations(
-                    sdk, document, operations, code_builder=code_for)
-            except sdk_programming.ProgrammingError as error:
-                draft_task_event(task, "validation.failed", {
-                    "error": error.to_dict(), "diagnostics": error.diagnostics,
-                    "operations": list(operations), "summary": summary})
-                draft_task_event(task, "draft.failed", {
-                    "error": error.to_dict(), "diagnostics": error.diagnostics,
-                    "operations": list(operations), "summary": summary})
-                return
-            diff = sdk_programming.graph_diff(graph, built["graph"])
-            draft_id = "draft-" + uuid.uuid4().hex[:16]
-            created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            record = {
-                "draftId": draft_id, "sessionId": entry["session"].session_id,
-                "conversationId": task["conversationId"], "instruction": instruction,
-                "summary": summary, "operations": list(operations),
-                "operationCount": len(operations), "code": built.get("code"),
-                "diff": diff, "baseGraphRevision": revision.get("graphRevision"),
-                "draftGraphRevision": (built.get("revision") or {}).get("graphRevision"),
-                "model": generated.get("model"), "provider": generated.get("provider"),
-                "usage": generated.get("usage"), "latencyMs": generated.get("latencyMs"),
-                "createdAt": created_at, "status": "created",
-            }
-            with drafts_lock:
-                project_drafts[draft_id] = record
-            trim_drafts()
+            # Never light the execution stage when there is no verified
+            # isolation: no child process is started at all in that case.
+            capability = execution.capability()
+            isolation_ready = (capability.mode == "appcontainer"
+                               and capability.verified)
+            if isolation_ready:
+                emit("execution.started", {
+                    "stage": "execution", "label": "在隔离执行进程构建候选工程",
+                    "attempt": attempt, "mode": capability.mode,
+                    "isolation": capability.to_dict(),
+                    "limits": execution.limits.to_dict()})
+            execution_started = time.monotonic()
+            task_exec_id = f"{task_id}-{attempt}"
+            outcome = execution.run_build(
+                base_document=document, base_revision=revision,
+                operations=operations, task_id=task_exec_id,
+                cancel_event=cancel_event)
+            last_outcome = outcome
+            execution_duration = int((time.monotonic() - execution_started) * 1000)
+            attempts.append({
+                "attempt": attempt, "repair": attempt > 1,
+                "outcome": "accepted" if outcome.ok else "rejected",
+                "stage": "execution", "diagnostics": list(outcome.diagnostics),
+                "resources": dict(outcome.resources),
+                "durationMs": execution_duration,
+                "modelLatencyMs": generated.get("latencyMs"),
+                "usage": usage,
+                "stopReason": outcome.stop_reason})
+            if outcome.ok:
+                emit("execution.completed", {
+                    "stage": "execution", "label": "隔离构建完成，宿主已复核",
+                    "attempt": attempt, "mode": outcome.mode,
+                    "isolation": outcome.isolation,
+                    "resources": outcome.resources,
+                    "hostVerified": outcome.host_verified,
+                    "durationMs": execution_duration})
+                if attempt > 1:
+                    emit("repair.completed", {
+                        "stage": "repair", "label": "修正成功",
+                        "attempt": attempt, "outcome": "repaired",
+                        "durationMs": 0})
+                break
+            emit("execution.failed", {
+                "stage": "execution",
+                "label": ("隔离不可用，未启动执行进程" if not isolation_ready
+                          else "隔离构建未通过"),
+                "attempt": attempt, "mode": outcome.mode,
+                "isolation": outcome.isolation,
+                "started": isolation_ready,
+                "error": {"code": _failure_code_for(outcome),
+                          "message": (outcome.diagnostics[0].get("message")
+                                      if outcome.diagnostics else "执行失败。"),
+                          "retryable": execution_module.diagnostics_repairable(
+                              outcome.diagnostics)},
+                "diagnostics": list(outcome.diagnostics),
+                "resources": outcome.resources,
+                "durationMs": execution_duration})
+            if cancel_event is not None and cancel_event.is_set():
+                raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
+            if (attempt <= repair_budget
+                    and execution_module.diagnostics_repairable(outcome.diagnostics)):
+                previous_diagnostics = list(outcome.diagnostics)
+                previous_operations = list(operations)
+                emit("repair.started", {
+                    "stage": "repair", "label": "根据诊断修正并重新生成",
+                    "attempt": attempt, "nextAttempt": attempt + 1,
+                    "budget": repair_budget,
+                    "diagnosticCount": len(outcome.diagnostics)})
+                continue
+            raise sdk_programming.ProgrammingError(
+                "DRAFT_REPAIR_BUDGET_EXHAUSTED"
+                if attempt > repair_budget else _failure_code_for(outcome),
+                "草稿没有通过隔离执行校验，自动修正预算已用完，请手动修正或重新生成。"
+                if attempt > repair_budget else
+                (outcome.diagnostics[0].get("message") if outcome.diagnostics
+                 else "草稿没有通过隔离执行校验。"),
+                diagnostics=list(outcome.diagnostics))
+
+        if last_outcome is None or not last_outcome.ok:
+            raise sdk_programming.ProgrammingError(
+                "DRAFT_FAILED", "草稿生成没有完成。")
+
+        build_started = time.monotonic()
+        emit("draft.building", {
+            "stage": "building", "label": "生成差异与可读 Python", "attempt": len(attempts)})
+        diff = sdk_programming.graph_diff(graph, last_outcome.graph)
+        draft_id = "draft-" + uuid.uuid4().hex[:16]
+        finished_iso = _iso_now()
+        execution_summary = last_outcome.to_dict()
+        execution_summary.update({
+            "baseGraphRevision": base_revision["graphRevision"],
+            "baseDefinitionRevision": base_revision["definitionRevision"],
+            "graphId": base_revision["graphId"],
+            "attempts": attempts,
+            "repair": {
+                "budget": repair_budget,
+                "used": max(0, len(attempts) - 1),
+                "stopReason": "completed",
+            },
+            "modelCalls": model_calls,
+            "usage": usage_totals,
+            "startedAt": started_iso,
+            "finishedAt": finished_iso,
+            "durationMs": int((time.monotonic() - started) * 1000),
+            "isolationVerified": bool(last_outcome.isolation.get("verified")),
+        })
+        record = {
+            "draftId": draft_id,
+            "sessionId": session_id,
+            "conversationId": body.get("conversationId"),
+            "instruction": instruction,
+            "summary": summary,
+            "operations": list(operations),
+            "operationCount": len(operations),
+            "code": last_outcome.code,
+            "diff": diff,
+            "baseGraphRevision": base_revision["graphRevision"],
+            "baseDefinitionRevision": base_revision["definitionRevision"],
+            "draftGraphRevision": (last_outcome.revision or {}).get("graphRevision"),
+            "model": generated.get("model"),
+            "provider": generated.get("provider"),
+            "usage": usage_totals,
+            "latencyMs": generated.get("latencyMs"),
+            "createdAt": finished_iso,
+            "status": "created",
+            "execution": execution_summary,
+            "diagnostics": [],
+        }
+        with drafts_lock:
+            project_drafts[draft_id] = record
+        trim_drafts()
+        conversation = None
+        try:
+            conversation_id = body.get("conversationId")
+            if not isinstance(conversation_id, str) or not conversation_id:
+                conversation_id = agent.create_conversation(instruction[:60])["id"]
+                record["conversationId"] = conversation_id
+            conversation = agent.record_exchange(
+                conversation_id, instruction, summary,
+                draft={"draftId": draft_id, "summary": summary,
+                       "operationCount": len(operations),
+                       "baseGraphRevision": record["baseGraphRevision"],
+                       "status": "created"},
+                model=generated.get("model"), provider=generated.get("provider"),
+                usage=usage_totals)
+        except Exception:  # noqa: BLE001 - history linkage must not lose the draft
             conversation = None
-            try:
-                conversation = agent.record_exchange(
-                    task["conversationId"], instruction, summary,
-                    draft={"draftId": draft_id, "summary": summary,
-                           "operationCount": len(operations),
-                           "baseGraphRevision": record["baseGraphRevision"],
-                           "status": "created"},
-                    model=generated.get("model"), provider=generated.get("provider"),
-                    usage=generated.get("usage"))
-            except Exception:  # noqa: BLE001 - history linkage must not lose the draft
-                conversation = None
+        return {
+            "draft": record,
+            "diff": diff,
+            "conversation": conversation,
+            "summary": summary,
+            "operations": list(operations),
+            "generated": generated,
+            "usage": usage_totals,
+            "modelCalls": model_calls,
+            "attempts": attempts,
+            "execution": execution_summary,
+            "durationMs": int((time.monotonic() - started) * 1000),
+            "buildDurationMs": int((time.monotonic() - build_started) * 1000),
+        }
+
+    def run_draft_task(task: dict, entry: dict, body: dict) -> None:
+        task["startedAtEpoch"] = time.time()
+
+        def emit(event_type: str, payload: dict) -> None:
+            draft_task_event(task, event_type, payload)
+
+        body = {**body, "_providerRef": task.get("providerRef") or {}}
+        try:
+            result = _run_draft_pipeline(
+                entry, body, task_id=task["id"], emit=emit,
+                cancel_event=task["cancel"])
+            elapsed = int((time.time() - task["startedAtEpoch"]) * 1000)
             draft_task_event(task, "draft.created", {
                 "stage": "created", "label": "草稿已生成",
-                "draft": record, "diff": diff, "conversation": conversation})
+                "draft": result["draft"], "diff": result["diff"],
+                "conversation": result["conversation"],
+                "attempts": result["attempts"], "execution": result["execution"],
+                "elapsedMs": elapsed})
             draft_task_event(task, "draft.completed", {
-                "stage": "completed", "draftId": draft_id,
-                "conversationId": task["conversationId"]})
+                "stage": "completed", "draftId": result["draft"]["draftId"],
+                "conversationId": result["draft"].get("conversationId"),
+                "elapsedMs": elapsed})
         except sdk_programming.ProgrammingError as error:
-            if error.code == "CANCELLED":
-                draft_task_event(task, "draft.cancelled", {"stage": "cancelled"})
+            if error.code == "CANCELLED" or task["cancel"].is_set():
+                draft_task_event(task, "draft.cancelled", {
+                    "stage": "cancelled", "label": "已取消",
+                    "elapsedMs": int((time.time() - task["startedAtEpoch"]) * 1000)})
             else:
                 draft_task_failure(task, error)
         except Exception as error:  # noqa: BLE001 - public task envelope
             failure = getattr(error, "to_dict", None)
-            if callable(failure):
-                payload = failure()
-                if payload.get("code") == "CANCELLED":
-                    draft_task_event(task, "draft.cancelled", {"stage": "cancelled"})
-                else:
-                    draft_task_event(task, "draft.failed", {"error": payload,
-                                                            "diagnostics": payload.get("diagnostics") or []})
+            payload = failure() if callable(failure) else {
+                "code": "INTERNAL", "message": f"{type(error).__name__}: {error}"}
+            if payload.get("code") == "CANCELLED" or task["cancel"].is_set():
+                draft_task_event(task, "draft.cancelled", {
+                    "stage": "cancelled", "label": "已取消",
+                    "elapsedMs": int((time.time() - task["startedAtEpoch"]) * 1000)})
             else:
-                draft_task_event(task, "draft.failed", {"error": {
-                    "code": "INTERNAL", "message": f"{type(error).__name__}: {error}"},
-                    "diagnostics": []})
+                draft_task_event(task, "draft.failed", {
+                    "stage": "failed", "error": payload,
+                    "diagnostics": payload.get("diagnostics") or []})
 
     @app.post("/api/anae/v1/projects/{session_id}/agent/route")
     def route_agent_message(session_id: str, body: dict = Body(default={})) -> JSONResponse:
@@ -1194,17 +1653,31 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "DRAFT_VALIDATION_FAILED",
                 "草稿操作没有通过宿主校验，请按诊断修正。",
                 diagnostics=diagnostics))
-        document = session.read_document()
-
-        def code_for(draft_session: Any) -> str:
-            return facade_for(draft_session).to_code()
-
-        try:
-            built = sdk_programming.apply_operations(sdk, document, operations,
-                                                    code_builder=code_for)
-        except sdk_programming.ProgrammingError as error:
-            return programming_failure(error)
-        diff = sdk_programming.graph_diff(session.read_graph(), built["graph"])
+        with session_lock(entry):
+            document = session.read_document()
+            base_revision = session.revision()
+            base_graph = session.read_graph()
+        # M3-03: the legacy synchronous route uses the same isolated execution
+        # and host revalidation as the task route; it never builds in-process.
+        outcome = execution_service.run_build(
+            base_document=document, base_revision=base_revision,
+            operations=operations)
+        if not outcome.ok:
+            failure_code = _failure_code_for(outcome)
+            return programming_failure(sdk_programming.ProgrammingError(
+                failure_code,
+                (outcome.diagnostics[0].get("message")
+                 if outcome.diagnostics else "没有可验证的执行隔离，拒绝执行声音程序。"),
+                diagnostics=list(outcome.diagnostics)))
+        built = {"code": outcome.code, "graph": outcome.graph,
+                 "revision": outcome.revision}
+        execution_summary = outcome.to_dict()
+        execution_summary.update({
+            "baseGraphRevision": base_revision.get("graphRevision"),
+            "baseDefinitionRevision": base_revision.get("definitionRevision"),
+            "graphId": base_revision.get("graphId"),
+        })
+        diff = sdk_programming.graph_diff(base_graph, built["graph"])
         draft_id = "draft-" + uuid.uuid4().hex[:16]
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record = {
@@ -1218,6 +1691,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "code": built.get("code"),
             "diff": diff,
             "baseGraphRevision": revision.get("graphRevision"),
+            "baseDefinitionRevision": revision.get("definitionRevision"),
             "draftGraphRevision": (built.get("revision") or {}).get("graphRevision"),
             "model": generated.get("model"),
             "provider": generated.get("provider"),
@@ -1225,6 +1699,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "latencyMs": generated.get("latencyMs"),
             "createdAt": created_at,
             "status": "created",
+            "execution": execution_summary,
+            "diagnostics": [],
         }
         with drafts_lock:
             project_drafts[draft_id] = record
@@ -1288,6 +1764,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             record = project_drafts.get(draft_id)
         if record is None or record.get("sessionId") != session_id:
             return _not_found(f"draft {draft_id} is not open in this project.")
+        if record.get("status") == "expired":
+            return result_response({"ok": False, "error": {
+                "code": "REVISION_CONFLICT",
+                "message": "工程在草稿生成后已更新，本次草稿已过期，不能应用。"}})
         if record.get("status") != "created":
             return result_response({"ok": False, "error": {
                 "code": "DRAFT_NOT_PENDING",
@@ -1295,7 +1775,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         expected = body.get("expectedGraphRevision")
         with session_lock(entry):
             current = session.revision()
-            if current.get("graphRevision") != record.get("baseGraphRevision"):
+            base_definition = record.get("baseDefinitionRevision")
+            definition_changed = (base_definition is not None
+                                  and current.get("definitionRevision") != base_definition)
+            if current.get("graphRevision") != record.get("baseGraphRevision") \
+                    or definition_changed:
                 with drafts_lock:
                     record["status"] = "expired"
                 return result_response({"ok": False, "error": {
@@ -1305,6 +1789,22 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "客户端修订已过期，请刷新后重试。"}})
+            # M3-03 apply-time revalidation: whitelist/parameters/ports and the
+            # recorded isolation result are checked again against the live graph.
+            execution_record = record.get("execution") or {}
+            if execution_record and execution_record.get("hostVerified") is not True:
+                return result_response({"ok": False, "error": {
+                    "code": "EXECUTION_RESULT_NOT_VERIFIED",
+                    "message": "草稿的执行结果未通过宿主复核，不能应用。"}})
+            live_catalog = sdk_programming.module_catalog(session)
+            live_graph = session.read_graph()
+            recheck = sdk_programming.validate_operations(
+                None, live_catalog, live_graph, record.get("operations") or [])
+            if recheck:
+                return result_response({"ok": False, "error": {
+                    "code": "DRAFT_VALIDATION_FAILED",
+                    "message": "草稿在当前工程状态下不再有效，请重新生成。",
+                    "diagnostics": recheck}})
             applied = session.apply_operations(
                 record["operations"],
                 command_id=f"agent-draft-{draft_id}",
@@ -1313,15 +1813,19 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             )
             if not applied.get("ok"):
                 error = applied.get("error") or {}
+                diagnostics = sdk_programming.diagnostics_for_sdk_error(
+                    error, record.get("operations") or [])
                 return result_response({"ok": False, "error": {
                     "code": error.get("code", "INVALID_GRAPH"),
-                    "message": error.get("message", "草稿没有通过工程校验。")}})
+                    "message": error.get("message", "草稿没有通过工程校验。"),
+                    "diagnostics": diagnostics}})
             value = applied.get("value") or {}
             revision = session.revision()
             graph = value.get("graph") if isinstance(value, Mapping) and "graph" in value \
                 else value
             if not isinstance(graph, Mapping) or "nodes" not in graph:
                 graph = session.read_graph()
+            undo_history = session.history()
         with drafts_lock:
             record["status"] = "applied"
             record["appliedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1331,9 +1835,96 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "status": "applied",
             "revision": revision,
             "graph": graph,
-            "receipt": value.get("receipt"),
-            "history": value.get("history"),
+            "receipt": value.get("receipt") if isinstance(value, Mapping) else None,
+            "history": (undo_history.get("value")
+                        if isinstance(undo_history, Mapping)
+                        and undo_history.get("ok") else None),
+            "appliedAt": record.get("appliedAt"),
         }, revision_headers(revision))
+
+    @app.post("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}/preview")
+    def preview_sound_draft(session_id: str, draft_id: str,
+                            body: dict = Body(default={})) -> Response:
+        """Render the unapplied candidate with the native engine, never saving it.
+
+        The draft is rebuilt in a throw-away host session from the current
+        document (same base revision); the authoritative project is untouched.
+        """
+
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        session = entry["session"]
+        with drafts_lock:
+            record = project_drafts.get(draft_id)
+        if record is None or record.get("sessionId") != session_id:
+            return _not_found(f"draft {draft_id} is not open in this project.")
+        if record.get("status") != "created":
+            return result_response({"ok": False, "error": {
+                "code": "DRAFT_NOT_PENDING",
+                "message": "草稿已经应用或已丢弃。"}})
+        duration = body.get("durationSeconds", 1.0)
+        sample_rate = body.get("sampleRate", 48000)
+        channels = body.get("channels", 1)
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) \
+                or not (0 < duration <= 10):
+            return _bad_request("durationSeconds must be in (0, 10].")
+        if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) \
+                or sample_rate <= 0:
+            return _bad_request("sampleRate must be a positive integer.")
+        if isinstance(channels, bool) or not isinstance(channels, int) \
+                or channels not in (1, 2):
+            return _bad_request("channels must be 1 or 2.")
+        base_definition = record.get("baseDefinitionRevision")
+        with session_lock(entry):
+            current = session.revision()
+            expired = current.get("graphRevision") != record.get("baseGraphRevision") \
+                or (base_definition is not None
+                    and current.get("definitionRevision") != base_definition)
+            if expired:
+                with drafts_lock:
+                    record["status"] = "expired"
+                return result_response({"ok": False, "error": {
+                    "code": "REVISION_CONFLICT",
+                    "message": "工程在草稿生成后已更新，本次草稿已过期，不能试听。"}})
+            document = session.read_document()
+        created = sdk.create_session(document)
+        if not created.get("ok"):
+            return result_response(created)
+        draft_session = created["value"]
+        try:
+            applied = draft_session.apply_operations(record["operations"])
+            if not applied.get("ok"):
+                error = applied.get("error") or {}
+                diagnostics = sdk_programming.diagnostics_for_sdk_error(
+                    error, record.get("operations") or [])
+                return result_response({"ok": False, "error": {
+                    "code": error.get("code", "INVALID_GRAPH"),
+                    "message": error.get("message", "草稿没有通过工程校验。"),
+                    "diagnostics": diagnostics}})
+            rendered = draft_session.preview(
+                duration_seconds=duration, sample_rate=sample_rate,
+                channels=channels)
+        finally:
+            try:
+                sdk.close_session(draft_session.session_id)
+            except Exception:  # pragma: no cover - close must never mask the result
+                pass
+        if not rendered.get("ok"):
+            return result_response(rendered)
+        value = rendered["value"]
+        import hashlib as _hashlib
+
+        wav = value["wav"]
+        headers = {
+            "Cache-Control": "no-store",
+            **revision_headers(value["revision"]),
+            "X-ANAE-Wav-Sha256": _hashlib.sha256(wav).hexdigest(),
+            "X-ANAE-Frames": str(int(value.get("frames") or 0)),
+            "X-ANAE-Draft-Id": draft_id,
+            "Content-Disposition": f'attachment; filename="anae-draft-{draft_id}.wav"',
+        }
+        return Response(wav, media_type="audio/wav", headers=headers)
 
     @app.delete("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}")
     def discard_sound_draft(session_id: str, draft_id: str) -> JSONResponse:

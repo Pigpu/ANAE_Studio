@@ -79,6 +79,7 @@ const agentStubs = {
   async importAgentConversation(): Promise<never> { throw new Error("agent surface not used"); },
   async createSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
   async applySoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
+  async previewSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
   async discardSoundDraft(): Promise<never> { throw new Error("agent surface not used"); },
   async startSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
   async streamSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },

@@ -26,13 +26,22 @@ import {
   type AgentSettingsStatus,
   type AgentDraftApplied,
   type AgentDraftCreated,
+  type AgentDraftExecution,
   type AgentSoundDraft,
   type ProjectHistoryBundle,
   type ProjectHistoryConversation,
   type ProjectHistoryMessage,
+  type ProjectHistorySaved,
   type ProjectHistoryStatus,
+  type ProjectSaveHistoryInfo,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import type { AgentVisualPhase } from "../store/projectStore.ts";
+import {
+  deriveDraftStages,
+  draftTaskElapsedMs,
+  type DraftStage,
+  type DraftTimelineEvent,
+} from "./draft-timeline.ts";
 import {
   createAgentRunView,
   elapsedSeconds,
@@ -58,6 +67,36 @@ export interface AgentChatOptions {
   readonly onPhase?: (phase: AgentVisualPhase) => void;
   /** M3-02c: the authoritative project accepted a confirmed draft. */
   readonly onDraftApplied?: (applied: AgentDraftApplied) => void;
+}
+
+/** Result of one project save, as handed over by `StudioShell` (M3-02b-2). */
+export interface AgentProjectSavedInput {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly graphRevision: number;
+  readonly history?: ProjectSaveHistoryInfo | null;
+}
+
+/** Two independent outcomes so the UI can say "project saved, history failed". */
+export interface AgentHistorySyncState {
+  readonly projectSaved: boolean;
+  readonly historySaved: boolean;
+  readonly path: string | null;
+  readonly message: string | null;
+}
+
+/**
+ * A refused history write because the server moved since this tab loaded it.
+ * The local content is kept intact; nothing is overwritten or resurrected.
+ */
+export interface AgentHistoryConflict {
+  readonly kind: "changed" | "cleared" | "unreadable";
+  readonly path: string;
+  readonly localVersionId: string | null;
+  readonly serverVersionId: string | null;
+  readonly serverConversations: number | null;
+  readonly serverDrafts: number | null;
+  readonly message: string;
 }
 
 export interface AgentSendInput {
@@ -136,16 +175,32 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   const historyLoading = ref(false);
   const historySaving = ref(false);
   const historyError = ref<string | null>(null);
+  const historyConflict = ref<AgentHistoryConflict | null>(null);
+  // Set when a trusted Studio save changed the project file SHA while the
+  // history binding still points at the previous SHA. The next history write
+  // relinks it using the SAME local base version (the server keeps the version
+  // until that write), so a failed write can be retried without bypassing CAS.
+  const historyRelinkPending = ref(false);
+  const historySync = ref<AgentHistorySyncState>({
+    projectSaved: false,
+    historySaved: false,
+    path: null,
+    message: null,
+  });
   const soundDraft = ref<AgentSoundDraft | null>(null);
   const draftArchive = ref<readonly AgentSoundDraft[]>([]);
   const runArchive = ref<readonly ProjectHistoryBundle["runs"][number][]>([]);
   const draftEvents = ref<readonly { type: string; at: string; payload: Readonly<Record<string, unknown>> }[]>([]);
   const drafting = ref(false);
   const draftTaskId = ref<string | null>(null);
-  const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation" | "building" | "completed" | "failed" | "cancelled">("idle");
+  const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation"
+    | "repair" | "execution" | "building" | "completed" | "failed" | "cancelled">("idle");
   const draftTaskLabel = ref("");
   const draftTaskStartedAt = ref<number | null>(null);
   const draftElapsed = ref(0);
+  const draftPreviewUrl = ref<string | null>(null);
+  const draftPreviewLoading = ref(false);
+  const draftPreviewError = ref<string | null>(null);
   const draftError = ref<{
     message: string;
     diagnostics: readonly Readonly<Record<string, unknown>>[];
@@ -391,7 +446,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       summary: archived.summary,
       operationCount: archived.operationCount,
       code: archived.code,
-      diagnostics: [],
+      diagnostics: archived.diagnostics ?? [],
       instruction: archived.instruction,
       operations: archived.operations,
       draftGraphRevision: archived.draftGraphRevision,
@@ -399,6 +454,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       provider: archived.provider,
       usage: usageToHistory(archived.usage),
       latencyMs: archived.latencyMs,
+      ...(archived.execution ? { execution: archived.execution } : {}),
     };
   }
 
@@ -420,6 +476,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       latencyMs: record.latencyMs ?? null,
       createdAt: record.createdAt,
       status: record.status,
+      ...(record.execution ? { execution: record.execution } : {}),
+      ...(record.diagnostics ? { diagnostics: record.diagnostics } : {}),
     };
   }
 
@@ -476,6 +534,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
 
   function resetDraftState(): void {
     cancelDraftStream();
+    clearDraftPreview();
     soundDraft.value = null;
     draftArchive.value = [];
     runArchive.value = [];
@@ -499,6 +558,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     historyLoading.value = false;
     historySaving.value = false;
     historyError.value = null;
+    historyConflict.value = null;
+    historyRelinkPending.value = false;
+    historySync.value = { projectSaved: false, historySaved: false, path: null, message: null };
     run.value = createAgentRunView();
     agentError.value = null;
     testResult.value = null;
@@ -525,6 +587,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     try {
       const snapshot = await client.projectHistory(scope.sessionId);
       if (!isCurrentScope(epoch, scope)) return;
+      historyConflict.value = null;
+      historyRelinkPending.value = false;
       historyStatus.value = snapshot.status;
       if (snapshot.status.state !== "ok") {
         conversation.value = null;
@@ -544,6 +608,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         (item) => item.id !== latest.id);
     } catch (error) {
       if (!isCurrentScope(epoch, scope)) return;
+      historyConflict.value = null;
       historyStatus.value = { state: "invalid", message: errorFrom(error).message, savedAt: null };
       conversation.value = null;
     } finally {
@@ -578,35 +643,391 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     if (project.value !== null) project.value = { ...project.value, graphRevision };
   }
 
-  async function saveProjectHistory(path: string): Promise<boolean> {
+  /** Read the server's current history version (never used to bypass CAS). */
+  async function readServerHistoryVersion(sessionId: string): Promise<{
+    versionId: string | null;
+    bundle: ProjectHistoryBundle | null;
+    state: string;
+  } | null> {
+    try {
+      const snapshot = await client.projectHistory(sessionId);
+      const ok = snapshot.status.state === "ok";
+      return {
+        versionId: ok ? (snapshot.status.versionId ?? null) : null,
+        bundle: ok ? snapshot.bundle : null,
+        state: snapshot.status.state,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function historyStatusFromSaved(saved: ProjectHistorySaved): ProjectHistoryStatus {
+    return {
+      state: "ok",
+      message: `saved ${saved.conversations} conversation(s)`,
+      savedAt: saved.savedAt,
+      versionId: saved.versionId ?? null,
+      revision: saved.revision ?? 0,
+    };
+  }
+
+  function conflictMessage(kind: AgentHistoryConflict["kind"]): string {
+    if (kind === "cleared") {
+      return "服务器上的创作历史已被其他窗口清空；本地保存不会恢复已删除的历史。"
+        + "本地内容仍保留在内存中，可另存为新工程后继续。";
+    }
+    if (kind === "unreadable") {
+      return "服务器上的创作历史无法读取（损坏、归属不符或工程文件被外部替换）；"
+        + "本次保存未改写历史，本地内容仍保留在内存中。";
+    }
+    return "服务器上的创作历史已被其他窗口修改；本次保存没有覆盖它，"
+      + "本地未同步内容仍保留在内存中。可先另存为新工程以保留本地内容。";
+  }
+
+  function setHistoryConflict(input: {
+    kind: AgentHistoryConflict["kind"];
+    path: string;
+    localVersionId: string | null;
+    serverVersionId: string | null;
+    serverConversations: number | null;
+    serverDrafts: number | null;
+  }): void {
+    const message = conflictMessage(input.kind);
+    historyConflict.value = {
+      kind: input.kind,
+      path: input.path,
+      localVersionId: input.localVersionId,
+      serverVersionId: input.serverVersionId,
+      serverConversations: input.serverConversations,
+      serverDrafts: input.serverDrafts,
+      message,
+    };
+    historyError.value = message;
+    historySync.value = { projectSaved: true, historySaved: false,
+                          path: input.path, message };
+  }
+
+  /**
+   * Refuse a write when the server moved since this tab loaded its history.
+   *
+   * Same-id content is *not* compared field by field: the persisted write
+   * version is the change token. Reading the latest bundle here is only for
+   * diagnostics (counts) and never becomes the CAS token of the write.
+   */
+  async function reportHistoryConflict(input: {
+    path: string;
+    sessionId: string;
+    localVersionId: string | null;
+    serverVersionId: string | null;
+    state: string;
+    bundle: ProjectHistoryBundle | null;
+  }): Promise<void> {
+    const kind: AgentHistoryConflict["kind"] = input.state !== "ok"
+      ? (input.state === "missing" ? "cleared" : "unreadable")
+      : "changed";
+    setHistoryConflict({
+      kind,
+      path: input.path,
+      localVersionId: input.localVersionId,
+      serverVersionId: input.serverVersionId,
+      serverConversations: kind === "changed" || kind === "cleared"
+        ? (input.bundle?.conversations.length ?? null) : null,
+      serverDrafts: kind === "changed" || kind === "cleared"
+        ? (input.bundle?.drafts.length ?? null) : null,
+    });
+  }
+
+  /**
+   * Write the in-memory creative history to the currently bound project path.
+   *
+   * ``expectedVersionId`` must be the version the local content was based on
+   * (or the target identity's version for first save / save-as). Passing the
+   * server's newest version just to make the write pass would overwrite another
+   * window's changes, so callers never do that.
+   */
+  async function saveProjectHistory(path: string, options: {
+    expectedVersionId?: string | null;
+    expectedSavedAt?: string | null;
+    sessionId?: string;
+  } = {}): Promise<boolean> {
     const scope = project.value;
     if (scope === null) {
       historyError.value = "project scope is not bound";
       return false;
     }
+    if (options.sessionId !== undefined && options.sessionId !== scope.sessionId) return false;
     const epoch = scopeEpoch;
     const token = ++historySaveToken;
-    const expectedSavedAt = historyStatus.value?.savedAt ?? null;
+    const nextScope = { ...scope, path };
+    project.value = nextScope;
+    const expectedVersionId = options.expectedVersionId !== undefined
+      ? options.expectedVersionId
+      : (historyStatus.value?.versionId ?? null);
     const bundle = buildHistoryBundle(path);
     historySaving.value = true;
     historyError.value = null;
+    historySync.value = { projectSaved: true, historySaved: false, path, message: null };
     try {
-      const saved = await client.saveProjectHistory(scope.sessionId, bundle, expectedSavedAt);
-      if (!isCurrentScope(epoch, scope) || token !== historySaveToken) return false;
-      historyStatus.value = { state: "ok",
-        message: `saved ${saved.conversations} conversation(s)`,
-        savedAt: saved.savedAt };
+      const saved = await client.saveProjectHistory(
+        nextScope.sessionId,
+        bundle,
+        options.expectedSavedAt !== undefined && options.expectedSavedAt !== null
+          ? { expectedSavedAt: options.expectedSavedAt }
+          : { expectedVersionId },
+      );
+      if (!isCurrentScope(epoch, nextScope) || token !== historySaveToken) return false;
+      historyStatus.value = historyStatusFromSaved(saved);
+      historyConflict.value = null;
+      historyRelinkPending.value = false;
+      historySync.value = { projectSaved: true, historySaved: true, path, message: null };
       return true;
     } catch (error) {
-      if (!isCurrentScope(epoch, scope) || token !== historySaveToken) return false;
-      historyError.value = errorFrom(error).message;
-      historyStatus.value = { state: "invalid", message: historyError.value, savedAt: null };
+      if (!isCurrentScope(epoch, nextScope) || token !== historySaveToken) return false;
+      const failure = errorFrom(error);
+      historyError.value = failure.message;
+      historySync.value = {
+        projectSaved: true,
+        historySaved: false,
+        path,
+        message: failure.message,
+      };
+      if (failure.code === "HISTORY_CONFLICT") {
+        // A write raced with another window between our check and the PUT. Keep
+        // the local base version (never the guessed newest one) and refuse.
+        historyConflict.value = {
+          kind: "changed",
+          path,
+          localVersionId: expectedVersionId ?? null,
+          serverVersionId: null,
+          serverConversations: null,
+          serverDrafts: null,
+          message: conflictMessage("changed"),
+        };
+      }
       return false;
     } finally {
-      if (isCurrentScope(epoch, scope) && token === historySaveToken) {
+      if (isCurrentScope(epoch, nextScope) && token === historySaveToken) {
         historySaving.value = false;
       }
     }
+  }
+
+  /**
+   * A project save completed (first save, ordinary save or save-as).
+   *
+   * - First save / save-as: the local in-memory history is authoritative for
+   *   that (new) identity; write with the target version the server reported.
+   * - Ordinary save of an already-loaded history: the local content may only be
+   *   written when the server still sits on the version this tab loaded. Any
+   *   external write (changed content, same-id edits, cleared history) refuses
+   *   the save instead of silently dropping or resurrecting data.
+   */
+  async function handleProjectSaved(input: AgentProjectSavedInput): Promise<boolean> {
+    const previous = project.value;
+    const previousPath = previous?.path ?? null;
+    const previousSession = previous?.sessionId ?? null;
+    if (previous === null || previousSession !== input.sessionId) {
+      project.value = {
+        sessionId: input.sessionId,
+        path: input.path,
+        graphRevision: input.graphRevision,
+      };
+    } else {
+      project.value = { ...previous, path: input.path,
+                        graphRevision: input.graphRevision };
+    }
+    const saveAs = previousPath !== null && previousPath !== input.path;
+    const firstSave = previousPath === null;
+    const info = input.history ?? null;
+
+    let targetVersionId: string | null | undefined;
+    if (info !== null) {
+      if (info.state === "ok" && typeof info.versionId === "string") {
+        targetVersionId = info.versionId;
+      } else if (info.state === "missing") {
+        targetVersionId = null;
+      } else {
+        targetVersionId = undefined; // unreadable target: read before deciding
+      }
+    } else {
+      targetVersionId = undefined; // older backend without history metadata
+    }
+    let serverState = info?.state ?? "ok";
+    let serverBundle: ProjectHistoryBundle | null = null;
+    if (targetVersionId === undefined) {
+      const server = await readServerHistoryVersion(input.sessionId);
+      if (project.value?.sessionId !== input.sessionId) return false;
+      if (server === null) {
+        setHistoryConflict({
+          kind: "unreadable", path: input.path,
+          localVersionId: historyStatus.value?.versionId ?? null,
+          serverVersionId: null, serverConversations: null, serverDrafts: null,
+        });
+        return false;
+      }
+      serverState = server.state;
+      serverBundle = server.bundle;
+      if (targetVersionId === undefined) {
+        targetVersionId = server.versionId;
+      }
+    }
+
+    if (firstSave || saveAs) {
+      // New project identity: local content is authoritative. For save-as the
+      // backend already copied A's history and reported the target version.
+      if (saveAs && serverState === "ok" && serverBundle !== null
+          && historyStatus.value?.versionId !== null
+          && serverBundle.conversations.length > 0
+          && info?.copied !== true) {
+        // Save-as over an identity whose history was NOT copied from this
+        // project (e.g. overwriting an unrelated existing project) would
+        // destroy that history; refuse instead of silently replacing it.
+        await reportHistoryConflict({
+          path: input.path, sessionId: input.sessionId,
+          localVersionId: historyStatus.value?.versionId ?? null,
+          serverVersionId: targetVersionId ?? null,
+          state: serverState, bundle: serverBundle,
+        });
+        return false;
+      }
+      historyConflict.value = null;
+      historyRelinkPending.value = false;
+      return saveProjectHistory(input.path, { expectedVersionId: targetVersionId });
+    }
+
+    // Ordinary save of the same project identity.
+    //
+    // A trusted Studio save writes the project file first, which changes its
+    // SHA while the history binding still points at the previous file. The save
+    // endpoint reports that as ``previousFileShaMatched`` + ``needsRelink`` and
+    // keeps the history version unchanged; the next history write uses the
+    // very same local base version to relink the SHA and save the content.
+    // An external replacement reports ``previousFileShaMatched: false`` and is
+    // never written through.
+    const localVersionId = historyStatus.value?.versionId ?? null;
+    const localState = historyStatus.value?.state ?? null;
+    if (info !== null) {
+      if (info.previousFileShaMatched === false) {
+        setHistoryConflict({
+          kind: "unreadable",
+          path: input.path,
+          localVersionId,
+          serverVersionId: null,
+          serverConversations: null,
+          serverDrafts: null,
+        });
+        return false;
+      }
+      if (targetVersionId === undefined) {
+        await reportHistoryConflict({
+          path: input.path, sessionId: input.sessionId,
+          localVersionId, serverVersionId: null,
+          state: info.state, bundle: null,
+        });
+        return false;
+      }
+      if (localState === null) {
+        if (targetVersionId !== null) {
+          await reportHistoryConflict({
+            path: input.path, sessionId: input.sessionId,
+            localVersionId: null, serverVersionId: targetVersionId,
+            state: info.state, bundle: null,
+          });
+          return false;
+        }
+        return saveProjectHistory(input.path, { expectedVersionId: null });
+      }
+      if (targetVersionId !== localVersionId) {
+        await reportHistoryConflict({
+          path: input.path, sessionId: input.sessionId,
+          localVersionId, serverVersionId: targetVersionId,
+          state: info.state, bundle: null,
+        });
+        return false;
+      }
+      historyConflict.value = null;
+      historyRelinkPending.value = info.needsRelink === true;
+      const written = await saveProjectHistory(input.path,
+                                               { expectedVersionId: localVersionId });
+      if (written) historyRelinkPending.value = false;
+      return written;
+    }
+
+    // Older backend without the save history metadata: fall back to reading the
+    // server version explicitly. A mismatch means the history is not readable
+    // (for example the project file was changed outside Studio) and is refused.
+    const server = await readServerHistoryVersion(input.sessionId);
+    if (project.value?.sessionId !== input.sessionId) return false;
+    if (server === null || server.state !== "ok") {
+      await reportHistoryConflict({
+        path: input.path, sessionId: input.sessionId, localVersionId,
+        serverVersionId: server?.versionId ?? null,
+        state: server?.state ?? "invalid", bundle: server?.bundle ?? null,
+      });
+      return false;
+    }
+    if (localState === null || server.versionId !== localVersionId) {
+      await reportHistoryConflict({
+        path: input.path, sessionId: input.sessionId, localVersionId,
+        serverVersionId: server.versionId, state: server.state,
+        bundle: server.bundle,
+      });
+      return false;
+    }
+    historyConflict.value = null;
+    return saveProjectHistory(input.path, { expectedVersionId: localVersionId });
+  }
+
+  /**
+   * Retry the history half of a save without bypassing protection.
+   *
+   * 1. Trusted same-path save whose history write failed (the project SHA and
+   *    the history binding are out of sync): the server kept the history version
+   *    unchanged, so retrying with the local base version is safe and CAS still
+   *    rejects any concurrent change.
+   * 2. Otherwise read the current server version: write only when it still
+   *    matches the local base; refuse and report the conflict when it does not.
+   */
+  async function retryProjectHistory(): Promise<boolean> {
+    const scope = project.value;
+    const path = scope?.path ?? null;
+    if (scope === null || path === null) {
+      historyError.value = "工程尚未保存，无法重试历史同步";
+      return false;
+    }
+    const epoch = scopeEpoch;
+    const localVersionId = historyStatus.value?.versionId ?? null;
+    const localState = historyStatus.value?.state ?? null;
+    if (!historyRelinkPending.value && historyError.value === null
+        && historyConflict.value === null && localState === "ok") {
+      // Nothing failed and nothing is pending: retry would only rewrite the
+      // same bundle and bump the version for no reason.
+      return true;
+    }
+    if (historyRelinkPending.value) {
+      const written = await saveProjectHistory(
+        path, { expectedVersionId: localState === null ? null : localVersionId });
+      if (written) historyRelinkPending.value = false;
+      return written;
+    }
+    const server = await readServerHistoryVersion(scope.sessionId);
+    if (epoch !== scopeEpoch || project.value?.sessionId !== scope.sessionId) return false;
+    if (server === null) {
+      historyError.value = "读取服务器历史失败，无法安全重试；本地内容仍保留。";
+      return false;
+    }
+    const expected = localState === null ? null : localVersionId;
+    if (server.versionId !== expected) {
+      await reportHistoryConflict({
+        path, sessionId: scope.sessionId, localVersionId,
+        serverVersionId: server.versionId, state: server.state,
+        bundle: server.bundle,
+      });
+      return false;
+    }
+    historyConflict.value = null;
+    return saveProjectHistory(path, { expectedVersionId: expected });
   }
 
   async function clearProjectHistory(): Promise<boolean> {
@@ -619,11 +1040,18 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       await client.clearProjectHistory(scope.sessionId);
       if (!isCurrentScope(epoch, scope)) return false;
       historyConversations.value = [];
-      historyStatus.value = { state: "missing", message: "history cleared", savedAt: null };
+      historyStatus.value = { state: "missing", message: "history cleared",
+                              savedAt: null, versionId: null, revision: 0 };
+      historySync.value = { projectSaved: true, historySaved: true,
+                            path: scope.path, message: null };
+      historyConflict.value = null;
+      historyRelinkPending.value = false;
       resetDraftState();
+      runArchive.value = [];
       conversation.value = null;
       run.value = createAgentRunView();
       emitPhase("idle");
+      historyError.value = null;
       return true;
     } catch (error) {
       if (!isCurrentScope(epoch, scope)) return false;
@@ -653,12 +1081,65 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     if (stage === "context") return "context";
     if (stage === "model") return "model";
     if (stage === "validation") return "validation";
+    if (stage === "repair") return "repair";
+    if (stage === "execution") return "execution";
     if (stage === "building") return "building";
+    if (eventType === "execution.started" || eventType === "execution.completed"
+        || eventType === "execution.failed") return "execution";
+    if (eventType === "repair.started" || eventType === "repair.completed") return "repair";
     if (eventType === "draft.created") return "building";
     if (eventType === "draft.completed") return "completed";
     if (eventType === "draft.cancelled") return "cancelled";
     if (eventType === "draft.failed") return "failed";
     return "starting";
+  }
+
+  const draftStages = computed<readonly DraftStage[]>(() => deriveDraftStages(
+    draftEvents.value.map((event): DraftTimelineEvent => ({
+      type: event.type,
+      at: event.at,
+      payload: event.payload,
+    })),
+  ));
+
+  const draftReportedElapsedMs = computed<number | null>(() => draftTaskElapsedMs(
+    draftEvents.value.map((event): DraftTimelineEvent => ({
+      type: event.type,
+      at: event.at,
+      payload: event.payload,
+    })),
+  ));
+
+  function clearDraftPreview(): void {
+    if (draftPreviewUrl.value !== null) {
+      try { URL.revokeObjectURL(draftPreviewUrl.value); } catch { /* session only */ }
+    }
+    draftPreviewUrl.value = null;
+    draftPreviewError.value = null;
+    draftPreviewLoading.value = false;
+  }
+
+  /** Real native-engine render of the unapplied candidate graph. */
+  async function previewSoundDraft(): Promise<boolean> {
+    const draft = soundDraft.value;
+    const scope = project.value;
+    if (draft === null || scope === null) return false;
+    clearDraftPreview();
+    draftPreviewLoading.value = true;
+    const epoch = scopeEpoch;
+    try {
+      const rendered = await client.previewSoundDraft(scope.sessionId, draft.draftId,
+                                                      { durationSeconds: 1 });
+      if (epoch !== scopeEpoch) return false;
+      draftPreviewUrl.value = URL.createObjectURL(rendered.wav);
+      return true;
+    } catch (error) {
+      if (epoch !== scopeEpoch) return false;
+      draftPreviewError.value = errorFrom(error).message;
+      return false;
+    } finally {
+      if (epoch === scopeEpoch) draftPreviewLoading.value = false;
+    }
   }
 
   function applyDraftTaskEvent(event: {
@@ -678,6 +1159,10 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         soundDraft.value = draft;
         draftArchive.value = [draft,
           ...draftArchive.value.filter((item) => item.draftId !== draft.draftId)];
+        // A successful (possibly auto-repaired) draft supersedes earlier
+        // validation diagnostics from this same task.
+        draftError.value = null;
+        emitPhase("draft-ready");
       }
       const conversationPayload = event.payload["conversation"] as AgentConversation | undefined;
       if (conversationPayload) conversation.value = conversationPayload;
@@ -702,6 +1187,11 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     if (event.type === "draft.completed" || event.type === "draft.cancelled") {
       drafting.value = false;
       stopDraftTimer();
+      const reported = draftTaskElapsedMs(draftEvents.value.map(
+        (entry): DraftTimelineEvent => ({
+          type: entry.type, at: entry.at, payload: entry.payload,
+        })));
+      if (reported !== null) draftElapsed.value = Math.round(reported / 1000);
     }
   }
 
@@ -844,6 +1334,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       });
       if (epoch !== scopeEpoch) return false;
       soundDraft.value = { ...draft, status: "applied" };
+      clearDraftPreview();
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "applied" } : item);
       options.onDraftApplied?.(applied);
@@ -872,6 +1363,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     try {
       await client.discardSoundDraft(scope.sessionId, draft.draftId);
       if (epoch !== scopeEpoch) return false;
+      clearDraftPreview();
       soundDraft.value = null;
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "discarded" } : item);
@@ -1258,6 +1750,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     historyLoading,
     historySaving,
     historyError,
+    historyConflict,
+    historySync,
     soundDraft,
     draftArchive,
     runArchive,
@@ -1268,6 +1762,11 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     draftTaskLabel,
     draftTaskStartedAt,
     draftElapsed,
+    draftStages,
+    draftReportedElapsedMs,
+    draftPreviewUrl,
+    draftPreviewLoading,
+    draftPreviewError,
     draftError,
     routing,
     lastRouteAction,
@@ -1293,6 +1792,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     setProjectScope,
     updateGraphRevision,
     saveProjectHistory,
+    handleProjectSaved,
+    retryProjectHistory,
     clearProjectHistory,
     openHistoryConversation,
     generateSoundDraft,
@@ -1300,6 +1801,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     cancelDraftTask,
     applySoundDraft,
     discardSoundDraft,
+    previewSoundDraft,
+    clearDraftPreview,
   };
 }
 

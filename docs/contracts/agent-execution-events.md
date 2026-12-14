@@ -140,10 +140,134 @@ Design constraints for these events (M3-02 input):
 - a confirmed agent draft is one undoable transaction, not a replay of the
   animation.
 
-## 5. Versioning
+## 5. Draft task events (M3-03, real execution stages)
+
+Status: additive section delivered by M3-03. These events belong to the
+**separate draft-task stream**, not to an `anae-agent/1` run: they have no
+`eventId`/`runId`, they are never appended to a run log, and they do not appear
+under `/agent/runs/*`. Their names are frozen from M3-03 on; a model statement
+alone never produces one.
+
+Transport (unchanged from M3-02): `POST /projects/{sessionId}/agent/draft/tasks`
+starts a task, `GET .../agent/draft/tasks/{taskId}/events?after=<sequence>`
+streams it as HTTP SSE with `data: <json>` frames and no `id:` line, and
+`POST .../agent/draft/tasks/{taskId}/cancel` requests cancellation. `after=N`
+returns events with `sequence > N` in order. The task store is process-local and
+in memory: a restart, eviction or dropped connection can end the stream without a
+terminal event. A client must then mark the draft `STREAM_INTERRUPTED`, keep the
+user-visible diagnostics it already received, and never present the draft as
+successful.
+
+### 5.1 Envelope
+
+Every task event is one JSON object:
+
+```json
+{
+  "sequence": 4,
+  "type": "execution.completed",
+  "timestamp": "2026-12-14T10:00:00Z",
+  "payload": { "stage": "execution", "label": "隔离执行完成", "attempt": 1,
+               "taskId": "exec-1a2b", "resources": {"wallMs": 118} }
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `sequence` | Starts at 1 and strictly increases within one task; append-only |
+| `timestamp` | UTC ISO-8601 seconds (`...Z`), host clock, display/diagnostic only |
+| `type` | One of the frozen types below |
+| `payload` | Type-specific; readers ignore unknown fields |
+
+Rules: no event after a terminal event; exactly one terminal event per task
+(`draft.completed` / `draft.failed` / `draft.cancelled`); `draft.created` is
+always followed by `draft.completed`; duplicate or non-increasing sequences from
+a reconnecting client must be ignored. Payload `label` is a short server-authored
+user-facing description; readers may localize it but must derive stage state from
+`type`/`payload.stage`, never from `label` text.
+
+### 5.2 Payload common fields
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `stage` | enum | `started` / `context` / `model` / `validation` / `repair` / `execution` / `building` / `done` — the real stage the event proves |
+| `label` | string | Short user-facing description authored by the host (zh-CN in the current build) |
+| `attempt` | integer | 1-based model call index (`1`, at most `2`); the first attempt is 1 |
+| `durationMs` | integer | Optional stage elapsed time measured by the host; never a client estimate |
+
+### 5.3 Events
+
+| Type | When (real host operation) | Payload beyond the common fields |
+| --- | --- | --- |
+| `draft.started` | Task accepted, before the project context snapshot | — |
+| `context.prepared` | Real module catalog + graph + revision snapshot read | `modules` (count), `nodes` (count), `graphRevision`, `definitionRevision`, `durationMs` |
+| `model.requested` | Messages handed to the provider adapter | `model` (nullable), `provider` (nullable) |
+| `model.completed` | Provider returned the completion, before parsing | `model`, `provider`, `latencyMs` (nullable), `usage` (provider usage object or `null`; same counters as `model.usage` in §2, `null` = not reported and must render as unknown), `durationMs` |
+| `validation.started` | Host parses the envelope and re-checks whitelist/parameters/ports | — |
+| `validation.failed` | Validation rejected this attempt; may be followed by `repair.started` or a terminal event | `error` (`{code,message,retryable}`), `diagnostics[]`, `operations[]`, `summary`, `durationMs` |
+| `repair.started` | A bounded auto-repair attempt begins (new model call) | `diagnostics[]` (the sanitized diagnostics being repaired) |
+| `repair.completed` | The repair attempt produced a result (success or another failure) | `outcome` (`created`/`validation_failed`/`execution_failed`/`cancelled`/`timeout`/`limit_exceeded`/`isolation_unavailable`/`internal_error`), `diagnostics[]`, `durationMs` |
+| `execution.started` | Isolated execution process started with a host-built task | `taskId`, `mode` (`"build"`), `isolation` (`{mode,verified,warnings[]}`), `limits` (`{wallSeconds,cpuSeconds,jobMemoryBytes,processMemoryBytes,activeProcesses,maxOutputBytes,maxResultBytes,maxTaskBytes}`) |
+| `execution.completed` | Isolated run finished **and** host revalidation accepted the candidate | `taskId`, `isolation`, `resources` (`{wallMs,cpuMs,peakMemoryBytes,outputBytes}`), `graphRevision`, `definitionRevision`, `durationMs` |
+| `execution.failed` | Isolated run failed, or host revalidation rejected its result | `taskId`, `error` (`{code,message,retryable}`), `diagnostics[]`, `isolation`, `resources` (nullable), `durationMs` |
+| `draft.building` | Host builds the final draft record from the verified candidate | — |
+| `draft.created` | Draft record stored (always before `draft.completed`) | `draftId`, `draft` (the full public draft record, including the additive `execution` object when present), `elapsedMs` |
+| `draft.completed` | Terminal success | `draftId`, `elapsedMs` |
+| `draft.failed` | Terminal failure | `error` (`{code,message,retryable}`), `diagnostics[]`, `operations[]`, `summary`, `stopReason`, `elapsedMs` |
+| `draft.cancelled` | Terminal cancellation | `elapsedMs` |
+
+Typical successful order:
+
+```text
+draft.started → context.prepared → model.requested → model.completed →
+validation.started → execution.started → execution.completed → draft.building →
+draft.created → draft.completed
+```
+
+One bounded repair attempt (budget default 1, hard cap 2 model calls):
+
+```text
+draft.started → context.prepared → model.requested → model.completed →
+validation.started → validation.failed → repair.started → model.requested →
+model.completed → validation.started → execution.started → execution.completed →
+draft.building → draft.created → draft.completed
+```
+
+Failure/cancel can terminate after any prefix with exactly one of `draft.failed`
+or `draft.cancelled`; when the repair budget is exhausted the host emits
+`draft.failed` with `error.code = "DRAFT_REPAIR_BUDGET_EXHAUSTED"` (and does not
+start another repair). `model.completed.payload.model`/`provider` may be `null`
+when a mock/unknown profile did not report them; UI renders "unknown", not a
+fabricated value.
+
+### 5.4 UI and timing rules
+
+- Light a stage **only** when its real event arrived: `model` on
+  `model.requested`/`model.completed`, `validation` on `validation.*`,
+  `repair` on `repair.*`, `execution` on `execution.*`, `building` on
+  `draft.building`. A stage must never be lit from the previous stage, a timer,
+  or model text.
+- Use server timings where provided (`model.completed.latencyMs`,
+  `execution.completed.durationMs`, `execution.completed.resources`,
+  terminal `elapsedMs`). A client-side clock may be shown as a provisional
+  elapsed indicator, but server values win once available.
+- A model reply, `summary` or reasoning fragment is **not** evidence of
+  execution success. Only `execution.completed` (host revalidation passed) plus
+  `draft.created` may be presented as a generated draft; otherwise the UI shows
+  the failure/cancel state and diagnostics.
+- If the stream ends without a terminal event, enter `STREAM_INTERRUPTED`; keep
+  the last real stage visible as interrupted (not completed) and do not offer
+  apply for a draft that was never created.
+- Terminal events are final: a late event with a higher sequence after a
+  terminal event belongs to a broken/reused task and must be ignored.
+
+## 6. Versioning
 
 `anae-agent/1` covers this document and
 [`agent-model-provider.md`](agent-model-provider.md). Adding an event type or
 an optional payload field is compatible; renaming/removing a field or changing
 the meaning of a sequence is a breaking change and bumps the generation string
-reported by `GET /settings.contractVersion`.
+reported by `GET /settings.contractVersion`. The draft-task layer in §5 is an
+additive, separate envelope; adding its types/optional payload fields does not
+change the `anae-agent/1` generation string, and its events must never be merged
+into a run envelope.

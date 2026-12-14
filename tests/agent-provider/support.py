@@ -81,6 +81,8 @@ class FakeModelServer:
         self.expected_key: Optional[str] = None
         self.delay_seconds = 0.0
         self.content = "Hello from the fake model."
+        # Sequential non-streaming replies (for auto-repair / retry tests).
+        self.contents: List[str] = []
         self.usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         self.redirect_target: Optional[str] = None
         self.stream_pieces = ["Hello", " from", " the", " fake", " model."]
@@ -117,6 +119,12 @@ class FakeModelServer:
             if not self.requests:
                 raise AssertionError("the fake provider received no request")
             return self.requests[-1]
+
+    def next_content(self) -> str:
+        with self.lock:
+            if self.contents:
+                return self.contents.pop(0)
+            return self.content
 
     # -- handler ---------------------------------------------------------
 
@@ -246,7 +254,8 @@ class FakeModelServer:
                 # default: a normal non-streaming completion
                 self._json(200, {
                     "model": body.get("model", "fake-chat") if isinstance(body, dict) else "fake-chat",
-                    "choices": [{"message": {"role": "assistant", "content": fake.content},
+                    "choices": [{"message": {"role": "assistant",
+                                             "content": fake.next_content()},
                                  "finish_reason": "stop"}],
                     "usage": fake.usage,
                 })
@@ -475,13 +484,14 @@ class LiveAgentService:
         self.process: Optional[subprocess.Popen] = None
         self._log = None
 
-    def start(self) -> "LiveAgentService":
+    def start(self, **extra_env: str) -> "LiveAgentService":
         env = {key: value for key, value in os.environ.items()
                if not key.upper().startswith("ANAE_")}
         env["PYTHONPATH"] = os.pathsep.join([str(CORE_PYTHON), str(SERVICE_DIR)])
         env["ANAE_AGENT_SETTINGS_FILE"] = str(self.settings_file)
         env["ANAE_SESSIONS_DIR"] = str(self.sessions_dir)
         env["ANAE_AGENT_DISABLE_CREDENTIAL_PROTECTION"] = "1"
+        env.update(extra_env)
         self._log = open(self.log_path, "wb")
         self.process = subprocess.Popen(
             [sys.executable, "-B", "-m", "uvicorn", "app:create_app", "--factory",

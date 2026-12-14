@@ -11,6 +11,7 @@ import type {
 import LiquidGlassMenu, { type LiquidMenuItem } from "../fx/glass/LiquidGlassMenu.vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
 import { SUPPORTED_LOCALES, type Locale } from "../i18n/index.ts";
+import type { SaveResult } from "../../../../packages/anae-api-client/src/index.ts";
 import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.vue";
 import EventsPanel from "../panels/EventsPanel.vue";
 import ModuleCatalogPanel from "../panels/ModuleCatalogPanel.vue";
@@ -59,7 +60,7 @@ const canvasMode = ref<CanvasViewMode>("draw");
 const scriptViewSource = ref<"graph" | "agent">("graph");
 
 const studio = useStudio(previewPlayer, {
-  onProjectSaved: (path) => { void onAgentProjectSaved(path); },
+  onProjectSaved: (path, saved) => onAgentProjectSaved(path, saved),
   onProjectOpened: () => { void syncAgentProjectScope(); },
 });
 provide("scriptStudio", studio);
@@ -212,13 +213,31 @@ function syncAgentProjectScope(): void {
     graphRevision: authoritative.revision?.graphRevision ?? 0,
   });
 }
-async function onAgentProjectSaved(path: string): Promise<void> {
+async function onAgentProjectSaved(path: string, saved: SaveResult): Promise<void> {
   const authoritative = studio.snapshot.value.authoritative;
-  if (authoritative.sessionId === null) return;
-  await agent.saveProjectHistory(path);
-  if (agent.historyError.value !== null) {
-    setStatusNote(`历史保存失败：${agent.historyError.value}（工程已保存，可在 Agent 面板重试）`);
+  const sessionId = authoritative.sessionId;
+  if (sessionId === null) return;
+  // The save itself succeeded; the project file is on disk either way. History
+  // is a second, separately reported result (M3-02b-2 requirement): bind the
+  // new path first, then write with the version the server reported.
+  const synced = await agent.handleProjectSaved({
+    sessionId,
+    path,
+    graphRevision: authoritative.revision?.graphRevision ?? 0,
+    history: saved.history ?? null,
+  });
+  if (!synced) {
+    setStatusNote(t("agent.historySavePending", {
+      message: agent.historyError.value ?? "",
+    }));
   }
+}
+
+function onAgentSaveAsFromConflict(): void {
+  // Recovery path for a refused history write: keep the local in-memory
+  // content by writing it to a new project identity instead of overwriting
+  // the server history that changed underneath this window.
+  void saveProjectAsDialog();
 }
 watch(() => studio.snapshot.value.authoritative.revision?.graphRevision, (value) => {
   if (typeof value === "number") agent.updateGraphRevision(value);
@@ -880,6 +899,7 @@ function onBottomTabSelect(id: string): void {
         :max-tab-width="dockSizes.rightWidth - 20"
         :agent="agent"
         :t="t"
+        :on-save-as="onAgentSaveAsFromConflict"
         @update:active-tab="(tab) => (rightTab = tab)"
       />
 

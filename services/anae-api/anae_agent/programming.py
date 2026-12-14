@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 MAX_OPERATIONS = 128
@@ -252,20 +253,25 @@ def _number(value: Any) -> Optional[float]:
 def _diagnostic(*, operation_index: int, operation_type: str, code: str,
                 message: str, suggestion: str, node_id: Optional[str] = None,
                 parameter_id: Optional[str] = None, value: Any = None,
-                minimum: Any = None, maximum: Any = None, unit: str = "") -> dict:
+                minimum: Any = None, maximum: Any = None, unit: str = "",
+                expected_type: Optional[str] = None,
+                repairable: bool = True) -> dict:
     return {
         "severity": "error",
         "code": code,
         "operationIndex": operation_index,
         "operationType": operation_type,
         "nodeId": node_id,
+        "moduleId": None,
         "parameterId": parameter_id,
         "value": value,
+        "expectedType": expected_type,
         "allowedRange": None if minimum is None and maximum is None
         else {"minimum": minimum, "maximum": maximum},
         "unit": unit,
         "message": message,
         "suggestion": suggestion,
+        "repairable": repairable,
     }
 
 
@@ -317,7 +323,7 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
             diagnostics.append(_diagnostic(
                 operation_index=index + 1, operation_type=str(kind), code="UNKNOWN_OPERATION",
                 message=f"不支持的操作类型 {kind!r}。",
-                suggestion="使用白名单中的四类操作。"))
+                suggestion="使用白名单中的四类操作。", repairable=False))
             continue
         if kind == "node.add":
             node = operation.get("node")
@@ -515,6 +521,19 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                     node_id=node_id, value=output.get("portId"),
                     message=f"节点 {node_id} 没有输出端口 {output.get('portId')}。",
                     suggestion=f"可用输出端口：{', '.join(sorted(outputs)) or '（无）'}。"))
+    # Fill the module id of every diagnostic that references a node so the
+    # model (and the Studio UI) can read module, parameter, range and unit from
+    # one object. Operation values are the source for newly added nodes.
+    operation_modules: Dict[str, str] = {}
+    for operation in operations:
+        node = operation.get("node") if isinstance(operation, Mapping) else None
+        if isinstance(node, Mapping) and isinstance(node.get("id"), str):
+            operation_modules[str(node.get("id"))] = str(node.get("moduleId") or "")
+    for item in diagnostics:
+        node_id = item.get("nodeId")
+        if item.get("moduleId") is None and isinstance(node_id, str):
+            item["moduleId"] = operation_modules.get(node_id) or (
+                str(nodes[node_id].get("moduleId")) if node_id in nodes else None)
     return diagnostics
 
 
@@ -532,6 +551,59 @@ def _sdk_diagnostics(error: Mapping[str, Any]) -> List[dict]:
     return [{"severity": "error", "code": str(error.get("code", "DRAFT_INVALID")),
              "message": str(error.get("message") or "草稿操作没有通过 SDK 校验。"),
              "suggestion": "对照模块目录检查节点、端口和参数。"}]
+
+
+_OPERATION_PATH_INDEX = re.compile(r"operations\[(\d+)\]")
+
+
+def diagnostics_for_sdk_error(error: Mapping[str, Any],
+                              operations: Sequence[Mapping[str, Any]] = ()
+                              ) -> List[dict]:
+    """Map an SDK/Core failure to public, actionable execution diagnostics.
+
+    The SDK error keeps a JSON ``path`` (for example
+    ``operations[5].node.parameters.frequency``); the operation index lets the
+    model repair a specific operation and the Studio point at it. Lock and
+    revision failures are explicitly not auto-repairable.
+    """
+
+    code = str(error.get("code") or "DRAFT_INVALID")
+    raw = error.get("diagnostics")
+    result: List[dict] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            path = item.get("path")
+            index = 0
+            if isinstance(path, str):
+                match = _OPERATION_PATH_INDEX.search(path)
+                if match is not None:
+                    index = int(match.group(1)) + 1
+            operation_type = ""
+            if 0 < index <= len(operations):
+                candidate = operations[index - 1]
+                if isinstance(candidate, Mapping):
+                    operation_type = str(candidate.get("type") or "")
+            item_code = str(item.get("code") or code)
+            diag = _diagnostic(
+                operation_index=index, operation_type=operation_type,
+                code=item_code,
+                message=str(item.get("message") or error.get("message")
+                            or "SDK 校验失败。"),
+                suggestion="按诊断修正节点、端口或参数后重试。",
+                repairable=item_code not in ("LOCKED_SCOPE", "REVISION_CONFLICT"),
+            )
+            if isinstance(path, str):
+                diag["path"] = path
+            result.append(diag)
+    if not result:
+        result.append(_diagnostic(
+            operation_index=0, operation_type="", code=code,
+            message=str(error.get("message") or "草稿操作没有通过 SDK 校验。"),
+            suggestion="对照模块目录检查节点、端口和参数。",
+            repairable=code not in ("LOCKED_SCOPE", "REVISION_CONFLICT")))
+    return result
 
 
 def apply_operations(sdk: Any, document: Mapping[str, Any],

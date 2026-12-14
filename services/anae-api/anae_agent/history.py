@@ -32,9 +32,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -42,6 +44,20 @@ FORMAT = "anae-project-history"
 VERSION = 1
 HISTORY_ROOT = ".anae/history"
 FILE_NAME = "project-history.v1.json"
+
+# Persisted write version. ``savedAt`` stays the human-readable clock, but the
+# new/old decision never depends on it: every accepted write bumps an integer
+# ``revision`` and replaces an opaque ``writeId`` that is unique per write.
+# Both fields are additive to format v1; old files without them still load and
+# old clients that only send ``expectedSavedAt`` keep their previous semantics
+# (with a strictly increasing millisecond ``savedAt`` to disambiguate writes
+# inside the same second).
+REVISION_KEY = "revision"
+WRITE_ID_KEY = "writeId"
+WRITE_ID_PREFIX = "hw-"
+_WRITE_ID = re.compile(r"^hw-[0-9a-f]{16,40}$")
+_LOCK_FILE = ".history.lock"
+_LOCK_TIMEOUT_SECONDS = 10.0
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_CONVERSATIONS = 50
@@ -77,12 +93,30 @@ _DRAFT_KEYS = {
     "draftId", "conversationId", "baseGraphRevision", "status", "createdAt",
     "summary", "operationCount", "code", "diagnostics", "instruction",
     "operations", "draftGraphRevision", "model", "provider", "usage", "latencyMs",
+    "execution",
+}
+
+# M3-03: the execution summary is host-generated and public. It is bounded and
+# whitelisted at the top level; nested attempts/resources stay small (the whole
+# file is already capped) and are scanned for credential-like keys.
+_EXECUTION_KEYS = {
+    "status", "taskId", "mode", "isolation", "hostVerified", "graphId",
+    "baseGraphRevision", "baseDefinitionRevision", "attempts", "repair",
+    "resources", "startedAt", "finishedAt", "durationMs", "stopReason",
+    "codeSha256", "graphSha256", "modelCalls", "isolationVerified", "timings",
+    "diagnostics", "operationCount", "usage",
+}
+_EXECUTION_MAX_BYTES = 64 * 1024
+_SENSITIVE_KEY_NAMES = {
+    "reasoning", "apikey", "api_key", "authorization", "cookie", "password",
+    "secret", "headers", "credential", "credentials", "access_token",
+    "refresh_token",
 }
 _CONVERSATION_KEYS = {"id", "title", "createdAt", "updatedAt", "messages"}
 _PROJECT_KEYS = {"key", "path", "fileName", "graphId", "createdAt", "fileSha256"}
 _BUNDLE_KEYS = {
-    "format", "version", "project", "savedAt", "conversations", "runs",
-    "drafts", "checkpoints",
+    "format", "version", "project", "savedAt", "revision", "writeId",
+    "conversations", "runs", "drafts", "checkpoints",
 }
 
 _LOCK = threading.RLock()
@@ -130,7 +164,160 @@ def history_file(project_path: str | os.PathLike[str]) -> Path:
 
 
 def _now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return _utc_text(_utc_now())
+
+
+def _utc_now() -> datetime:
+    """The one clock used for persisted timestamps (patchable in tests)."""
+
+    return datetime.now(timezone.utc)
+
+
+def _utc_text(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+_ISO_PARTS = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$")
+
+
+def _parse_iso(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    match = _ISO_PARTS.match(value)
+    if match is None:
+        return None
+    fraction = (match.group(7) or "0").ljust(9, "0")[:6]
+    try:
+        return datetime(int(match.group(1)), int(match.group(2)), int(match.group(3)),
+                        int(match.group(4)), int(match.group(5)), int(match.group(6)),
+                        int(fraction), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _next_saved_at(previous: Optional[str]) -> str:
+    """A display timestamp that strictly increases even with a frozen clock."""
+
+    moment = _utc_now()
+    prior = _parse_iso(previous)
+    if prior is not None and moment <= prior:
+        moment = prior + timedelta(milliseconds=1)
+    return _utc_text(moment)
+
+
+def _new_write_id() -> str:
+    """An opaque identifier that differs on every accepted write."""
+
+    stamp = format(time.time_ns() & 0xFFFFFFFFFFFF, "012x")
+    return WRITE_ID_PREFIX + stamp + secrets.token_hex(8)
+
+
+def _read_metadata(target: Path, expected_key: str) -> Dict[str, Any]:
+    """Tolerant read of the current persisted version (never raises).
+
+    A missing, corrupt, unknown-version or differently bound file counts as "no
+    current version" so an explicit first write can repair it; only a file
+    carrying *this* project's binding becomes the CAS baseline.
+    """
+
+    info: Dict[str, Any] = {"savedAt": None, "revision": 0, "writeId": None}
+    try:
+        raw = target.read_bytes()
+    except (FileNotFoundError, OSError):
+        return info
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return info
+    if not isinstance(parsed, Mapping):
+        return info
+    if parsed.get("format") != FORMAT or parsed.get("version") != VERSION:
+        return info
+    project = parsed.get("project")
+    if not isinstance(project, Mapping) or project.get("key") != expected_key:
+        return info
+    saved_at = parsed.get("savedAt")
+    if isinstance(saved_at, str) and _is_iso(saved_at):
+        info["savedAt"] = saved_at
+    revision = parsed.get("revision")
+    if isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0:
+        info["revision"] = revision
+    write_id = parsed.get("writeId")
+    if isinstance(write_id, str) and _WRITE_ID.match(write_id):
+        info["writeId"] = write_id
+    return info
+
+
+def _history_write_lock(target: Path) -> "_HistoryFileLock":
+    return _HistoryFileLock(target.parent.parent / _LOCK_FILE)
+
+
+class _HistoryFileLock:
+    """Cross-process advisory lock around the read/CAS/write critical section.
+
+    The in-process ``threading.RLock`` already serialises request threads; this
+    lock additionally prevents two service processes from racing on the same
+    project directory. It is released by the OS if the process dies.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._fd: Optional[int] = None
+        self._locked = False
+
+    def __enter__(self) -> "_HistoryFileLock":
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            self._fd = None
+            return self
+        if os.name == "nt":
+            import msvcrt
+
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                    self._locked = True
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise HistoryError(
+                            "HISTORY_BUSY",
+                            "history is being written by another process; retry.",
+                            status=503) from None
+                    time.sleep(0.02)
+        else:  # pragma: no cover - exercised on POSIX CI only
+            import fcntl
+
+            fcntl.flock(self._fd, fcntl.LOCK_EX)
+            self._locked = True
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self._fd is None:
+            return
+        if self._locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(self._fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+                else:  # pragma: no cover - exercised on POSIX CI only
+                    import fcntl
+
+                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(self._fd)
+        except OSError:
+            pass
+        self._fd = None
+        self._locked = False
 
 
 def _is_iso(value: Any) -> bool:
@@ -328,6 +515,56 @@ def _operations(value: Any, draft_id: str) -> List[Dict[str, Any]]:
     return result
 
 
+def _reject_sensitive_keys(value: Any, path: str = "draft.execution") -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            name = str(key).lower()
+            if name in _SENSITIVE_KEY_NAMES:
+                raise HistoryError(
+                    "HISTORY_INVALID",
+                    f"{path} must not persist the private field {key!r}.")
+            _reject_sensitive_keys(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_sensitive_keys(item, f"{path}[{index}]")
+
+
+def _execution(value: Any) -> Optional[Dict[str, Any]]:
+    """Validate the optional M3-03 execution summary of a draft."""
+
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise HistoryError("HISTORY_INVALID", "draft.execution must be an object.")
+    _ensure_keys(value, _EXECUTION_KEYS, "draft.execution")
+    _reject_sensitive_keys(value)
+    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > _EXECUTION_MAX_BYTES:
+        raise HistoryError("HISTORY_TOO_LARGE",
+                           "draft.execution is larger than the allowed limit.",
+                           status=413)
+    mode = value.get("mode", "")
+    if mode is not None and not isinstance(mode, str):
+        raise HistoryError("HISTORY_INVALID", "draft.execution.mode must be a string.")
+    isolation = value.get("isolation")
+    if isolation is not None:
+        if not isinstance(isolation, Mapping):
+            raise HistoryError("HISTORY_INVALID",
+                               "draft.execution.isolation must be an object.")
+        if not isinstance(isolation.get("mode", ""), str):
+            raise HistoryError("HISTORY_INVALID",
+                               "draft.execution.isolation.mode must be a string.")
+    attempts = value.get("attempts", [])
+    if not isinstance(attempts, list) or len(attempts) > 4:
+        raise HistoryError("HISTORY_INVALID",
+                           "draft.execution.attempts must be a list of at most 4 items.")
+    for index, item in enumerate(attempts):
+        if not isinstance(item, Mapping):
+            raise HistoryError("HISTORY_INVALID",
+                               f"draft.execution.attempts[{index}] must be an object.")
+    return dict(value)
+
+
 def _draft(value: Any) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HistoryError("HISTORY_INVALID", "draft must be an object.")
@@ -389,6 +626,7 @@ def _draft(value: Any) -> Dict[str, Any]:
         "provider": provider,
         "usage": _usage(value.get("usage")),
         "latencyMs": latency,
+        "execution": _execution(value.get("execution")),
     }
 
 
@@ -461,6 +699,17 @@ def validate_bundle(bundle: Any, *, project_path: str,
         if not isinstance(checkpoint, Mapping):
             raise HistoryError("HISTORY_INVALID", "checkpoints must be objects.")
 
+    revision = bundle.get(REVISION_KEY, 0)
+    if revision is None:
+        revision = 0
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        raise HistoryError("HISTORY_INVALID",
+                           "history.revision must be a non-negative integer.")
+    write_id = bundle.get(WRITE_ID_KEY)
+    if write_id is not None:
+        if not isinstance(write_id, str) or _WRITE_ID.match(write_id) is None:
+            raise HistoryError("HISTORY_INVALID", "history.writeId is not a valid write id.")
+
     result = {
         "format": FORMAT,
         "version": VERSION,
@@ -476,6 +725,8 @@ def validate_bundle(bundle: Any, *, project_path: str,
             "fileSha256": file_sha256,
         },
         "savedAt": _optional_iso(bundle.get("savedAt"), "history.savedAt") or _now_iso(),
+        REVISION_KEY: revision,
+        WRITE_ID_KEY: write_id,
         "conversations": [_conversation(item) for item in conversations],
         "runs": [_run(item) for item in runs],
         "drafts": [_draft(item) for item in drafts],
@@ -502,10 +753,22 @@ def empty_bundle(project_path: str, graph_id: Optional[str] = None) -> Dict[str,
             "fileSha256": None,
         },
         "savedAt": _now_iso(),
+        REVISION_KEY: 0,
+        WRITE_ID_KEY: None,
         "conversations": [],
         "runs": [],
         "drafts": [],
         "checkpoints": [],
+    }
+
+
+def _status(state: str, message: str, bundle: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    return {
+        "state": state,
+        "message": message,
+        "savedAt": None if bundle is None else bundle.get("savedAt"),
+        "versionId": None if bundle is None else bundle.get(WRITE_ID_KEY),
+        "revision": 0 if bundle is None else bundle.get(REVISION_KEY, 0),
     }
 
 
@@ -525,53 +788,43 @@ def load_history(project_path: str,
     try:
         raw = target.read_bytes()
     except FileNotFoundError:
-        return empty, {"state": "missing", "message": "no saved history", "savedAt": None}
+        return empty, _status("missing", "no saved history")
     except OSError as error:
-        return empty, {"state": "invalid",
-                       "message": f"history could not be read: {error}", "savedAt": None}
+        return empty, _status("invalid", f"history could not be read: {error}")
     if len(raw) > MAX_FILE_BYTES:
-        return empty, {"state": "invalid", "message": "history file is too large",
-                       "savedAt": None}
+        return empty, _status("invalid", "history file is too large")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return empty, {"state": "invalid", "message": "history file is not valid JSON",
-                       "savedAt": None}
+        return empty, _status("invalid", "history file is not valid JSON")
     if not isinstance(parsed, Mapping):
-        return empty, {"state": "invalid", "message": "history file is not an object",
-                       "savedAt": None}
+        return empty, _status("invalid", "history file is not an object")
     if parsed.get("version") != VERSION:
-        return empty, {"state": "invalid",
-                       "message": f"history version {parsed.get('version')!r} is not supported",
-                       "savedAt": None}
+        return empty, _status(
+            "invalid", f"history version {parsed.get('version')!r} is not supported")
     project = parsed.get("project")
     if not isinstance(project, Mapping):
-        return empty, {"state": "invalid", "message": "history has no project binding",
-                       "savedAt": None}
+        return empty, _status("invalid", "history has no project binding")
     stored_key = project.get("key")
     stored_path = project.get("path")
     if stored_key != project_key(canonical) or (
             stored_path is not None
             and canonical_project_path(stored_path) != canonical):
-        return empty, {"state": "mismatch",
-                       "message": "history belongs to a different project", "savedAt": None}
+        return empty, _status("mismatch", "history belongs to a different project")
     if graph_id is not None and project.get("graphId") not in (None, graph_id):
-        return empty, {"state": "mismatch",
-                       "message": "history belongs to a different SoundGraph", "savedAt": None}
+        return empty, _status("mismatch", "history belongs to a different SoundGraph")
     stored_sha = project.get("fileSha256")
     current_sha = _file_sha256(canonical)
     if isinstance(stored_sha, str) and current_sha is not None and stored_sha != current_sha:
-        return empty, {"state": "mismatch",
-                       "message": "the project file changed outside Studio",
-                       "savedAt": None}
+        return empty, _status(
+            "mismatch", "the project file changed outside Studio")
     try:
         bundle = validate_bundle(parsed, project_path=canonical, graph_id=graph_id,
                                  file_sha256=current_sha)
     except HistoryError as error:
-        return empty, {"state": "invalid", "message": error.message, "savedAt": None}
-    return bundle, {"state": "ok",
-                    "message": f"restored {len(bundle['conversations'])} conversation(s)",
-                    "savedAt": bundle["savedAt"]}
+        return empty, _status("invalid", error.message)
+    return bundle, _status(
+        "ok", f"restored {len(bundle['conversations'])} conversation(s)", bundle)
 
 
 def _atomic_write(target: Path, payload: bytes) -> None:
@@ -600,8 +853,26 @@ def _file_sha256(path: str) -> Optional[str]:
 
 
 def write_history(project_path: str, graph_id: str, bundle: Mapping[str, Any],
-                  *, expected_saved_at: Any = _UNSET) -> Dict[str, Any]:
-    """Validate and atomically write a bundle. The project file is never touched."""
+                  *, expected_saved_at: Any = _UNSET,
+                  expected_version_id: Any = _UNSET) -> Dict[str, Any]:
+    """Validate and atomically write a bundle. The project file is never touched.
+
+    Concurrency is decided by a persisted write version, not by ``savedAt``:
+
+    * ``expected_version_id`` is the ``writeId`` returned by the last read or
+      write. ``None`` means "expect no history yet"; any other value must equal
+      the file's current ``writeId``.
+    * ``expected_saved_at`` is the legacy CAS used by old clients. An explicit
+      ``None`` means "expect no history"; a timestamp must equal the current
+      one exactly.
+    * Passing neither is the server-side explicit rebind path (first write,
+      history repair, save-as copy). It is never what the Studio save flow uses
+      once it has a version.
+
+    The version is computed, compared, validated and written inside one
+    critical section (in-process lock + cross-process advisory file lock), so
+    two saves can never both pass the check and one cannot overwrite the other.
+    """
 
     canonical = canonical_project_path(project_path)
     try:
@@ -616,33 +887,47 @@ def write_history(project_path: str, graph_id: str, bundle: Mapping[str, Any],
     if file_sha is None:
         raise HistoryError("HISTORY_UNAVAILABLE",
                            "the project file is not readable.", status=503)
-    candidate = dict(bundle)
-    candidate["savedAt"] = _now_iso()
-    validated = validate_bundle(candidate, project_path=canonical, graph_id=graph_id,
-                                file_sha256=file_sha)
-    payload = json.dumps(validated, ensure_ascii=False, indent=2,
-                         sort_keys=False).encode("utf-8")
     target = history_file(canonical)
-    with _LOCK:
-        current_saved_at: Optional[str] = None
-        try:
-            existing = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(existing, Mapping):
-                value = existing.get("savedAt")
-                current_saved_at = value if isinstance(value, str) else None
-        except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
-            current_saved_at = None
-        if expected_saved_at is not _UNSET and expected_saved_at != current_saved_at:
-            raise HistoryError(
-                "HISTORY_CONFLICT",
-                "history changed since it was loaded; reload before saving again.",
-                status=409)
+    with _LOCK, _history_write_lock(target):
+        current = _read_metadata(target, project_key(canonical))
+        current_saved_at: Optional[str] = current["savedAt"]
+        current_version_id: Optional[str] = current["writeId"]
+        if expected_version_id is not _UNSET:
+            if expected_version_id is not None and not isinstance(expected_version_id, str):
+                raise HistoryError("HISTORY_INVALID",
+                                   "expectedVersionId must be a string or null.")
+            if (expected_version_id or None) != (current_version_id or None):
+                raise HistoryError(
+                    "HISTORY_CONFLICT",
+                    "history changed since it was loaded; reload before saving again.",
+                    status=409)
+        elif expected_saved_at is not _UNSET:
+            if expected_saved_at is not None and not isinstance(expected_saved_at, str):
+                raise HistoryError("HISTORY_INVALID",
+                                   "expectedSavedAt must be a string or null.")
+            if (expected_saved_at or None) != (current_saved_at or None):
+                raise HistoryError(
+                    "HISTORY_CONFLICT",
+                    "history changed since it was loaded; reload before saving again.",
+                    status=409)
+        revision = int(current["revision"] or 0) + 1
+        write_id = _new_write_id()
+        saved_at = _next_saved_at(current_saved_at)
+        candidate = dict(bundle)
+        candidate["savedAt"] = saved_at
+        candidate[REVISION_KEY] = revision
+        candidate[WRITE_ID_KEY] = write_id
+        validated = validate_bundle(candidate, project_path=canonical, graph_id=graph_id,
+                                    file_sha256=file_sha)
+        payload = json.dumps(validated, ensure_ascii=False, indent=2,
+                             sort_keys=False).encode("utf-8")
         try:
             _atomic_write(target, payload)
         except OSError as error:
             raise HistoryError("HISTORY_WRITE_FAILED",
                                f"history could not be written: {error}", status=503) from None
-    return {"savedAt": validated["savedAt"], "path": str(target),
+    return {"savedAt": validated["savedAt"], "versionId": write_id,
+            "revision": revision, "path": str(target),
             "projectKey": validated["project"]["key"],
             "bytes": len(payload),
             "conversations": len(validated["conversations"]),
@@ -653,9 +938,15 @@ def write_history(project_path: str, graph_id: str, bundle: Mapping[str, Any],
 def clear_history(project_path: str) -> Dict[str, Any]:
     """Remove only this project's history file/directory. Never recurses beyond it."""
 
-    target = history_file(project_path)
+    canonical = canonical_project_path(project_path)
+    target = history_file(canonical)
     removed = False
-    with _LOCK:
+    cleared: Dict[str, Any] = {"removed": False, "clearedVersionId": None,
+                               "clearedRevision": 0, "clearedAt": _now_iso()}
+    with _LOCK, _history_write_lock(target):
+        current = _read_metadata(target, project_key(canonical))
+        cleared["clearedVersionId"] = current["writeId"]
+        cleared["clearedRevision"] = current["revision"]
         try:
             target.unlink()
             removed = True
@@ -670,7 +961,8 @@ def clear_history(project_path: str) -> Dict[str, Any]:
                 candidate.rmdir()
         except OSError:
             pass
-    return {"removed": removed}
+    cleared["removed"] = removed
+    return cleared
 
 
 def copy_history(source_path: str, target_path: str, graph_id: Optional[str] = None
@@ -704,3 +996,131 @@ def snapshot_for_api(project_path: str, graph_id: Optional[str] = None) -> Dict[
 
     bundle, status = load_history(project_path, graph_id)
     return {"bundle": bundle, "status": status}
+
+
+def history_metadata(project_path: str) -> Dict[str, Any]:
+    """Version metadata for a project history, tolerant like ``load_history``.
+
+    Used by the project save response so Studio can immediately address the
+    history of the *new* project identity (first save, save-as) without a second
+    round trip and without guessing a version.
+    """
+
+    canonical = canonical_project_path(project_path)
+    target = history_file(canonical)
+    key = project_key(canonical)
+    result: Dict[str, Any] = {
+        "state": "missing",
+        "projectKey": key,
+        "path": str(target),
+        "savedAt": None,
+        "versionId": None,
+        "revision": 0,
+    }
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        return result
+    except OSError:
+        result["state"] = "invalid"
+        return result
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        result["state"] = "invalid"
+        return result
+    if not isinstance(parsed, Mapping) or parsed.get("version") != VERSION:
+        result["state"] = "invalid"
+        return result
+    project = parsed.get("project")
+    if not isinstance(project, Mapping) or project.get("key") != key:
+        result["state"] = "mismatch"
+        return result
+    saved_at = parsed.get("savedAt")
+    revision = parsed.get("revision")
+    write_id = parsed.get("writeId")
+    result.update({
+        "state": "ok",
+        "savedAt": saved_at if isinstance(saved_at, str) else None,
+        "versionId": write_id if isinstance(write_id, str) and _WRITE_ID.match(write_id) else None,
+        "revision": revision if isinstance(revision, int) and not isinstance(revision, bool)
+        and revision >= 0 else 0,
+    })
+    return result
+
+
+def file_sha256(project_path: str) -> Optional[str]:
+    """Public read of the project file fingerprint used by the history binding."""
+
+    return _file_sha256(canonical_project_path(project_path))
+
+
+def history_binding(project_path: str,
+                    graph_id: Optional[str] = None) -> Dict[str, Any]:
+    """Cheap binding metadata, including the file SHA stored in history.
+
+    Unlike ``snapshot_for_api`` this never validates the whole bundle and never
+    reports a mismatch just because the project file changed: it returns the
+    *stored* fingerprint so the save endpoint can decide whether a project write
+    was its own trusted save (old SHA matches) or an external replacement.
+    """
+
+    canonical = canonical_project_path(project_path)
+    target = history_file(canonical)
+    key = project_key(canonical)
+    result: Dict[str, Any] = {
+        "state": "missing",
+        "projectKey": key,
+        "path": str(target),
+        "savedAt": None,
+        "versionId": None,
+        "revision": 0,
+        "fileSha256": None,
+        "graphId": None,
+    }
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        return result
+    except OSError:
+        result["state"] = "invalid"
+        return result
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        result["state"] = "invalid"
+        return result
+    if not isinstance(parsed, Mapping) or parsed.get("version") != VERSION:
+        result["state"] = "invalid"
+        return result
+    project = parsed.get("project")
+    if not isinstance(project, Mapping) or project.get("key") != key:
+        result["state"] = "mismatch"
+        return result
+    stored_path = project.get("path")
+    if isinstance(stored_path, str) and stored_path:
+        try:
+            if canonical_project_path(stored_path) != canonical:
+                result["state"] = "mismatch"
+                return result
+        except OSError:
+            result["state"] = "mismatch"
+            return result
+    stored_graph = project.get("graphId")
+    if graph_id is not None and stored_graph not in (None, graph_id):
+        result["state"] = "mismatch"
+        return result
+    saved_at = parsed.get("savedAt")
+    revision = parsed.get("revision")
+    write_id = parsed.get("writeId")
+    stored_sha = project.get("fileSha256")
+    result.update({
+        "state": "ok",
+        "savedAt": saved_at if isinstance(saved_at, str) else None,
+        "versionId": write_id if isinstance(write_id, str) and _WRITE_ID.match(write_id) else None,
+        "revision": revision if isinstance(revision, int) and not isinstance(revision, bool)
+        and revision >= 0 else 0,
+        "fileSha256": stored_sha if isinstance(stored_sha, str) else None,
+        "graphId": stored_graph if isinstance(stored_graph, str) else None,
+    })
+    return result
