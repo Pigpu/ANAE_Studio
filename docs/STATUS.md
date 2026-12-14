@@ -1,6 +1,6 @@
 # ANAE Studio 当前状态
 
-2026-12-14 · M3-02 第一轮返修复验未通过，待修复同秒旧写覆盖和另存为历史冲突。M3-03 未启动。
+2026-12-14 · M3-02 第一轮复验未通过。已授权[第二轮返修后连续实施 M3-03](development/tasks/m3-03-script-execution.md)，统一交付。
 
 2026-12-14 · [本轮证据](PROGRESS.md) · [下一步](development/tasks/README.md) · [路线图](ROADMAP.md) · [文件导航](MODULES.md)
 
