@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "引用不存在模块的无效计划",
+    "requestText": "测试未知模块",
+    "designType": "oneshot",
+    "durationSeconds": 0.2
+  },
+  "layers": [
+    {
+      "layerId": "tone",
+      "name": "提示音",
+      "role": "短促提示",
+      "nodes": [
+        {
+          "nodeId": "tone-osc",
+          "moduleId": "anae.not-a-module",
+          "moduleVersion": "0.1.0",
+          "parameters": {}
+        }
+      ]
+    }
+  ]
+}

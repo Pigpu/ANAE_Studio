@@ -92,8 +92,9 @@ class IsolationRefusalApiTest(unittest.TestCase):
         self.assertFalse(diagnostics[0]["repairable"],
                          "an isolation failure must not trigger auto-repair")
         self.assertEqual([node["id"] for node in self.graph()["nodes"]], [])
-        # Exactly one model call: the diagnostic is not fed back for a repair.
-        self.assertEqual(len(self.draft_calls()), 1)
+        # M3-04: one planning call plus one generation call. The isolation
+        # diagnostic is still not fed back for a repair, so nothing follows.
+        self.assertEqual(len(self.draft_calls()), 2)
         self.assert_no_staging()
         # No draft id was produced, so there is nothing to apply.
         self.assertNotIn("draft", failed["payload"])
@@ -108,7 +109,7 @@ class IsolationRefusalApiTest(unittest.TestCase):
                          "ISOLATION_APPCONTAINER_UNAVAILABLE")
         self.assertTrue(response.json["error"].get("diagnostics"))
         self.assertEqual([node["id"] for node in self.graph()["nodes"]], [])
-        self.assertEqual(len(self.draft_calls()), 1)
+        self.assertEqual(len(self.draft_calls()), 2)
         self.assert_no_staging()
 
 

@@ -1,0 +1,346 @@
+# SoundPlan 契约 v1（M3-04）
+
+2026-12-14 · 状态：Programmer 实现中，待 Tech Leader 复验
+
+一份 **SoundPlan** 描述「这次应该做成什么样的声音」，是 Agent 在写任何图操作之前
+的设计意图。它不是工程真源：工程文档（`.soundgraph`）仍然是工程内容的唯一权威，
+SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑定到某个基础修订的一次
+**提议**。
+
+```text
+用户需求 → 意图路由 → 读取工程与真实模块目录 → SoundPlan（模型）
+        → 宿主校验 → 受限图操作生成（模型，输入是已校验计划）
+        → 宿主操作校验 → 隔离执行 → 计划↔候选工程映射核对
+        → 草稿（试听/差异/应用）→ 用户确认 → 写入工程 + 保存计划
+```
+
+契约代号 `anae-sound-plan/1`，格式版本 `schemaVersion: "1.0"`。这里有两个互不相干的
+版本号：
+
+| 字段 | 含义 | 谁决定 |
+| --- | --- | --- |
+| `schemaVersion` | 计划**格式**版本，只有破坏性形状变化才升 | 契约 |
+| `planRevision` | 某一份计划内容的**修订**号（同一 `planId` 的第几次写入） | 宿主 |
+
+## 1. 身份与状态（宿主决定，模型不得伪造）
+
+模型输出里出现下列字段一律被丢弃，由宿主重建：
+
+`planId`、`planRevision`、`createdAt`、`status`、`project`、`draftId`、
+`appliedRevision`、`appliedAt`、`taskId`、`runId`、`support`、`diagnostics`、
+`mapping`、`model`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `planId` | `plan-[0-9a-f]{16}` | 宿主生成，全局唯一 |
+| `schemaVersion` | `"1.0"` | 格式版本 |
+| `planRevision` | int ≥ 1 | 计划修订 |
+| `createdAt` | ISO-8601 UTC | 计划写入时间 |
+| `project.sessionId` / `project.graphId` / `project.fileName` | string | 工程身份 |
+| `conversationId` | string \| null | 会话关联 |
+| `requestId` | string \| null | 用户请求关联（`req-…`） |
+| `taskId` | string \| null | 草稿任务（`draft-task-…`） |
+| `runId` | string \| null | Agent 运行 |
+| `baseGraphRevision` / `baseDefinitionRevision` | int ≥ 0 | 计划所基于的修订 |
+| `draftId` | string \| null | 由该计划生成的草稿 |
+| `appliedRevision` / `appliedAt` | int \| null / ISO \| null | 应用后的工程修订与时间 |
+| `status` | `validated` \| `applied` \| `discarded` \| `expired` | 计划生命周期 |
+| `model` | `{model, provider, route, latencyMs, usage}` | 真实调用信息，`null` 表示未报告 |
+
+`status` 只由宿主推进：校验通过即 `validated`；用户应用为 `applied`；丢弃或草稿过期
+为 `discarded` / `expired`。被拒绝或取消的计划**不持久化**，只在事件里出现
+（`plan.failed` / `plan.cancelled`）。
+
+## 2. 设计目标 `intent`
+
+```jsonc
+{
+  "summary": "一句话设计摘要（≤400）",
+  "requestText": "用户原话（≤4000；可选，宿主总是用真实指令覆盖）",
+  "designType": "oneshot" | "procedural",
+  "durationSeconds": 0.02…60 | null,
+  "sources": ["metal"],                        // ≤6
+  "material": "steel",
+  "physicalBehavior": "被硬物短促敲击后自由衰减",
+  "useCase": "游戏交互反馈",
+  "style": "清脆、明亮",
+  "spatial": "近场，少量房间感",
+  "constraints": [{"kind": "hard"|"soft", "text": "…", "source": "user"|"model"}],  // ≤12
+  "assumptions": [{"field": "material", "value": "steel", "reason": "用户只说了金属"}]  // ≤8
+}
+```
+
+`constraints.source` 与 `assumptions` 分开表达：前者是「明确要求」（用户或模型提出的
+约束条款），后者是「模型补全的假设」。**禁止把假设写成已测得的声学事实**——数值目标放
+在 `targets`，措辞明确是设计目标。
+
+## 3. 声学目标 `targets`（可选字段，按需选用）
+
+全部字段可省略；单位写进字段名，数值必须是有限值并落在声明范围内。
+
+| 字段 | 范围 | 单位 |
+| --- | --- | --- |
+| `fundamentalHz` | 20–8000 | Hz |
+| `pitchMotion` | `steady`/`rising`/`falling`/`oscillating`/`random` | — |
+| `pitchRangeSemitones` | 0–48 | semitone |
+| `spectrum.lowHz` / `spectrum.highHz` | 20–20000，low < high | Hz |
+| `spectrum.centroidStartHz` / `centroidEndHz` | 20–20000 | Hz |
+| `noiseRatio` | 0–1 | ratio（噪声成分占比） |
+| `inharmonicity` | 0–1 | ratio（非谐波程度） |
+| `attackMs` / `decayMs` / `sustainMs` / `releaseMs` | 0–30000 | ms |
+| `peakDbfs` | −60–0 | dBFS |
+| `distanceMeters` | 0–200 | meters |
+| `space` | `{kind, wetRatio}`，kind ∈ `dry`/`room`/`hall`/`outdoor`/`custom` | wetRatio 0–1 |
+| `randomness` | `{kind, seed, timingJitterMs, levelJitterDb, pitchJitterSemitones}`，`kind=seeded` 必须有 `seed` | ms / dB / semitone |
+
+这些是**设计目标**，不是测量结果。真实音频分析属 M3-06。
+
+## 4. 声层 `layers`
+
+一个计划可以有 1–8 个逻辑声层；简单声音可以只有一层。**禁止在生产代码里按关键词
+硬编码声层配方** —— 声层由模型按需求生成。
+
+```jsonc
+{
+  "layerId": "metal-resonance",          // ^[a-z][a-z0-9-]{1,31}$，计划内唯一
+  "name": "金属共振",
+  "role": "不同频率的非谐波模态共振",
+  "designNote": "可见的设计说明",
+  "sourceType": "modal resonance",
+  "pitch": {"fundamentalHz": 420, "motion": "falling", "rangeSemitones": 0},
+  "timbre": "明亮、金属感",
+  "spectrumHz": {"lowHz": 300, "highHz": 9000},
+  "transientMs": {"attackMs": 1, "decayMs": 700},
+  "amplitude": {"peakDbfs": -6, "envelope": "percussive"},
+  "time": {"startSeconds": 0, "durationSeconds": 1.2, "loop": false},
+  "relations": [{"layerId": "impact-transient", "kind": "feeds"}],
+  "candidateModules": ["anae.modal-resonator@0.1.0"],
+  "nodes": [{"nodeId": "metal-low", "moduleId": "anae.modal-resonator",
+             "moduleVersion": "0.1.0", "parameters": {"frequency": 420}}],
+  "sharedNodeIds": ["metal-mix"],
+  "support": "wired" | "partial" | "unsupported",   // 宿主决定
+  "supportReason": "…"
+}
+```
+
+- `relations.kind` ∈ `feeds` / `layers` / `modulates` / `decorates` / `shares-bus`。
+- `candidateModules` 必须写成 `id@version` 且来自真实目录。
+- `nodes` 是这一层的**候选节点提议**：`nodeId` 稳定、计划内唯一，最多每层 12 个。
+  逻辑声层与 SoundGraph 的 `layer`（工程层）**不要求一一对应**。
+- 多个声层可以共用 `sharedNodes`（混音器、总线、后处理），引用写进 `sharedNodeIds`。
+- `nodes[].envelopes` 是 `{参数 id: [{timeSeconds, value}…]}`；时间点必须严格递增，
+  值必须落在参数范围内，且只有 `automatable: true` 的参数允许包络。
+
+## 5. 图提议 `sharedNodes` / `connections` / `output`
+
+```jsonc
+"sharedNodes": [{"nodeId": "metal-mix", "moduleId": "anae.gain",
+                 "moduleVersion": "0.1.0", "parameters": {"gain": 0.6}}],
+"connections": [{"connectionId": "wire-low-mix",
+                 "from": {"nodeId": "metal-low", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-mix", "portId": "audioIn"}}],
+"output": {"nodeId": "metal-mix", "portId": "audioOut"}
+```
+
+端口必须真实存在于该模块定义中。声明了节点就必须给出 `output`。
+
+## 6. 时间行为 `timeline`
+
+```jsonc
+"timeline": [
+  {"stageId": "charge",  "label": "低频蓄力",       "startSeconds": 0.0, "endSeconds": 1.5, "layerIds": ["power-base"]},
+  {"stageId": "ignite",  "label": "动力启动",       "startSeconds": 1.5, "endSeconds": 3.0, "layerIds": ["power-base", "drive"]},
+  {"stageId": "cruise",  "label": "进入稳定运行",   "startSeconds": 3.0, "endSeconds": 5.0, "layerIds": ["cruise"]}
+]
+```
+
+宿主校验：`startSeconds` 单调递增、`endSeconds > startSeconds`、阶段与声层时间不得
+超出 `intent.durationSeconds`、`stageId` 唯一、`layerIds` 引用真实存在。
+
+## 7. 动态行为
+
+`designType` 由模型按需求判断（用户也可以明说）。**不要求用户手动选择模式。**
+
+- `oneshot`：一次性音效，用 `intent.durationSeconds` + 包络 + 阶段描述。
+- `procedural`：程序化动态资产。必须给出 `procedural` 段与至少一个 `controls`。
+
+```jsonc
+"controls": [{
+  "controlId": "rpm", "label": "RPM", "kind": "continuous",   // continuous|event|state
+  "unit": "rpm", "minimum": 700, "maximum": 7000, "default": 900,
+  "smoothingMs": 120, "mappingText": "基频 30–220 Hz 随 RPM 线性上升",
+  "affectsLayerIds": ["engine-base", "mechanical"]
+}],
+"procedural": {
+  "continuous": true,
+  "previewSeconds": 5.0,                 // 离线试听窗口（0.5–10）
+  "previewConditions": [{"controlId": "rpm", "value": 3000}],
+  "states": [{"stateId": "idle", "label": "怠速"}],            // ≤6
+  "transitions": [{"from": "idle", "to": "accel", "seconds": 0.8}],  // ≤8
+  "events": [{"eventId": "step", "label": "脚步触发", "controlId": null, "description": "…"}],
+  "random": {"kind": "seeded", "seed": 11}
+}
+```
+
+**持续运行时长 ≠ 试听窗口。** 程序化引擎不能因为试听用 5 秒 WAV 就按 5 秒一次性音效
+设计；`previewSeconds` 只描述离线试听。
+
+## 8. `support`：宿主对能力的诚实声明
+
+`support` 由宿主写入，模型不能抬高：
+
+```jsonc
+"support": {
+  "host": "anae-sound-plan/1",
+  "contract": "anae-sound-plan/1",
+  "features": {
+    "nodeAndConnectionGraph": {"support": "wired", "detail": "…"},
+    "staticParameters":      {"support": "wired", "detail": "…"},
+    "parameterEnvelopes":    {"support": "wired", "detail": "…"},
+    "scheduledEvents":       {"support": "wired", "detail": "…"},
+    "internalModulation":    {"support": "partial", "detail": "…"},
+    "externalContinuousControls": {"support": "unsupported", "detail": "…"},
+    "externalEvents":             {"support": "unsupported", "detail": "…"},
+    "stateTransitions":           {"support": "unsupported", "detail": "…"},
+    "deterministicSeed":          {"support": "partial", "detail": "…"}
+  },
+  "unsupported": [{"feature": "externalContinuousControls", "reason": "…"}]
+}
+```
+
+`externalContinuousControls`、`externalEvents`、`stateTransitions` 目前是
+**不支持**：受限操作集里没有对外公开参数或事件入口。计划仍然可以写这些控制量（它们是
+设计目标），但 `controls[].support` 会被宿主标成 `unsupported` 并给出原因，UI 必须显示
+「待实现」，不得声称已实现实时控制。
+
+## 9. 映射 `mapping`（宿主核对候选工程后写入）
+
+```jsonc
+"mapping": {
+  "checkedAt": "2026-12-14T…Z",
+  "graphRevision": 12,
+  "draftId": "draft-…",
+  "layers": [{
+    "layerId": "metal-resonance",
+    "status": "implemented" | "partial" | "missing" | "unsupported",
+    "nodeIds": ["metal-low"],
+    "missingNodeIds": [],
+    "connectionIds": ["wire-low-mix"],
+    "missingConnectionIds": [],
+    "parameterTargets": [{"nodeId": "metal-low", "parameterId": "frequency",
+                          "plannedValue": 420, "actualValue": 420, "status": "matched"}],
+    "outputPath": true,
+    "reason": ""
+  }],
+  "shared": {"nodeIds": ["metal-mix"], "status": "implemented"},
+  "controls": [{"controlId": "rpm", "layerIds": ["engine-base"],
+                "status": "unsupported", "wiredNodeIds": [], "reason": "…"}],
+  "summary": {"implemented": 3, "partial": 0, "missing": 0, "unsupported": 0, "total": 3},
+  "unmappedNodeIds": []
+}
+```
+
+`unmappedNodeIds` 也是宿主写入：候选工程里存在、但计划没有声明归属的节点（例如模型自己
+加的辅助增益）。它让「多出来的东西」可见，而不是悄悄忽略。
+
+判定规则（宿主按真实候选图核对，**不相信模型的声明**）：
+
+| 状态 | 条件 |
+| --- | --- |
+| `implemented` | 该层所有声明节点都存在、模块与版本一致、声明的参数（含包络）已落实、且所有节点都在通往输出的音频路径上 |
+| `partial` | 有节点但缺节点/缺连线/参数不符/存在未接到输出的节点 |
+| `missing` | 该层的节点在候选工程里一个都不存在 |
+| `unsupported` | 计划层本身标注当前 SDK 无法实现 |
+
+结构映射只能证明工程结构是否落实，**不能替代音频分析与主观听评**。
+
+## 10. 事件
+
+沿用 `anae-agent/1` 事件信封（`sequence` / `type` / `timestamp` / `payload`）。M3-04
+新增（全部加性）：
+
+| 事件 | 何时发出 | 关键 payload |
+| --- | --- | --- |
+| `plan.started` | 规划模型调用**之前** | `stage:"plan"`, `label`, `attempt` |
+| `model.requested` / `model.completed` | 规划调用带上 `phase:"plan"`；生成调用 `phase:"generate"`（缺省视为 generate） | `phase`, `model`, `provider`, `usage`, `latencyMs` |
+| `plan.validated` | 宿主校验通过 | `planId`, `planRevision`, `layerCount`, `controlCount`, `designType`, `diagnostics: []`, `durationMs` |
+| `plan.created` | **只有校验成功后** | `plan`（完整对象）, `layerCount`, `designType`, `planId` |
+| `plan.failed` | 校验失败/规划失败 | `error:{code,message,retryable}`, `diagnostics` |
+| `plan.cancelled` | 规划阶段取消 | `stage:"plan"` |
+| `plan.mapping` | 候选工程映射核对完成 | `planId`, `checkedAt`, `graphRevision`, `summary`, `layers`, `controls` |
+| `plan.partial` | 映射后存在非 `implemented` 的声层 | `planId`, `summary`, `incomplete:[{layerId,status,reason}]` |
+| `draft.created` / `draft.completed` | 既有事件，`draft.created` payload **加性**增加 `plan`、`mapping` | — |
+
+顺序与终态：`plan.created` 一定在 `execution.started` 之前；`plan.mapping` 一定在
+`execution.completed` 之后、`draft.created` 之前；模型开始输出文本**不代表**规划完成，
+生成计划**不代表**工程已修改，`draft.created` **不代表**已应用。
+
+## 11. HTTP
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/anae/v1/projects/{sessionId}/agent/draft/tasks` | 既有入口；M3-04 起该流程包含规划阶段。可传 `candidatePlan`（见 §12）与 `planRequired:false`（仅供普通聊天/问答，不用于创作） |
+| `GET` | `/api/anae/v1/projects/{sessionId}/agent/plans` | 列出本项目持久化的计划（按运行/时间） |
+| `GET` | `/api/anae/v1/projects/{sessionId}/agent/plans/{planId}` | 单份计划（含 `mapping`） |
+
+失败码（加性）：
+
+| code | HTTP | 场景 |
+| --- | --- | --- |
+| `PLAN_INVALID` | 422 | 形状/类型/范围/引用/端口/参数不合法 |
+| `PLAN_UNSUPPORTED_VERSION` | 409 | `schemaVersion` 不是 `1.0` |
+| `PLAN_OVER_BUDGET` | 422 | 声层/节点/连线/包络数量或体积超限 |
+| `PLAN_UNKNOWN_MODULE` | 422 | 引用了目录里不存在的模块或版本 |
+| `PLAN_LOCKED` | 423 | 计划要写已锁定的节点或层 |
+| `PLAN_MAPPING_INCOMPLETE` | 200 + 事件 | 计划已通过校验但候选工程没有完全落实（不阻断草稿，如实标记） |
+| `PLAN_CANCELLED` | 499/取消事件 | 规划阶段被取消 |
+
+## 12. 模型调用预算
+
+| 阶段 | 上限 | 说明 |
+| --- | --- | --- |
+| 意图路由 | 1 | 既有 `/agent/route`，本阶段不变 |
+| 规划 | 1 | **本轮新增的唯一一次独立调用** |
+| 生成 | 1 | 输入是已校验的 SoundPlan + 当前工程 + 真实目录 |
+| 自动修复 | ≤1 | 修的是「图操作」，**不重新规划**；与生成合计 ≤2 |
+
+- 允许 `POST .../draft/tasks` 带 `candidatePlan`：意图路由在信息充分时可以顺带返回候选
+  计划，宿主若能用当前目录/工程/修订完整校验通过就直接复用，**不再发起规划调用**；否则
+  补一次专用规划调用。两种情况都只算「规划 ≤ 1」。
+- 不允许隐藏重试。每次调用的 `provider`、`model`、`latencyMs`、`usage` 都要记录；预算
+  与真实调用次数写入 `execution.modelCalls` / `execution.planning`。
+- 取消在任一步都生效，且不得改写工程。
+
+## 13. 持久化与隐私
+
+计划属于**当前工程的创作历史**，存放在既有 `.anae/history/<project-key>/project-history.v1.json`
+的 `plans` 数组（格式 v1 的加性字段），不新建全局历史系统，不进 `.soundgraph`，也不进
+默认声音资产导出。
+
+- 计划按运保存：`planId` / `planRevision` / `draftId` / `mapping` / `status` /
+  `appliedRevision`。
+- 旧工程没有 `plans` 时正常打开；未知 `schemaVersion` 的计划安全降级为「只读、不可
+  应用」，不阻断工程。
+- 历史回看不得重新调用模型、不得重放历史操作、不得自动修改当前工程，也不得把旧草稿当
+  成可直接应用。
+- 不持久化：模型隐藏思维链、凭据、原始网络日志、请求头。
+
+## 14. 兼容策略
+
+- SoundPlan v1 是本轮新增契约，没有旧版本读者；未知 `schemaVersion` 一律拒绝，不做
+  猜测性升级。
+- 对 M3-02/M3-03 的既有形状只做**加性**扩展：`draft.plan`、`draft.mapping`、
+  `draft.created.payload.plan/mapping`、历史 `plans`。没有计划字段的旧草稿仍可预览、
+  应用、丢弃。
+- 受限操作集从 4 类扩到 6 类（新增 `envelope.set`、`timeline.add`）。两类都早已是 Core
+  `graph.apply` 的公共操作（`anae_core/core.py` 的 `OPERATION_KEYS`），本轮只是把它们
+  纳入 Agent 白名单；单批 ≤128 条的上限不变。
+- `anae-agent/1` 事件代号不变：本轮全部是加性事件与加性 payload 字段。
+
+## 参考
+
+- 实现：`services/anae-api/anae_agent/soundplan.py`（校验/映射/能力），
+  `services/anae-api/anae_agent/planning.py`（Skill 与解析）
+- Schema：[sound-plan.v1.schema.json](sound-plan.v1.schema.json)
+- 类型：[packages/anae-api-client/src/sound-plan.ts](../../packages/anae-api-client/src/sound-plan.ts)
+- 决策：[ADR 0013](../adr/0013-sound-plan-driven-authoring.md)

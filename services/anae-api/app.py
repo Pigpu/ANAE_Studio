@@ -42,6 +42,13 @@ STATUS = {
     "UNKNOWN_MODULE": 422,
     "CANCELLED": 408,
     "INTERNAL": 500,
+    # M3-04 SoundPlan failures. A plan is rejected before any graph write, so
+    # these never leave the project half-edited.
+    "PLAN_INVALID": 422,
+    "PLAN_OVER_BUDGET": 422,
+    "PLAN_UNKNOWN_MODULE": 422,
+    "PLAN_UNSUPPORTED_VERSION": 409,
+    "PLAN_LOCKED": 423,
 }
 
 
@@ -159,6 +166,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent import history as project_history
     from anae_agent import execution as execution_module
     from anae_agent import programming as sdk_programming
+    from anae_agent import planning as sound_planning
+    from anae_agent import soundplan
     from anae_agent.history import HistoryError
     from anae_sdk import create_sdk
     from anae_sdk.module_catalog import DEFAULT_CATALOG, load_module_catalog
@@ -192,6 +201,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     # M3-02c: confirmed-only drafts produced by the SDK programming skill.
     project_drafts: Dict[str, Dict[str, Any]] = {}
     drafts_lock = threading.RLock()
+    # M3-04: validated sound design plans, one per draft task, kept per session.
+    # Persistence lives in the project history bundle (``plans``), never in the
+    # project file.
+    project_plans: Dict[str, Dict[str, Any]] = {}
+    plans_lock = threading.RLock()
     draft_tasks: Dict[str, Dict[str, Any]] = {}
     draft_tasks_lock = threading.RLock()
     # M2.5-08a: one authoritative open/save session per canonical project path.
@@ -1052,6 +1066,55 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     def _iso_now() -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+    def trim_plans() -> None:
+        with plans_lock:
+            if len(project_plans) <= 60:
+                return
+            for plan_id in list(project_plans)[:len(project_plans) - 60]:
+                project_plans.pop(plan_id, None)
+
+    def remember_plan(record: Dict[str, Any]) -> None:
+        with plans_lock:
+            project_plans[record["plan"]["planId"]] = record
+        trim_plans()
+
+    def update_plan_status(plan_id: Any, status: str, **fields: Any) -> Optional[dict]:
+        """Advance a plan's lifecycle. Only the host ever writes these fields."""
+
+        if not isinstance(plan_id, str) or not plan_id:
+            return None
+        with plans_lock:
+            record = project_plans.get(plan_id)
+            if record is None:
+                return None
+            plan = record["plan"]
+            if plan.get("status") in ("applied",) and status != "applied":
+                return record
+            plan["status"] = status
+            for key, value in fields.items():
+                if key in ("appliedRevision", "appliedAt", "draftId", "mapping"):
+                    plan[key] = value
+                    if key in ("appliedRevision", "appliedAt"):
+                        record[key] = value
+                else:
+                    record[key] = value
+            record["updatedAt"] = _iso_now()
+            return record
+
+    def session_plans(session_id: str) -> list:
+        with plans_lock:
+            records = [record for record in project_plans.values()
+                       if record.get("sessionId") == session_id]
+        records.sort(key=lambda item: str(item.get("createdAt") or ""))
+        return [record["plan"] for record in records]
+
+    def plan_for_session(session_id: str, plan_id: str) -> Optional[dict]:
+        with plans_lock:
+            record = project_plans.get(plan_id)
+        if record is None or record.get("sessionId") != session_id:
+            return None
+        return record["plan"]
+
     def _failure_code_for(outcome: Any) -> str:
         stop = getattr(outcome, "stop_reason", "")
         diagnostics = list(getattr(outcome, "diagnostics", []) or [])
@@ -1065,6 +1128,155 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "crash": "EXECUTION_CRASHED",
             "result_mismatch": "EXECUTION_RESULT_MISMATCH",
         }.get(stop, "DRAFT_FAILED")
+
+    def _plan_stage(ctx: Mapping[str, Any], *, emit: Any = None,
+                    cancel_event: Any = None) -> Dict[str, Any]:
+        """The single planning step, shared by every creation entry point.
+
+        Budget: at most one dedicated model call. A candidate plan supplied by
+        the caller is adopted only when it passes full host validation against
+        the current catalog, graph and revision; otherwise it is discarded and
+        the dedicated call runs. There is no retry and no fallback plan.
+
+        Every emitted event is tied to something that really happened: nothing is
+        emitted for the planning stage before the model reply is parsed, and
+        ``plan.created`` only appears after host validation succeeded.
+        """
+
+        def send(event_type: str, payload: dict) -> None:
+            if callable(emit):
+                emit(event_type, payload)
+
+        instruction = ctx["instruction"]
+        catalog = ctx["catalog"]
+        graph = ctx["graph"]
+        revision = ctx["revision"]
+        base_revision = ctx["base_revision"]
+        session = ctx["session"]
+        started = time.monotonic()
+        plan_id = "plan-" + uuid.uuid4().hex[:16]
+        request_id = "req-" + uuid.uuid4().hex[:16]
+        created_at = _iso_now()
+        usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        calls = 0
+        source = "reused"
+
+        def identity() -> dict:
+            return {
+                "planId": plan_id, "createdAt": created_at,
+                "status": "validated",
+                "sessionId": ctx["session_id"],
+                "graphId": base_revision.get("graphId"),
+                "fileName": (Path(session.path).name
+                             if isinstance(getattr(session, "path", None), str)
+                             and session.path else None),
+                "conversationId": ctx.get("conversation_id"),
+                "requestId": request_id, "taskId": ctx.get("task_id"),
+                "runId": None,
+                "baseGraphRevision": base_revision.get("graphRevision"),
+                "baseDefinitionRevision": base_revision.get("definitionRevision"),
+                "draftId": None, "appliedRevision": None, "appliedAt": None,
+            }
+
+        def adopt(body: Any, *, route: str,
+                  generated: Optional[Mapping[str, Any]] = None) -> dict:
+            canonical = soundplan.validate_plan(body, catalog=catalog, graph=graph)
+            bound = soundplan.bind_host_identity(
+                canonical, identity=identity(),
+                model={"model": (generated or {}).get("model"),
+                       "provider": (generated or {}).get("provider"),
+                       "route": route,
+                       "latencyMs": (generated or {}).get("latencyMs"),
+                       "usage": (generated or {}).get("usage")})
+            bound["intent"]["requestText"] = sound_planning.plan_request_text(
+                instruction, bound)
+            bound = soundplan.apply_support_to_layers(bound)
+            bound["mapping"] = None
+            bound["diagnostics"] = []
+            return bound
+
+        candidate = ctx.get("candidate_plan")
+        send("plan.started", {
+            "stage": "plan", "label": "制定声音设计计划", "attempt": 1,
+            "taskId": ctx.get("task_id"), "requestId": request_id,
+            "candidate": isinstance(candidate, Mapping)})
+
+        plan: Optional[dict] = None
+        if isinstance(candidate, Mapping):
+            try:
+                plan = adopt(candidate, route="route")
+            except soundplan.SoundPlanError:
+                plan = None
+                source = "model"
+        if plan is None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
+            prompt_started = time.monotonic()
+            messages = sound_planning.build_plan_prompt(
+                instruction, catalog, graph, revision=revision)
+            send("model.requested", {
+                "stage": "model", "phase": "plan",
+                "label": "请求模型制定声音设计计划", "attempt": 1,
+                "durationMs": int((time.monotonic() - prompt_started) * 1000)})
+            model_started = time.monotonic()
+            generated = agent.generate_once(
+                messages, profile_id=ctx.get("profile_id"), max_tokens=3_200,
+                temperature=0.2, cancel_event=cancel_event,
+                provider_ref=ctx.get("provider_ref") or {})
+            calls += 1
+            usage = generated.get("usage") or {}
+            for key in usage_total:
+                value = usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    usage_total[key] += value
+            send("model.completed", {
+                "stage": "model", "phase": "plan", "label": "计划模型已返回",
+                "attempt": 1, "model": generated.get("model"),
+                "provider": generated.get("provider"),
+                "latencyMs": generated.get("latencyMs"), "usage": usage,
+                "durationMs": int((time.monotonic() - model_started) * 1000)})
+            if cancel_event is not None and cancel_event.is_set():
+                send("plan.cancelled", {"stage": "plan", "label": "计划已取消"})
+                raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
+            validation_started = time.monotonic()
+            try:
+                reply = sound_planning.parse_plan_reply(generated["content"])
+                plan = adopt(reply["plan"], route="plan", generated=generated)
+            except (sound_planning.PlanningError, soundplan.SoundPlanError) as error:
+                payload = error.to_dict()
+                send("plan.failed", {
+                    "stage": "plan", "label": "声音设计计划未通过校验",
+                    "error": {"code": payload.get("code", "PLAN_INVALID"),
+                              "message": payload.get("message") or "计划无效。",
+                              "retryable": False},
+                    "diagnostics": payload.get("diagnostics") or [],
+                    "durationMs": int((time.monotonic()
+                                       - validation_started) * 1000)})
+                raise sdk_programming.ProgrammingError(
+                    payload.get("code") or "PLAN_INVALID",
+                    payload.get("message") or "声音设计计划没有通过宿主校验。",
+                    diagnostics=list(payload.get("diagnostics") or [])) from None
+
+        elapsed = int((time.monotonic() - started) * 1000)
+        send("plan.validated", {
+            "stage": "plan", "label": "校验声音设计计划",
+            "planId": plan["planId"], "planRevision": plan["planRevision"],
+            "layerCount": len(plan.get("layers") or []),
+            "controlCount": len(plan.get("controls") or []),
+            "designType": (plan.get("intent") or {}).get("designType"),
+            "source": source, "diagnostics": [], "durationMs": elapsed})
+        # ``plan.created`` may only be emitted at this point: the plan is valid
+        # and no graph work has started yet.
+        send("plan.created", {
+            "stage": "plan", "label": "设计计划已通过校验", "plan": plan,
+            "layerCount": len(plan.get("layers") or []),
+            "designType": (plan.get("intent") or {}).get("designType"),
+            "planId": plan["planId"], "planRevision": plan["planRevision"],
+            "source": source, "durationMs": elapsed})
+        return {"plan": plan, "source": source, "calls": calls,
+                "usage": usage_total, "requestId": request_id,
+                "createdAt": created_at, "latencyMs": elapsed,
+                "validationMs": elapsed}
 
     def _run_draft_pipeline(entry: dict, body: dict, *, task_id: str,
                             emit: Any, cancel_event: Any) -> dict:
@@ -1104,6 +1316,28 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         execution = app.state.execution
         capability = execution.capability()
         repair_budget = execution.repair_budget
+
+        # -- M3-04: one validated SoundPlan before any graph operation -----
+        # The plan is an input of the build, not a description written after it.
+        planning_started = time.monotonic()
+        plan_stage = _plan_stage({
+            "instruction": instruction, "catalog": catalog, "graph": graph,
+            "revision": revision, "base_revision": base_revision,
+            "session": session, "session_id": session_id,
+            "conversation_id": body.get("conversationId"),
+            "task_id": task_id, "profile_id": profile_id,
+            "provider_ref": body.get("_providerRef") or {},
+            "candidate_plan": body.get("candidatePlan"),
+        }, emit=emit, cancel_event=cancel_event)
+        plan = plan_stage["plan"]
+        plan_source = plan_stage["source"]
+        planning_calls = plan_stage["calls"]
+        planning_usage = plan_stage["usage"]
+        plan_validation_ms = plan_stage["validationMs"]
+        plan_request_id = plan_stage["requestId"]
+        plan_created_at = plan_stage["createdAt"]
+
+
         previous_diagnostics: Any = body.get("repairDiagnostics")
         previous_operations: Any = body.get("repairOperations")
         if not isinstance(previous_diagnostics, list):
@@ -1114,6 +1348,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         attempts: list = []
         model_calls = 0
         usage_totals = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        # M3-04: real catalog-default fills per attempt, reported not hidden.
+        defaults_applied: list = []
         last_outcome = None
         summary = ""
         operations: list = []
@@ -1131,13 +1367,17 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "REVISION_CONFLICT",
                     "工程在草稿生成过程中已更新，本次草稿已过期。")
             prompt_started = time.monotonic()
-            messages = sdk_programming.build_prompt(
-                instruction, catalog, graph,
+            # The generation prompt carries the *validated* plan: the design is
+            # an input of the build, not a description written after it.
+            messages = sound_planning.build_generation_prompt(
+                instruction, catalog, graph, plan,
                 diagnostics=previous_diagnostics,
                 previous_operations=previous_operations)
             emit("model.requested", {
-                "stage": "model", "label": "请求模型生成受限图操作",
+                "stage": "model", "phase": "generate",
+                "label": "请求模型按计划生成受限图操作",
                 "attempt": attempt, "repair": attempt > 1,
+                "planId": plan["planId"],
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
@@ -1152,7 +1392,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     usage_totals[key] += value
             model_duration = int((time.monotonic() - model_started) * 1000)
             emit("model.completed", {
-                "stage": "model", "label": "模型已返回", "attempt": attempt,
+                "stage": "model", "phase": "generate", "label": "模型已返回",
+                "attempt": attempt, "planId": plan["planId"],
                 "model": generated.get("model"), "provider": generated.get("provider"),
                 "latencyMs": generated.get("latencyMs"), "usage": usage,
                 "durationMs": model_duration})
@@ -1201,8 +1442,31 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     else error.code,
                     error.message, diagnostics=diagnostic_payload) from None
 
+            # The engine needs every declared parameter, so missing ones take
+            # the catalog default before validation; the fills are reported.
+            operations, defaults_filled = sdk_programming.fill_module_defaults(
+                catalog, operations)
+            if defaults_filled:
+                defaults_applied.extend(defaults_filled)
             diagnostics = sdk_programming.validate_operations(None, catalog, graph,
                                                               operations)
+            # The plan must actually drive the build: anything the plan declared
+            # but the batch does not implement fails validation here, so it goes
+            # through the same (single) repair path as a parameter error.
+            conformance = soundplan.check_operation_conformance(plan, operations)
+            planned_present, planned_total = soundplan.planned_node_coverage(
+                plan, operations)
+            # A batch that implements *none* of the planned nodes is not this
+            # sound at all: it is rejected and repaired like any other invalid
+            # batch. A batch that implements only part of the plan is a genuine
+            # partial attempt — it is allowed through and the mapping event plus
+            # ``plan.partial`` report exactly which layers are missing, instead
+            # of silently claiming the design was built. The gate applies to the
+            # first attempt only: a repair is told to fix named diagnostics and
+            # may legitimately move node ids, so re-gating it would deadlock;
+            # the mapping check judges the repaired build instead.
+            if planned_total and planned_present == 0 and attempt == 1:
+                diagnostics = diagnostics + conformance
             validation_duration = int(
                 (time.monotonic() - validation_started) * 1000)
             if diagnostics:
@@ -1319,11 +1583,36 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             raise sdk_programming.ProgrammingError(
                 "DRAFT_FAILED", "草稿生成没有完成。")
 
+        draft_id = "draft-" + uuid.uuid4().hex[:16]
+        # -- M3-04: verify the plan against the *real* candidate graph -------
+        mapping_started = time.monotonic()
+        mapping = soundplan.map_plan_to_graph(
+            plan, last_outcome.graph, catalog=catalog,
+            checked_at=_iso_now(), draft_id=draft_id)
+        emit("plan.mapping", {
+            "stage": "mapping", "label": "核对计划与候选工程",
+            "planId": plan["planId"], "checkedAt": mapping["checkedAt"],
+            "graphRevision": mapping["graphRevision"],
+            "summary": mapping["summary"], "layers": mapping["layers"],
+            "controls": mapping["controls"],
+            "durationMs": int((time.monotonic() - mapping_started) * 1000)})
+        incomplete = [layer for layer in mapping["layers"]
+                      if layer["status"] != "implemented"]
+        if incomplete:
+            emit("plan.partial", {
+                "stage": "mapping", "label": "部分声层未完全落实",
+                "planId": plan["planId"], "summary": mapping["summary"],
+                "incomplete": [{"layerId": layer["layerId"],
+                                "status": layer["status"],
+                                "reason": layer["reason"]}
+                               for layer in incomplete]})
+        plan["mapping"] = mapping
+        plan["draftId"] = draft_id
+
         build_started = time.monotonic()
         emit("draft.building", {
             "stage": "building", "label": "生成差异与可读 Python", "attempt": len(attempts)})
         diff = sdk_programming.graph_diff(graph, last_outcome.graph)
-        draft_id = "draft-" + uuid.uuid4().hex[:16]
         finished_iso = _iso_now()
         execution_summary = last_outcome.to_dict()
         execution_summary.update({
@@ -1336,7 +1625,18 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "used": max(0, len(attempts) - 1),
                 "stopReason": "completed",
             },
-            "modelCalls": model_calls,
+            "modelCalls": model_calls + planning_calls,
+            "planning": {
+                "calls": planning_calls, "source": plan_source,
+                "planId": plan["planId"],
+                "latencyMs": int((time.monotonic() - planning_started) * 1000),
+                "validationMs": plan_validation_ms,
+                "usage": planning_usage,
+                "budget": 1,
+            },
+            "generation": {"calls": model_calls, "budget": 2,
+                           "repairCalls": max(0, len(attempts) - 1)},
+            "defaultsApplied": defaults_applied,
             "usage": usage_totals,
             "startedAt": started_iso,
             "finishedAt": finished_iso,
@@ -1363,11 +1663,17 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "createdAt": finished_iso,
             "status": "created",
             "execution": execution_summary,
+            "plan": plan,
+            "mapping": mapping,
             "diagnostics": [],
         }
         with drafts_lock:
             project_drafts[draft_id] = record
         trim_drafts()
+        remember_plan({"plan": plan, "sessionId": session_id,
+                       "conversationId": body.get("conversationId"),
+                       "createdAt": plan_created_at,
+                       "updatedAt": _iso_now()})
         conversation = None
         try:
             conversation_id = body.get("conversationId")
@@ -1392,9 +1698,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "operations": list(operations),
             "generated": generated,
             "usage": usage_totals,
-            "modelCalls": model_calls,
+            "modelCalls": model_calls + planning_calls,
             "attempts": attempts,
             "execution": execution_summary,
+            "plan": plan,
+            "mapping": mapping,
+            "planning": execution_summary["planning"],
             "durationMs": int((time.monotonic() - started) * 1000),
             "buildDurationMs": int((time.monotonic() - build_started) * 1000),
         }
@@ -1416,6 +1725,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "draft": result["draft"], "diff": result["diff"],
                 "conversation": result["conversation"],
                 "attempts": result["attempts"], "execution": result["execution"],
+                "plan": result["plan"], "mapping": result["mapping"],
                 "elapsedMs": elapsed})
             draft_task_event(task, "draft.completed", {
                 "stage": "completed", "draftId": result["draft"]["draftId"],
@@ -1497,6 +1807,58 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "latencyMs": generated.get("latencyMs") if generated.get("latencyMs") is not None
             else int((time.monotonic() - started) * 1000),
         })
+
+    # -- M3-04: sound design plans -------------------------------------
+
+    def saved_plans(session: Any) -> list:
+        """Plans stored in this project's history bundle (survive a restart)."""
+
+        path = getattr(session, "path", None)
+        if not isinstance(path, str) or not path:
+            return []
+        try:
+            snapshot = project_history.snapshot_for_api(
+                path, session.revision().get("graphId"))
+        except Exception:  # noqa: BLE001 - a broken history never breaks the API
+            return []
+        if (snapshot.get("status") or {}).get("state") != "ok":
+            return []
+        result = []
+        for record in (snapshot.get("bundle") or {}).get("plans") or []:
+            if isinstance(record, Mapping) and isinstance(record.get("plan"), Mapping):
+                result.append(dict(record["plan"]))
+        return result
+
+    @app.get("/api/anae/v1/projects/{session_id}/agent/plans")
+    def list_agent_plans(session_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        merged: Dict[str, dict] = {}
+        # Order matters: the in-memory plan of this session is newer than the
+        # saved copy, so it wins on the same planId.
+        for plan in saved_plans(entry["session"]) + session_plans(session_id):
+            plan_id = plan.get("planId")
+            if isinstance(plan_id, str) and plan_id:
+                merged[plan_id] = plan
+        plans = sorted(merged.values(),
+                       key=lambda item: str(item.get("createdAt") or ""))
+        return value_response({"plans": plans})
+
+    @app.get("/api/anae/v1/projects/{session_id}/agent/plans/{plan_id}")
+    def get_agent_plan(session_id: str, plan_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        plan = plan_for_session(session_id, plan_id)
+        if plan is None:
+            for saved in saved_plans(entry["session"]):
+                if saved.get("planId") == plan_id:
+                    plan = saved
+                    break
+        if plan is None:
+            return _not_found(f"plan {plan_id} is not available in this project.")
+        return value_response({"plan": plan})
 
     @app.post("/api/anae/v1/projects/{session_id}/agent/draft/tasks")
     def start_draft_task(session_id: str, body: dict = Body(default={})) -> JSONResponse:
@@ -1618,11 +1980,23 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程已更新，请基于最新修订重新生成草稿。"}})
+            sync_catalog = sdk_programming.module_catalog(session)
+            sync_graph = session.read_graph()
             try:
-                messages = sdk_programming.build_prompt(
-                    instruction,
-                    sdk_programming.module_catalog(session),
-                    session.read_graph(),
+                # M3-04: the synchronous entry point runs the same planning stage
+                # as the task route — one plan, host validated, driving the build.
+                sync_plan_stage = _plan_stage({
+                    "instruction": instruction, "catalog": sync_catalog,
+                    "graph": sync_graph, "revision": revision,
+                    "base_revision": revision, "session": session,
+                    "session_id": session_id,
+                    "conversation_id": conversation_id, "task_id": None,
+                    "profile_id": profile_id, "provider_ref": {},
+                    "candidate_plan": body.get("candidatePlan"),
+                })
+                messages = sound_planning.build_generation_prompt(
+                    instruction, sync_catalog, sync_graph,
+                    sync_plan_stage["plan"],
                     diagnostics=body.get("repairDiagnostics")
                     if isinstance(body.get("repairDiagnostics"), list) else None,
                     previous_operations=body.get("repairOperations")
@@ -1630,6 +2004,13 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 )
             except sdk_programming.ProgrammingError as error:
                 return programming_failure(error)
+            except Exception as error:  # noqa: BLE001 - provider errors carry the code
+                failure = getattr(error, "to_dict", None)
+                if callable(failure):
+                    return result_response({"ok": False, "error": failure()})
+                return result_response({"ok": False, "error": {
+                    "code": "PROVIDER_ERROR", "message": str(error)}})
+            sync_plan = sync_plan_stage["plan"]
         started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
             generated = agent.generate_once(
@@ -1645,9 +2026,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             summary, operations = sdk_programming.parse_envelope(generated["content"])
         except sdk_programming.ProgrammingError as error:
             return programming_failure(error)
+        operations, sync_defaults = sdk_programming.fill_module_defaults(
+            sync_catalog, operations)
         diagnostics = sdk_programming.validate_operations(
-            session, sdk_programming.module_catalog(session),
-            session.read_graph(), operations)
+            session, sync_catalog, sync_graph, operations)
+        sync_present, sync_total = soundplan.planned_node_coverage(
+            sync_plan, operations)
+        if sync_total and sync_present == 0:
+            diagnostics = diagnostics + soundplan.check_operation_conformance(
+                sync_plan, operations)
         if diagnostics:
             return programming_failure(sdk_programming.ProgrammingError(
                 "DRAFT_VALIDATION_FAILED",
@@ -1676,9 +2063,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "baseGraphRevision": base_revision.get("graphRevision"),
             "baseDefinitionRevision": base_revision.get("definitionRevision"),
             "graphId": base_revision.get("graphId"),
+            "defaultsApplied": sync_defaults,
         })
         diff = sdk_programming.graph_diff(base_graph, built["graph"])
         draft_id = "draft-" + uuid.uuid4().hex[:16]
+        sync_mapping = soundplan.map_plan_to_graph(
+            sync_plan, built["graph"], catalog=sync_catalog,
+            checked_at=_iso_now(), draft_id=draft_id)
+        sync_plan["mapping"] = sync_mapping
+        sync_plan["draftId"] = draft_id
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record = {
             "draftId": draft_id,
@@ -1700,11 +2093,17 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "createdAt": created_at,
             "status": "created",
             "execution": execution_summary,
+            "plan": sync_plan,
+            "mapping": sync_mapping,
             "diagnostics": [],
         }
         with drafts_lock:
             project_drafts[draft_id] = record
         trim_drafts()
+        remember_plan({"plan": sync_plan, "sessionId": session_id,
+                       "conversationId": record.get("conversationId"),
+                       "createdAt": sync_plan_stage["createdAt"],
+                       "updatedAt": _iso_now()})
         conversation = None
         try:
             if isinstance(conversation_id, str) and conversation_id:
@@ -1732,6 +2131,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         events = [
             {"type": "agent.started", "at": started_at,
              "payload": {"sessionId": session_id, "conversationId": record["conversationId"]}},
+            {"type": "plan.created", "at": started_at,
+             "payload": {"plan": sync_plan, "planId": sync_plan["planId"],
+                         "source": sync_plan_stage["source"],
+                         "layerCount": len(sync_plan.get("layers") or []),
+                         "designType": (sync_plan.get("intent") or {}).get("designType")}},
             {"type": "model.requested", "at": started_at,
              "payload": {"model": generated.get("model"),
                          "provider": generated.get("provider")}},
@@ -1740,12 +2144,19 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                          "usage": generated.get("usage")}},
             {"type": "draft.created", "at": created_at,
              "payload": {"draftId": draft_id, "operationCount": len(operations),
-                         "baseGraphRevision": record["baseGraphRevision"]}},
+                         "baseGraphRevision": record["baseGraphRevision"],
+                         "plan": sync_plan, "mapping": sync_mapping}},
         ]
         return value_response({
             "draft": record,
             "conversation": conversation,
             "events": events,
+            "plan": sync_plan,
+            "mapping": sync_mapping,
+            "planning": {"calls": sync_plan_stage["calls"],
+                         "source": sync_plan_stage["source"],
+                         "usage": sync_plan_stage["usage"],
+                         "latencyMs": sync_plan_stage["latencyMs"]},
             "model": generated.get("model"),
             "provider": generated.get("provider"),
             "usage": generated.get("usage"),
@@ -1765,6 +2176,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if record is None or record.get("sessionId") != session_id:
             return _not_found(f"draft {draft_id} is not open in this project.")
         if record.get("status") == "expired":
+            update_plan_status((record.get("plan") or {}).get("planId"), "expired")
             return result_response({"ok": False, "error": {
                 "code": "REVISION_CONFLICT",
                 "message": "工程在草稿生成后已更新，本次草稿已过期，不能应用。"}})
@@ -1782,6 +2194,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     or definition_changed:
                 with drafts_lock:
                     record["status"] = "expired"
+                update_plan_status((record.get("plan") or {}).get("planId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程在草稿生成后已更新，本次草稿已过期，不能覆盖最新工程。"}})
@@ -1830,6 +2243,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             record["status"] = "applied"
             record["appliedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             record["appliedGraphRevision"] = revision.get("graphRevision")
+        # The plan records the real applied revision — the host is the only
+        # writer of that fact.
+        plan_record = update_plan_status(
+            (record.get("plan") or {}).get("planId"), "applied",
+            appliedRevision=revision.get("graphRevision"),
+            appliedAt=record.get("appliedAt"))
+        if plan_record is not None:
+            with drafts_lock:
+                record["plan"] = plan_record["plan"]
         return value_response({
             "draftId": draft_id,
             "status": "applied",
@@ -1840,6 +2262,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                         if isinstance(undo_history, Mapping)
                         and undo_history.get("ok") else None),
             "appliedAt": record.get("appliedAt"),
+            "plan": record.get("plan"),
+            "mapping": record.get("mapping"),
         }, revision_headers(revision))
 
     @app.post("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}/preview")
@@ -1884,6 +2308,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if expired:
                 with drafts_lock:
                     record["status"] = "expired"
+                update_plan_status((record.get("plan") or {}).get("planId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程在草稿生成后已更新，本次草稿已过期，不能试听。"}})
@@ -1937,6 +2362,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 return _not_found(f"draft {draft_id} is not open in this project.")
             if record.get("status") == "created":
                 record["status"] = "discarded"
+        update_plan_status((record.get("plan") or {}).get("planId"), "discarded")
         return value_response({"draftId": draft_id, "status": record["status"]})
 
     def _native_dialog(kind: str, suggested: str | None = None) -> tuple[str | None, dict | None]:

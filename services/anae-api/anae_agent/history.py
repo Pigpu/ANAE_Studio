@@ -65,6 +65,10 @@ MAX_MESSAGES = 200
 MAX_MESSAGE_CHARS = 8_000
 MAX_RUNS = 200
 MAX_DRAFTS = 50
+# M3-04: sound design plans ride along with the creative history. They are
+# capped separately from drafts because each one carries a full plan body.
+MAX_PLANS = 24
+MAX_PLAN_RECORD_BYTES = 64 * 1024
 MAX_ATTACHMENTS = 4
 MAX_CODE_BYTES = 128 * 1024
 MAX_TITLE_CHARS = 120
@@ -93,7 +97,7 @@ _DRAFT_KEYS = {
     "draftId", "conversationId", "baseGraphRevision", "status", "createdAt",
     "summary", "operationCount", "code", "diagnostics", "instruction",
     "operations", "draftGraphRevision", "model", "provider", "usage", "latencyMs",
-    "execution",
+    "execution", "planId", "plan", "mapping",
 }
 
 # M3-03: the execution summary is host-generated and public. It is bounded and
@@ -105,6 +109,9 @@ _EXECUTION_KEYS = {
     "resources", "startedAt", "finishedAt", "durationMs", "stopReason",
     "codeSha256", "graphSha256", "modelCalls", "isolationVerified", "timings",
     "diagnostics", "operationCount", "usage",
+    # M3-04: the planning call, the generation call and the catalog defaults the
+    # host filled in are all part of the honest budget record.
+    "planning", "generation", "defaultsApplied",
 }
 _EXECUTION_MAX_BYTES = 64 * 1024
 _SENSITIVE_KEY_NAMES = {
@@ -116,8 +123,17 @@ _CONVERSATION_KEYS = {"id", "title", "createdAt", "updatedAt", "messages"}
 _PROJECT_KEYS = {"key", "path", "fileName", "graphId", "createdAt", "fileSha256"}
 _BUNDLE_KEYS = {
     "format", "version", "project", "savedAt", "revision", "writeId",
-    "conversations", "runs", "drafts", "checkpoints",
+    "conversations", "runs", "drafts", "plans", "checkpoints",
 }
+
+#: One saved plan: the host-canonical plan object plus the mapping that ties it
+#: to the candidate graph it produced.
+_PLAN_RECORD_KEYS = {
+    "planId", "plan", "mapping", "draftId", "status", "createdAt", "updatedAt",
+    "appliedRevision", "appliedAt", "conversationId",
+}
+_PLAN_STATUS = ("validated", "applied", "discarded", "expired",
+                "unsupported-version")
 
 _LOCK = threading.RLock()
 _UNSET = object()
@@ -492,7 +508,10 @@ def _run(value: Any) -> Dict[str, Any]:
     return result
 
 
-_OPERATION_TYPES = ("node.add", "connection.add", "parameter.set", "output.set")
+# M3-04 added the two operations ``graph.apply`` already supported, so a saved
+# draft may carry time behaviour and scheduled triggers. Older files never do.
+_OPERATION_TYPES = ("node.add", "connection.add", "parameter.set",
+                    "envelope.set", "timeline.add", "output.set")
 
 
 def _operations(value: Any, draft_id: str) -> List[Dict[str, Any]]:
@@ -609,6 +628,17 @@ def _draft(value: Any) -> Dict[str, Any]:
     if latency is not None and (
             not isinstance(latency, int) or isinstance(latency, bool) or latency < 0):
         raise HistoryError("HISTORY_INVALID", "draft.latencyMs must be a non-negative integer.")
+    # M3-04: a client may hand back the whole server draft record, which carries
+    # the plan and its mapping. Those live in ``plans[]``; the draft only keeps
+    # the identifier so the two records can be joined without duplicating the
+    # plan body in the same file.
+    plan_id = value.get("planId")
+    embedded_plan = value.get("plan")
+    if isinstance(embedded_plan, Mapping) and isinstance(embedded_plan.get("planId"), str):
+        plan_id = embedded_plan["planId"]
+    if plan_id is not None and (not isinstance(plan_id, str)
+                                or _SAFE_ID.match(plan_id) is None):
+        raise HistoryError("HISTORY_INVALID", "draft.planId must be an identifier.")
     return {
         "draftId": _safe_id(value.get("draftId"), "draft.draftId"),
         "conversationId": _safe_id(value.get("conversationId"), "draft.conversationId"),
@@ -627,7 +657,78 @@ def _draft(value: Any) -> Dict[str, Any]:
         "usage": _usage(value.get("usage")),
         "latencyMs": latency,
         "execution": _execution(value.get("execution")),
+        "planId": plan_id,
     }
+
+
+def _plan_record(value: Any) -> Dict[str, Any]:
+    """Validate one saved SoundPlan record (M3-04).
+
+    The plan body itself is stored as authored by the host; a *reader* must never
+    re-run the model, so this only checks identity, the lifecycle status, and
+    that nothing private is persisted. A plan whose ``schemaVersion`` we do not
+    know is kept read-only (``unsupported-version``) instead of being dropped, so
+    an old project still opens and the UI can show why it cannot be applied.
+    """
+
+    if not isinstance(value, Mapping):
+        raise HistoryError("HISTORY_INVALID", "plan record must be an object.")
+    _ensure_keys(value, _PLAN_RECORD_KEYS, "plan")
+    plan = value.get("plan")
+    if not isinstance(plan, Mapping):
+        raise HistoryError("HISTORY_INVALID", "plan.plan must be an object.")
+    _reject_sensitive_keys(plan, "plan.plan")
+    plan_id = plan.get("planId")
+    if not isinstance(plan_id, str) or _SAFE_ID.match(plan_id) is None:
+        raise HistoryError("HISTORY_INVALID", "plan.planId must be an identifier.")
+    version = plan.get("schemaVersion")
+    if not isinstance(version, str) or version == "":
+        raise HistoryError("HISTORY_INVALID",
+                           "plan.schemaVersion must be a non-empty string.")
+    layers = plan.get("layers")
+    if not isinstance(layers, Sequence) or isinstance(layers, (str, bytes)):
+        raise HistoryError("HISTORY_INVALID", "plan.layers must be an array.")
+    if len(layers) > 8:
+        raise HistoryError("HISTORY_INVALID", "plan.layers exceeds 8 entries.")
+    status = value.get("status", plan.get("status", "validated"))
+    if status not in _PLAN_STATUS:
+        raise HistoryError("HISTORY_INVALID", "plan.status is not supported.")
+    mapping = value.get("mapping")
+    if mapping is not None:
+        if not isinstance(mapping, Mapping):
+            raise HistoryError("HISTORY_INVALID", "plan.mapping must be an object.")
+        _reject_sensitive_keys(mapping, "plan.mapping")
+    draft_id = value.get("draftId")
+    if draft_id is not None and (not isinstance(draft_id, str)
+                                 or _SAFE_ID.match(draft_id) is None):
+        raise HistoryError("HISTORY_INVALID", "plan.draftId must be an identifier.")
+    applied = value.get("appliedRevision")
+    if applied is not None and (not isinstance(applied, int)
+                                or isinstance(applied, bool) or applied < 0):
+        raise HistoryError("HISTORY_INVALID",
+                           "plan.appliedRevision must be a non-negative integer.")
+    record = {
+        "planId": plan_id,
+        "plan": dict(plan),
+        "mapping": None if mapping is None else dict(mapping),
+        "draftId": draft_id,
+        "status": status,
+        "createdAt": _optional_iso(value.get("createdAt"), "plan.createdAt")
+        or _optional_iso(plan.get("createdAt"), "plan.plan.createdAt") or _now_iso(),
+        "updatedAt": _optional_iso(value.get("updatedAt"), "plan.updatedAt") or _now_iso(),
+        "appliedRevision": applied,
+        "appliedAt": _optional_iso(value.get("appliedAt"), "plan.appliedAt"),
+        "conversationId": None if value.get("conversationId") is None
+        else _safe_id(value.get("conversationId"), "plan.conversationId"),
+    }
+    encoded = json.dumps(record, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_PLAN_RECORD_BYTES:
+        raise HistoryError(
+            "HISTORY_TOO_LARGE",
+            f"one plan record is larger than {MAX_PLAN_RECORD_BYTES} bytes.",
+            status=413)
+    return record
 
 
 def validate_bundle(bundle: Any, *, project_path: str,
@@ -683,11 +784,13 @@ def validate_bundle(bundle: Any, *, project_path: str,
     conversations = bundle.get("conversations", [])
     runs = bundle.get("runs", [])
     drafts = bundle.get("drafts", [])
+    plans = bundle.get("plans", [])
     checkpoints = bundle.get("checkpoints", [])
     for name, items, limit in (
         ("conversations", conversations, MAX_CONVERSATIONS),
         ("runs", runs, MAX_RUNS),
         ("drafts", drafts, MAX_DRAFTS),
+        ("plans", plans, MAX_PLANS),
         ("checkpoints", checkpoints, 100),
     ):
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
@@ -730,6 +833,7 @@ def validate_bundle(bundle: Any, *, project_path: str,
         "conversations": [_conversation(item) for item in conversations],
         "runs": [_run(item) for item in runs],
         "drafts": [_draft(item) for item in drafts],
+        "plans": [_plan_record(item) for item in plans],
         "checkpoints": [dict(item) for item in checkpoints],
     }
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -758,6 +862,7 @@ def empty_bundle(project_path: str, graph_id: Optional[str] = None) -> Dict[str,
         "conversations": [],
         "runs": [],
         "drafts": [],
+        "plans": [],
         "checkpoints": [],
     }
 
@@ -932,6 +1037,7 @@ def write_history(project_path: str, graph_id: str, bundle: Mapping[str, Any],
             "bytes": len(payload),
             "conversations": len(validated["conversations"]),
             "drafts": len(validated["drafts"]),
+            "plans": len(validated["plans"]),
             "runs": len(validated["runs"])}
 
 

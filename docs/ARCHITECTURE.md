@@ -61,6 +61,18 @@ the candidate document with the host SDK before it can become a draft. Contracts
 [agent-script-execution](contracts/agent-script-execution.md) and
 [ADR 0012](adr/0012-agent-script-execution.md).
 
+**Sound planning** (`services/anae-api/anae_agent/soundplan.py` + `planning.py`, M3-04) sits
+between the intent router and SDK programming: the model authors a versioned SoundPlan (acoustic
+targets, logical layers, time behaviour, dynamic controls and the candidate nodes that realise
+them), the host validates it against the live catalog, graph, locks and budget, and only a
+validated plan becomes the input of the operation-generation prompt. After the isolated build the
+host checks the *real* candidate graph against the plan layer by layer and records
+`implemented`/`partial`/`missing`/`unsupported`. A plan is a proposal bound to one base revision:
+it never renders, never enters `.soundgraph`, and never becomes a second source of truth — the
+project document stays authoritative, and the capability matrix (`support`) is written by the host
+so a plan cannot claim a control binding the SDK does not have. Contracts:
+[sound-plan](contracts/sound-plan.md), [ADR 0013](adr/0013-sound-plan-driven-authoring.md).
+
 **Native engine** (`packages/native-engine`) compiles a prepared
 `anae-native-plan/1` into a miniaudio node graph and renders PCM. The render path
 parses nothing, allocates nothing and takes no locks; plan swaps carry compatible

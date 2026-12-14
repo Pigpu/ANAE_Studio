@@ -22,6 +22,7 @@ import { formatAttachmentSize, type AgentAttachment } from "../studio/agent/type
 import type { AgentChat } from "../studio/agent/useAgentChat.ts";
 import AgentAnswer from "./AgentAnswer.vue";
 import AgentDraftCard from "./AgentDraftCard.vue";
+import AgentSoundPlanCard from "./AgentSoundPlanCard.vue";
 import MarkdownText from "./MarkdownText.vue";
 import ModelSettingsPanel from "./ModelSettingsPanel.vue";
 
@@ -168,16 +169,21 @@ function clearDraftPreview(): void {
 }
 const draftStageLabels = {
   context: "agent.draftStageContext",
+  plan: "agent.draftStagePlan",
   model: "agent.draftStageModel",
   validation: "agent.draftStageValidation",
   repair: "agent.draftStageRepair",
   execution: "agent.draftStageExecution",
+  mapping: "agent.draftStageMapping",
   building: "agent.draftStageBuilding",
 } as const;
 const draftStages = computed(() => props.agent.draftStages.value);
 const draftStageDetail = computed(() => props.agent.draftStages.value
   .reduce((total, stage) => total + (stage.status === "failed" ? 1 : 0), 0));
 const draftElapsed = computed(() => Math.max(0, props.agent.draftElapsed.value));
+const soundPlan = computed(() => props.agent.soundPlan.value);
+const soundPlanMapping = computed(() => props.agent.soundPlanMapping.value);
+const soundPlanRestored = computed(() => props.agent.soundPlanRestored.value);
 const draftDiagnostics = computed(() =>
   (props.agent.draftError.value?.diagnostics ?? []).filter(
     (item): item is Readonly<Record<string, unknown>> & {
@@ -386,6 +392,15 @@ function retryHistoryAction(): void {
                   @click="regenerateDraft">
             {{ t("agent.draftRegenerate") }}
           </button>
+        </div>
+
+        <div v-if="soundPlan" class="plan-wrap" data-sound-plan-wrap>
+          <AgentSoundPlanCard
+            :plan="soundPlan"
+            :mapping="soundPlanMapping"
+            :restored="soundPlanRestored"
+            :t="t"
+          />
         </div>
 
         <div v-if="agent.soundDraft.value" class="draft-wrap">
@@ -922,6 +937,7 @@ function retryHistoryAction(): void {
   padding: 6px 2px;
 }
 
+.plan-wrap { margin-bottom: 8px; }
 .draft-wrap { margin-bottom: 8px; }
 
 .draft-progress-card,

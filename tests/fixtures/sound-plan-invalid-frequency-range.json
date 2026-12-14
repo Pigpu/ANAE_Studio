@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "频率超出模块范围的无效计划",
+    "requestText": "测试超范围频率",
+    "designType": "oneshot",
+    "durationSeconds": 0.2
+  },
+  "layers": [
+    {
+      "layerId": "tone",
+      "name": "提示音",
+      "role": "短促提示",
+      "nodes": [
+        {
+          "nodeId": "tone-osc",
+          "moduleId": "anae.sine",
+          "moduleVersion": "0.1.0",
+          "parameters": {
+            "frequency": 9000
+          }
+        }
+      ]
+    }
+  ],
+  "output": {
+    "nodeId": "tone-osc",
+    "portId": "audioOut"
+  }
+}

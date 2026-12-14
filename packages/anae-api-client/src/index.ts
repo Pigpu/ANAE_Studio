@@ -17,6 +17,11 @@
  * `X-ANAE-*` revision/WAV metadata is parsed for the caller.
  */
 
+import type { SoundPlan, SoundPlanMapping, SoundPlanStatus } from "./sound-plan.ts";
+
+/** SoundPlan v1 contract surface (M3-04); see `./sound-plan.ts`. */
+export * from "./sound-plan.ts";
+
 /** Base path of the ANAE HTTP API v1. Same-origin by default. */
 export const ANAE_API_BASE_PATH = "/api/anae/v1";
 
@@ -808,6 +813,32 @@ export interface ProjectHistoryDraft {
   readonly execution?: AgentDraftExecution | null;
 }
 
+/** Lifecycle status of one persisted plan record (M3-04).
+ *
+ * `unsupported-version` is a reader-side degradation: a plan whose
+ * `schemaVersion` this build does not know is kept read-only instead of being
+ * dropped, so an old project still opens and the Studio can explain why the
+ * plan cannot be applied. */
+export type ProjectHistoryPlanStatus = SoundPlanStatus | "unsupported-version";
+
+/** One persisted plan record in the project's creative history (M3-04).
+ *
+ * Matches `_PLAN_RECORD_KEYS` in `services/anae-api/anae_agent/history.py`.
+ * The plan body rides along unchanged; `mapping` is the host verification that
+ * ties it to the candidate graph it produced. */
+export interface ProjectHistoryPlanRecord {
+  readonly planId: string;
+  readonly plan: SoundPlan;
+  readonly mapping: SoundPlanMapping | null;
+  readonly draftId: string | null;
+  readonly status: ProjectHistoryPlanStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly appliedRevision: number | null;
+  readonly appliedAt: string | null;
+  readonly conversationId: string | null;
+}
+
 /** The persisted creative history of one project (`.anae/history/...`). */
 export interface ProjectHistoryBundle {
   readonly format: "anae-project-history";
@@ -828,6 +859,8 @@ export interface ProjectHistoryBundle {
   readonly conversations: readonly ProjectHistoryConversation[];
   readonly runs: readonly ProjectHistoryRunSummary[];
   readonly drafts: readonly ProjectHistoryDraft[];
+  /** M3-04: sound design plans (additive v1 field; absent in older bundles). */
+  readonly plans?: readonly ProjectHistoryPlanRecord[];
   readonly checkpoints: readonly Readonly<Record<string, unknown>>[];
 }
 
@@ -866,6 +899,8 @@ export interface ProjectHistorySaved {
   readonly conversations: number;
   readonly drafts: number;
   readonly runs: number;
+  /** M3-04: number of plan records accepted by this write. */
+  readonly plans?: number;
 }
 
 export interface AgentDraftSummary {
@@ -875,6 +910,16 @@ export interface AgentDraftSummary {
   readonly baseGraphRevision: number | null;
   readonly status: "created" | "applied" | "discarded" | "expired";
 }
+
+/**
+ * One plan in the project's plan list (`GET .../agent/plans`).
+ *
+ * The service returns each persisted plan in full (canonical body + host
+ * identity + `mapping`), so this is an alias of {@link SoundPlan}. If the list
+ * ever starts projecting a smaller summary, narrow it here without touching
+ * callers that only read plan identity fields.
+ */
+export type AgentPlanSummary = SoundPlan;
 
 export interface AgentSoundDraftDiff {
   readonly addedNodes: readonly { readonly id: string; readonly moduleId: string }[];
@@ -912,6 +957,10 @@ export interface AgentSoundDraft {
   /** M3-03: real execution record (isolation, attempts, repair, resources). */
   readonly execution?: AgentDraftExecution | null;
   readonly diagnostics?: readonly Readonly<Record<string, unknown>>[];
+  /** M3-04: the host-validated design plan this draft was built from. */
+  readonly plan?: SoundPlan | null;
+  /** M3-04: host-checked mapping from the plan to the candidate graph. */
+  readonly mapping?: SoundPlanMapping | null;
 }
 
 /** One model/validation/execution attempt inside a draft task (M3-03). */
@@ -946,6 +995,23 @@ export interface AgentDraftResources {
   readonly outputBytes: number;
 }
 
+/**
+ * Planning side of a draft run (M3-04, `execution.planning`).
+ *
+ * At most one dedicated planning model call is ever made; a candidate plan
+ * reused from the route costs no extra call (`source: "reused"`).
+ */
+export interface AgentDraftPlanning {
+  readonly calls: number;
+  /** `model` for the dedicated planning call, `reused` for a route candidate. */
+  readonly source: "model" | "reused" | string;
+  readonly planId?: string | null;
+  readonly latencyMs?: number;
+  readonly validationMs?: number;
+  readonly budget?: number;
+  readonly usage?: Readonly<Record<string, number | null>> | null;
+}
+
 /** The real execution record attached to a sound draft (M3-03). */
 export interface AgentDraftExecution {
   readonly status?: "ok" | "failed" | string;
@@ -967,6 +1033,8 @@ export interface AgentDraftExecution {
   readonly graphSha256?: string | null;
   readonly modelCalls?: number;
   readonly isolationVerified?: boolean;
+  /** M3-04: real planning call accounting (budget 1). */
+  readonly planning?: AgentDraftPlanning | null;
 }
 
 export interface AgentDraftTaskStart {
@@ -993,9 +1061,22 @@ export interface AgentDraftTaskEvent {
     | "draft.created"
     | "draft.completed"
     | "draft.failed"
-    | "draft.cancelled";
+    | "draft.cancelled"
+    /* M3-04 SoundPlan v1 events (additive to the M3-03 draft-task stream). */
+    | "plan.started"
+    | "plan.validated"
+    | "plan.created"
+    | "plan.failed"
+    | "plan.cancelled"
+    | "plan.mapping"
+    | "plan.partial";
   readonly timestamp: string;
-  readonly payload: Readonly<Record<string, unknown>>;
+  /** Type-specific payload; readers ignore unknown fields (M3-04 adds `plan`
+   * to `plan.created`/`draft.created` and `mapping` to `draft.created`). */
+  readonly payload: Readonly<Record<string, unknown>> & {
+    readonly plan?: SoundPlan | null;
+    readonly mapping?: SoundPlanMapping | null;
+  };
 }
 
 export interface AgentDraftCreated {
@@ -1274,6 +1355,16 @@ export interface AneApiClient {
                                 readonly sampleRate?: number;
                                 readonly channels?: number }): Promise<RenderedWav>;
   discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }>;
+
+  /* M3-04 SoundPlan v1 ------------------------------------------------- */
+
+  /** List the plans persisted for this project, oldest first. */
+  listAgentPlans(sessionId: string): Promise<AgentPlanSummary[]>;
+  /** Read one persisted plan (including its host-checked `mapping`).
+   *
+   * The document is returned exactly as the host wrote it; use `parseSoundPlan`
+   * before rendering and `unknownPlanVersion` to detect a read-only old plan. */
+  getAgentPlan(sessionId: string, planId: string): Promise<{ plan: SoundPlan }>;
 }
 
 /** Header names carrying the composite revision. */
@@ -2108,6 +2199,26 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
         `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}`,
         { method: "DELETE" }), "discardSoundDraft");
       return value as unknown as { readonly draftId: string; readonly status: string };
+    },
+
+    /* M3-04 SoundPlan v1 ------------------------------------------------ */
+
+    async listAgentPlans(sessionId: string): Promise<AgentPlanSummary[]> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/plans`, { method: "GET" }),
+        "listAgentPlans");
+      return expectArray(value["plans"], "listAgentPlans.plans") as unknown as AgentPlanSummary[];
+    },
+
+    async getAgentPlan(sessionId: string, planId: string): Promise<{ plan: SoundPlan }> {
+      if (typeof planId !== "string" || planId.trim() === "") {
+        throw new TypeError("getAgentPlan needs a non-empty plan id.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/plans/${encodeURIComponent(planId)}`,
+        { method: "GET" }), "getAgentPlan");
+      expectRecord(value["plan"], "getAgentPlan.plan");
+      return value as unknown as { plan: SoundPlan };
     },
   };
 }

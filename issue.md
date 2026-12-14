@@ -114,3 +114,48 @@ agent.stream-reply 等待光效失败，后续增量回复和光效生命周期�
 `tests/project-history/test_history_conflict_api.py`（+2 项）、
 `tests/anae-editor/agent-save-history.test.ts`（13 项）、浏览器 `m3-02g.edit-save-relink`
 （agent-draft 13/13）、`work/tl-02g/edit-save-review-recheck.log`。
+
+## I-014 · M3-04 · P2 · Agent 节点缺省参数会生成“能构建但不能渲染”的草稿
+
+状态：**2026-12-14 已修复（M3-04 自查）。**
+
+现象：浏览器专项里 `preview` 返回 422 `INVALID_GRAPH: node mock-body is missing parameter 'gain'`，
+但同一草稿的隔离构建与宿主复核却通过。根因：原生引擎（`packages/native-engine/src/engine.cpp`）
+要求节点显式给出模块声明的每一个参数，而 Core 的 `validate_node` 只校验**已给出**的参数，所以
+缺参节点能通过 `graph.apply`、能落盘、能通过宿主操作校验，却在渲染时才失败。
+受影响的只是「草稿看着成功、试听却失败」这条路径，工程权威数据没有损坏。
+
+修复：宿主在操作校验前用真实目录为每个 `node.add` 补齐模块声明的缺省参数
+（`programming.fill_module_defaults`），把补齐内容写进 `execution.defaultsApplied` 如实上报，
+不静默改值；`soundplan.plan_operations(plan, catalog)` 做同样补齐，使「计划推导出的必备操作」
+与最终渲染一致。证据：`tests/sound-plan` 89 项、浏览器 `m3-04.preview-apply`（WAV 96044 字节，
+修订 1→2）。后续若希望改为严格拒绝而不是补默认值，需要同时修改 `validate_node` 与计划校验。
+
+## I-015 · P2 · 模拟 Provider 的结构化回答只证明流程，不证明模型设计能力
+
+状态：已知限制，写入验收口径。`services/anae-api/anae_agent/mock_tasks.py` 与
+`scripts/browser-verify.mjs` 里的确定性回答从**提示词里的真实模块目录**推导计划（模块选择取请求
+文本的哈希），再从**已校验计划**推导图操作。它让浏览器与 HTTP 套件能跑完整条链路，也顺带证明
+「不同请求得到不同结构」，但它不是模型设计质量的证据。样例只能是 `Support: unsupported` 规划
+能力的反例；真实模型评测仍按 I-002 的授权条件执行。
+
+## I-016 · P3 · 动态控制能力仍为 unsupported（留给 M3-10 / M6）
+
+状态：按设计保留，UI 已如实显示「待实现」。SoundPlan 可以表达 RPM / Throttle / Load /
+Material / Speed / Weight / WindSpeed / RainIntensity 等外部控制量、事件和状态转换，但受限操作集
+没有公开参数绑定或外部事件入口，宿主因此把它们标成 `support: "unsupported"` 并在计划与计划卡里
+写明原因。当前能真落图的是：静态参数、参数包络（`envelope.set`）、工程内 LFO 调制、工程内定时
+触发（`event-source` + `timeline.add`）。M3-10 的 Runtime Authoring 与 M6 的运行时接入才提供
+真正的外部控制。
+
+## I-017 · P3 · 计划历史的配额与体积上限
+
+状态：待 M3-11 评估。历史 `plans` 每工程最多 24 条、单条记录 ≤ 64 KiB，整包仍受
+`MAX_FILE_BYTES` 2 MiB 限制。连续创作次数多、计划较大的工程可能先撞上整体上限（保存返回
+413 并保留旧历史，不破坏工程）。可选做法：把 `plans` 拆到独立文件、压缩历史、或按运行只保留
+最近 N 条并保留引用。
+
+## I-018 · P3 · 计划卡不做画布定位
+
+状态：按设计推迟到 M3-11。计划卡只以文本显示候选节点 id 与映射结果，不提供「在画布中定位」，
+因为未应用的候选节点不属于当前权威工程；逐个节点画布动画与版本比较属 M3-11。

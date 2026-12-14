@@ -510,3 +510,37 @@ foreach ($suite in 'contracts','python-core','python-sdk','anae-api') {
 2026-12-13 · Studio 缩短播放轨道，脚本右上角接入官方 GlassButtonGroup。基于 2d5aad9 独立构建验证，未包含并行的 Agent 开发。
 
 2026-12-13 · 脚本工具组悬停校正通过，详见 [Studio 控件](development/studio-controls.md)。
+
+## 2026-12-14 · M3-04 Sound Planning（Programmer 自测通过，待 Tech Leader 复验）
+
+交付：[报告](development/m3-04-sound-planning.md) · [契约](contracts/sound-plan.md) ·
+[Schema](contracts/sound-plan.v1.schema.json) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)。
+
+基线 `ab0d2e0`。未切分支、未提交推送、未触碰 5199。计划在写任何图操作之前形成并由宿主校验，
+生成提示词携带已校验计划，构建后由宿主按真实候选工程核对声层↔节点/连线/参数映射。新增
+`envelope.set` 与 `timeline.add`（两者本就是 Core 公共操作，只是未进 Agent 白名单）。
+
+| 套件 | 结果 |
+| --- | --- |
+| `npm run build` | 通过（`✓ built in 426ms`） |
+| `npm test` | 856 通过 / 0 失败 / 0 跳过 |
+| Python `tests/sound-plan` | 89 通过 |
+| `tests/project-history` | 67 通过 |
+| `tests/programming` / `tests/script-execution` | 25 / 19 通过 |
+| `tests/agent-provider` / `tests/agent-history` | 76 通过 / 86 运行 85 通过 1 跳过 |
+| `tests/python-core` / `tests/python-sdk` / `tests/anae-api` | 357 / 161 / 92 通过 |
+| Python 合计 | 972 运行，971 通过，1 跳过 |
+| 浏览器 `sound-planning` | 8/8 |
+| 浏览器 `agent-draft`（回归） | 13/13 |
+| `git diff --check` | 干净 |
+
+证据：`work/m3-04/evidence/`（运行期计划 JSON、应用后工程 WAV、SHA 与电平读数）、
+`work/m3-04/browser/*/`（浏览器报告与 4 张计划卡截图）。渲染 48 kHz/mono/1.2 s，峰值
+−19.45 dBFS，起始 RMS 829.7 → 尾部 24.8，两次渲染 SHA 相同
+（`8118b0e3…`）。
+
+已知问题：I-014（缺省参数曾导致可构建不可渲染，已改为宿主补默认值并上报）、I-015（模拟
+Provider 只证明流程）、I-016（外部参数/事件/状态机仍 `unsupported`）、I-017（计划历史配额）、
+I-018（计划卡不做画布定位）。真实模型与人评未运行（无授权凭据）。
+
+下一步：Tech Leader 独立复验；M3-05 未启动。

@@ -66,6 +66,170 @@ def closed_port() -> int:
 # ---------------------------------------------------------------------------
 
 
+#: Machine markers the service puts in the system prompt of each structured
+#: task, so a fake provider can answer the right request without guessing from
+#: call order. They are stable and safe to assert on.
+TASK_MARKERS = {
+    "sound-plan": "ANAE-TASK:sound-plan",
+    "sound-program": "ANAE-TASK:sound-program",
+}
+
+
+def request_task(body: Any) -> str:
+    """Which structured host task this request belongs to ("" when unknown)."""
+
+    if not isinstance(body, dict):
+        return ""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    text = "\n".join(str(item.get("content") or "") for item in messages
+                     if isinstance(item, dict))
+    for task, marker in TASK_MARKERS.items():
+        if marker in text:
+            return task
+    return ""
+
+
+_CATALOG_BY_KEY: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+def _catalog_by_key() -> Dict[str, Dict[str, Any]]:
+    global _CATALOG_BY_KEY
+    if _CATALOG_BY_KEY is None:
+        catalog_path = CORE_PYTHON / "anae_sdk" / "module-catalog.json"
+        raw = json.loads(catalog_path.read_text(encoding="utf-8"))
+        entries = raw["modules"] if isinstance(raw, dict) and "modules" in raw else raw
+        _CATALOG_BY_KEY = {f"{entry['id']}@{entry['version']}": entry
+                           for entry in entries}
+    return _CATALOG_BY_KEY
+
+
+def derive_plan_reply(operations: Any) -> str:
+    """A *stub* SoundPlan whose structure mirrors these graph operations.
+
+    This exists only for the M3-02/M3-03 suites, which were written before the
+    planning stage existed: they script the graph operations under test, and the
+    provider double has to answer the planning request too or the run stops at
+    the plan. The stub groups the scripted nodes into one layer per module id,
+    mirrors connections/output/envelopes, and **clamps every parameter into the
+    real catalog range** so a batch that is deliberately invalid is still caught
+    by operation validation (the thing those tests really assert) rather than by
+    the planner.
+
+    It is not evidence about planning behaviour. The planning assertions live in
+    ``tests/sound-plan`` and script their plans explicitly.
+    """
+
+    candidates = operations if isinstance(operations, (list, tuple)) else [operations]
+    payload: Any = None
+    raw_operations: List[Any] = []
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate) if isinstance(candidate, str) else None
+        except (json.JSONDecodeError, TypeError):
+            parsed = None
+        if payload is None and isinstance(parsed, dict):
+            payload = parsed
+        if isinstance(parsed, dict) and isinstance(parsed.get("operations"), list):
+            raw_operations.extend(parsed["operations"])
+    merged: List[Any] = []
+    seen_nodes = set()
+    for operation in raw_operations:
+        if not isinstance(operation, dict):
+            continue
+        node = operation.get("node") if operation.get("type") == "node.add" else None
+        if isinstance(node, dict) and isinstance(node.get("id"), str):
+            if node["id"] in seen_nodes:
+                continue
+            seen_nodes.add(node["id"])
+        merged.append(operation)
+    raw_operations = merged
+    catalog = _catalog_by_key()
+    by_module: Dict[str, List[dict]] = {}
+    node_layer: Dict[str, str] = {}
+    for operation in raw_operations:
+        if not isinstance(operation, dict) or operation.get("type") != "node.add":
+            continue
+        node = operation.get("node") or {}
+        if not isinstance(node.get("id"), str):
+            continue
+        key = f"{node.get('moduleId')}@{node.get('moduleVersion')}"
+        index = len(by_module) + 1 if key not in by_module else list(by_module).index(key) + 1
+        layer_id = f"auto-layer-{index}"
+        by_module.setdefault(key, [])
+        spec = catalog.get(key) or {}
+        parameters = {}
+        for parameter_id, value in (node.get("parameters") or {}).items():
+            definition = next((item for item in spec.get("parameters") or []
+                               if item.get("id") == parameter_id), None)
+            if definition is None or not isinstance(value, (int, float)) \
+                    or isinstance(value, bool):
+                continue
+            clamped = min(max(float(value), float(definition["minimum"])),
+                          float(definition["maximum"]))
+            parameters[parameter_id] = clamped
+        by_module[key].append({"nodeId": node["id"], "moduleId": node.get("moduleId"),
+                               "moduleVersion": node.get("moduleVersion"),
+                               "parameters": parameters})
+        node_layer[node["id"]] = layer_id
+    layers = []
+    for key, nodes in by_module.items():
+        layer_id = node_layer[nodes[0]["nodeId"]]
+        layers.append({
+            "layerId": layer_id,
+            "name": f"自动声层 {layer_id.rsplit('-', 1)[-1]}",
+            "role": "测试桩自动推导的声层",
+            "candidateModules": [key],
+            "nodes": nodes,
+        })
+    if not layers:
+        layers = [{"layerId": "auto-layer", "name": "自动声层",
+                   "role": "测试桩：该批次没有可推导的节点"}]
+    connections = []
+    envelopes: Dict[str, Dict[str, List[dict]]] = {}
+    output = None
+    for operation in raw_operations:
+        if not isinstance(operation, dict):
+            continue
+        if operation.get("type") == "connection.add":
+            connection = operation.get("connection") or {}
+            if isinstance(connection.get("id"), str):
+                connections.append({"connectionId": connection["id"],
+                                    "from": connection.get("from"),
+                                    "to": connection.get("to")})
+        elif operation.get("type") == "envelope.set":
+            node_id = operation.get("nodeId")
+            if isinstance(node_id, str) and isinstance(operation.get("parameterId"), str):
+                envelopes.setdefault(node_id, {})[operation["parameterId"]] = [
+                    {"timeSeconds": float(point.get("timeSeconds") or 0.0),
+                     "value": float(point.get("value") or 0.0)}
+                    for point in operation.get("points") or []
+                    if isinstance(point, dict)]
+        elif operation.get("type") == "output.set":
+            candidate = operation.get("output")
+            if isinstance(candidate, dict):
+                output = {"nodeId": candidate.get("nodeId"),
+                          "portId": candidate.get("portId")}
+    for layer in layers:
+        for node in layer.get("nodes") or []:
+            if node["nodeId"] in envelopes:
+                node["envelopes"] = envelopes[node["nodeId"]]
+    plan = {
+        "schemaVersion": "1.0",
+        "intent": {
+            "summary": (payload or {}).get("summary") or "测试桩自动推导的设计计划",
+            "designType": "oneshot",
+            "durationSeconds": 4.0,
+        },
+        "layers": layers,
+        "connections": connections,
+        "output": output,
+    }
+    return json.dumps({"summary": plan["intent"]["summary"], "plan": plan},
+                      ensure_ascii=False)
+
+
 class FakeModelServer:
     """A controllable OpenAI-compatible HTTP service on 127.0.0.1.
 
@@ -83,6 +247,12 @@ class FakeModelServer:
         self.content = "Hello from the fake model."
         # Sequential non-streaming replies (for auto-repair / retry tests).
         self.contents: List[str] = []
+        # M3-04: the planning call and the generation call are separate requests
+        # with different prompts. ``plans`` scripts the planning reply and
+        # ``contents``/``content`` stays the generation reply, so a test never
+        # depends on call order alone.
+        self.plans: List[str] = []
+        self.plan_content: Optional[str] = None
         self.usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         self.redirect_target: Optional[str] = None
         self.stream_pieces = ["Hello", " from", " the", " fake", " model."]
@@ -120,8 +290,20 @@ class FakeModelServer:
                 raise AssertionError("the fake provider received no request")
             return self.requests[-1]
 
-    def next_content(self) -> str:
+    def next_content(self, body: Any = None) -> str:
+        task = request_task(body)
         with self.lock:
+            if task == "sound-plan":
+                if self.plans:
+                    return self.plans.pop(0)
+                if self.plan_content is not None:
+                    return self.plan_content
+                # Legacy suites script only the graph operations; derive a stub
+                # plan from the batch they intend to return (see the docstring).
+                # Every scripted batch is folded in so a retry with different
+                # node ids still matches the plan's structure.
+                upcoming = list(self.contents) or [self.content]
+                return derive_plan_reply(upcoming)
             if self.contents:
                 return self.contents.pop(0)
             return self.content
@@ -255,7 +437,7 @@ class FakeModelServer:
                 self._json(200, {
                     "model": body.get("model", "fake-chat") if isinstance(body, dict) else "fake-chat",
                     "choices": [{"message": {"role": "assistant",
-                                             "content": fake.next_content()},
+                                             "content": fake.next_content(body)},
                                  "finish_reason": "stop"}],
                     "usage": fake.usage,
                 })

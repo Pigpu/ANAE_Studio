@@ -4194,6 +4194,267 @@ async function scenarioHistoryUi(cdp, context) {
 /* M3-01 Model Provider: real HTTP streaming into the existing Studio  */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* M3-04 deterministic structured replies for the fake provider        */
+/* ------------------------------------------------------------------ */
+
+/** The text between two prompt delimiters, or null. */
+function promptBlock(text, begin, end) {
+  const start = text.indexOf(begin);
+  if (start < 0) return null;
+  const from = start + begin.length;
+  const stop = text.indexOf(end, from);
+  if (stop < 0) return null;
+  return text.slice(from, stop).trim();
+}
+
+function promptUserRequest(text) {
+  const marker = "用户需求：";
+  const start = text.indexOf(marker);
+  if (start < 0) return "";
+  const from = start + marker.length;
+  const stop = text.indexOf("\n", from);
+  return (stop < 0 ? text.slice(from) : text.slice(from, stop)).trim();
+}
+
+/**
+ * A deterministic SoundPlan built from the catalog block in the prompt.
+ *
+ * Mirrors `anae_agent/mock_tasks.py`: the module choice is a stable hash of the
+ * request text, so different requests produce different plans and no per-sound
+ * recipe lives here. It exists so the browser scenario can drive the real
+ * planning pipeline without a model.
+ */
+function fakeSoundPlan(text) {
+  const raw = promptBlock(text, "BEGIN_ANAE_CATALOG", "END_ANAE_CATALOG");
+  let catalog = [];
+  try { catalog = raw === null ? [] : JSON.parse(raw); } catch { catalog = []; }
+  if (!Array.isArray(catalog) || catalog.length === 0) {
+    return JSON.stringify({ summary: "没有模块目录", plan: {
+      schemaVersion: "1.0",
+      intent: { summary: "缺少模块目录", designType: "oneshot" },
+      layers: [],
+    } });
+  }
+  const find = (id) => catalog.find((entry) => entry.id === id);
+  const digest = createHash("sha256").update(promptUserRequest(text), "utf8").digest();
+  const choose = (candidates, salt) => {
+    const available = candidates.filter((id) => find(id) !== undefined);
+    if (available.length === 0) return null;
+    const mixed = (digest[salt % digest.length] * 251
+      + digest[(salt + 1) % digest.length]) % available.length;
+    return available[mixed];
+  };
+  // The choice is a stable hash of the request, so two different requests do not
+  // collapse onto one fixed recipe while the same request stays deterministic.
+  const sourceId = choose(["anae.noise-burst", "anae.sawtooth", "anae.square",
+    "anae.triangle", "anae.fm", "anae.white-noise", "anae.pink-noise"], 0);
+  const bodyId = choose(["anae.modal-resonator", "anae.bandpass", "anae.lowpass",
+    "anae.highpass", "anae.parametric-eq", "anae.saturation", "anae.reverb",
+    "anae.delay"], 2);
+  if (sourceId === null || bodyId === null) {
+    return JSON.stringify({ summary: "没有模块目录", plan: {
+      schemaVersion: "1.0",
+      intent: { summary: "缺少模块目录", designType: "oneshot" },
+      layers: [],
+    } });
+  }
+  const byte = (index) => digest.length > index ? digest[index] : 0;
+  const source = find(sourceId) ?? catalog[0];
+  const body = find(bodyId) ?? catalog[0];
+  const parameters = (module, ratio) => {
+    const result = {};
+    (module.parameters ?? []).slice(0, 2).forEach((parameter, index) => {
+      const span = Number(parameter.maximum) - Number(parameter.minimum);
+      const value = Number(parameter.minimum) + span * (index === 0 ? ratio : 0.5);
+      result[parameter.id] = Math.round(value * 1e6) / 1e6;
+    });
+    return result;
+  };
+  // A short request hash keeps a second creation in the same project from
+  // colliding with the nodes an earlier plan already added.
+  const suffix = digest.toString("hex").slice(0, 6);
+  const sourceNodeId = "mock-source-" + suffix;
+  const bodyNodeId = "mock-body-" + suffix;
+  const outNodeId = "mock-out-" + suffix;
+  const sourceNode = { nodeId: sourceNodeId, moduleId: source.id,
+    moduleVersion: source.version, parameters: parameters(source, 0.25 + byte(0) / 510) };
+  const bodyNode = { nodeId: bodyNodeId, moduleId: body.id,
+    moduleVersion: body.version, parameters: parameters(body, 0.3 + byte(1) / 425) };
+  const mixNode = { nodeId: outNodeId, moduleId: "anae.gain", moduleVersion: "0.1.0",
+    parameters: { gain: 0.5 },
+    envelopes: { gain: [
+      { timeSeconds: 0.0, value: 0.7 },
+      { timeSeconds: 0.15, value: 0.5 },
+      { timeSeconds: 1.2, value: 0.0 },
+    ] } };
+  const connections = [];
+  if ((source.outputs ?? []).length > 0 && (body.inputs ?? []).length > 0) {
+    connections.push({ connectionId: "mock-source-body-" + suffix,
+      from: { nodeId: sourceNodeId, portId: source.outputs[0].id },
+      to: { nodeId: bodyNodeId, portId: body.inputs[0].id } });
+  }
+  if ((body.outputs ?? []).length > 0) {
+    connections.push({ connectionId: "mock-body-out-" + suffix,
+      from: { nodeId: bodyNodeId, portId: body.outputs[0].id },
+      to: { nodeId: outNodeId, portId: "audioIn" } });
+  }
+  const instruction = promptUserRequest(text);
+  const plan = {
+    schemaVersion: "1.0",
+    intent: { summary: instruction.slice(0, 120) || "模拟 Provider 的确定性计划",
+      designType: "oneshot", durationSeconds: 1.2,
+      sources: [String(sourceId).split(".").pop()] },
+    targets: { attackMs: 4, decayMs: 400,
+      spectrum: { lowHz: 120, highHz: 9000 } },
+    layers: [
+      { layerId: "mock-excitation", name: "激励层", role: "产生初始能量的声源",
+        designNote: "由浏览器验证用的确定性 Provider 依据真实模块目录选出。",
+        candidateModules: [source.id + "@" + source.version],
+        nodes: [sourceNode],
+        relations: [{ layerId: "mock-body", kind: "feeds" }] },
+      { layerId: "mock-body", name: "共振层", role: "塑造音色与衰减",
+        pitch: { fundamentalHz: 220 + byte(2) * 2,
+          motion: byte(3) % 2 === 0 ? "falling" : "steady" },
+        candidateModules: [body.id + "@" + body.version],
+        nodes: [bodyNode], sharedNodeIds: [outNodeId] },
+    ],
+    sharedNodes: [mixNode],
+    connections,
+    output: { nodeId: outNodeId, portId: "audioOut" },
+    timeline: [
+      { stageId: "mock-attack", label: "瞬态", startSeconds: 0.0, endSeconds: 0.05 },
+      { stageId: "mock-tail", label: "尾音", startSeconds: 0.05, endSeconds: 1.2 },
+    ],
+    constraints: { hard: ["必须真的渲染出声音"] },
+  };
+  return JSON.stringify({ summary: plan.intent.summary, plan });
+}
+
+/** Implement the validated plan carried in the prompt, operation for operation. */
+function fakeSoundProgram(text) {
+  const raw = promptBlock(text, "BEGIN_ANAE_PLAN", "END_ANAE_PLAN");
+  let plan = null;
+  try { plan = raw === null ? null : JSON.parse(raw); } catch { plan = null; }
+  if (plan === null || typeof plan !== "object") {
+    return JSON.stringify({ summary: "提示词里没有计划", operations: [] });
+  }
+  const operations = [];
+  const seen = new Map();
+  const nodes = [...(plan.sharedNodes ?? []),
+    ...(plan.layers ?? []).flatMap((layer) => layer.nodes ?? [])];
+  for (const node of nodes) {
+    if (typeof node?.nodeId !== "string" || seen.has(node.nodeId)) continue;
+    seen.set(node.nodeId, node);
+    operations.push({ type: "node.add", node: {
+      id: node.nodeId, moduleId: node.moduleId, moduleVersion: node.moduleVersion,
+      layerId: "main", parameters: { ...(node.parameters ?? {}) },
+    } });
+  }
+  for (const connection of plan.connections ?? []) {
+    operations.push({ type: "connection.add", connection: {
+      id: connection.connectionId, from: { ...connection.from },
+      to: { ...connection.to },
+    } });
+  }
+  for (const node of seen.values()) {
+    for (const [parameterId, points] of Object.entries(node.envelopes ?? {})) {
+      operations.push({ type: "envelope.set", nodeId: node.nodeId,
+        parameterId, points: points.map((point) => ({ ...point })) });
+    }
+  }
+  if (plan.output) operations.push({ type: "output.set", output: { ...plan.output } });
+  return JSON.stringify({ summary: "按已校验计划落实的声音程序", operations });
+}
+
+/**
+ * A stub SoundPlan whose structure mirrors these scripted graph operations.
+ *
+ * Mirrors `tests/agent-provider/support.py::derive_plan_reply`: scenarios that
+ * were written before the planning stage script only graph operations, and the
+ * fake provider still has to answer the planning request or the run stops at the
+ * plan. Values are clamped into the real catalog ranges so a deliberately
+ * invalid batch is caught by operation validation (what those scenarios assert)
+ * rather than by the planner.
+ */
+function fakePlanFromOperations(text, operationsJson) {
+  let parsed = null;
+  try { parsed = JSON.parse(operationsJson); } catch { parsed = null; }
+  const operations = Array.isArray(parsed?.operations) ? parsed.operations : [];
+  const raw = promptBlock(text, "BEGIN_ANAE_CATALOG", "END_ANAE_CATALOG");
+  let catalog = [];
+  try { catalog = raw === null ? [] : JSON.parse(raw); } catch { catalog = []; }
+  const spec = new Map((Array.isArray(catalog) ? catalog : [])
+    .map((entry) => [entry.id + "@" + entry.version, entry]));
+  const byModule = new Map();
+  const layerOf = new Map();
+  const nodeLayer = new Map();
+  for (const operation of operations) {
+    if (operation?.type !== "node.add") continue;
+    const node = operation.node ?? {};
+    if (typeof node.id !== "string") continue;
+    const key = node.moduleId + "@" + node.moduleVersion;
+    if (!byModule.has(key)) {
+      byModule.set(key, []);
+      layerOf.set(key, "auto-layer-" + (byModule.size));
+    }
+    const definition = spec.get(key) ?? {};
+    const parameters = {};
+    for (const [parameterId, value] of Object.entries(node.parameters ?? {})) {
+      const parameter = (definition.parameters ?? []).find((item) => item.id === parameterId);
+      if (parameter === undefined || typeof value !== "number") continue;
+      parameters[parameterId] = Math.min(Math.max(value, Number(parameter.minimum)),
+        Number(parameter.maximum));
+    }
+    byModule.get(key).push({ nodeId: node.id, moduleId: node.moduleId,
+      moduleVersion: node.moduleVersion, parameters });
+    nodeLayer.set(node.id, layerOf.get(key));
+  }
+  const layers = [...byModule.entries()].map(([key, nodes]) => ({
+    layerId: layerOf.get(key),
+    name: "自动声层 " + layerOf.get(key).split("-").pop(),
+    role: "测试桩自动推导的声层",
+    candidateModules: [key],
+    nodes,
+  }));
+  if (layers.length === 0) {
+    layers.push({ layerId: "auto-layer", name: "自动声层",
+      role: "测试桩：该批次没有可推导的节点" });
+  }
+  const connections = [];
+  const envelopes = new Map();
+  let output = null;
+  for (const operation of operations) {
+    if (operation?.type === "connection.add" && typeof operation.connection?.id === "string") {
+      connections.push({ connectionId: operation.connection.id,
+        from: { ...operation.connection.from }, to: { ...operation.connection.to } });
+    } else if (operation?.type === "envelope.set"
+      && typeof operation.nodeId === "string"
+      && typeof operation.parameterId === "string") {
+      if (!envelopes.has(operation.nodeId)) envelopes.set(operation.nodeId, {});
+      envelopes.get(operation.nodeId)[operation.parameterId] =
+        (operation.points ?? []).map((point) => ({
+          timeSeconds: Number(point.timeSeconds ?? 0),
+          value: Number(point.value ?? 0),
+        }));
+    } else if (operation?.type === "output.set" && operation.output) {
+      output = { nodeId: operation.output.nodeId, portId: operation.output.portId };
+    }
+  }
+  for (const layer of layers) {
+    for (const node of layer.nodes ?? []) {
+      if (envelopes.has(node.nodeId)) node.envelopes = envelopes.get(node.nodeId);
+    }
+  }
+  const plan = {
+    schemaVersion: "1.0",
+    intent: { summary: parsed?.summary ?? "测试桩自动推导的设计计划",
+      designType: "oneshot", durationSeconds: 4.0 },
+    layers, connections, output,
+  };
+  return JSON.stringify({ summary: plan.intent.summary, plan });
+}
+
 /**
  * Local OpenAI-compatible model service for the browser scenario.
  *
@@ -4205,6 +4466,8 @@ async function startFakeProviderServer() {
   const state = {
     scenario: "fast", delay: 8, reasoning: false,
     draftContent: null, routeContent: null, requests: [], draftSequence: [],
+    // M3-04: scripted SoundPlan reply; `null` means "derive from the catalog".
+    planContent: null,
   };
   const server = createServer((req, res) => {
     let raw = "";
@@ -4239,6 +4502,48 @@ async function startFakeProviderServer() {
           ? body.messages.filter((item) => item.role === "system")
             .map((item) => item.content ?? "").join("\n")
           : "";
+        const allText = Array.isArray(body.messages)
+          ? body.messages.map((item) => item.content ?? "").join("\n")
+          : systemText;
+        // M3-04: the planning and plan-driven generation steps are structured
+        // host tasks. A scenario may script them (`planContent` for the plan,
+        // `draftContent`/`draftSequence` for the program); otherwise they are
+        // answered deterministically from the real catalog/plan in the prompt,
+        // exactly like the mock provider's `mock_tasks` module does.
+        if (systemText.includes("ANAE-TASK:sound-plan")) {
+          const scripted = state.draftSequence.length > 0
+            ? state.draftSequence[0]
+            : state.draftContent;
+          // A scenario that scripts the graph operations gets a plan derived
+          // from them (as the Python fake does); otherwise the plan is derived
+          // from the real catalog.
+          const content = state.planContent
+            ?? (scripted !== null && scripted !== undefined
+              ? fakePlanFromOperations(allText, scripted)
+              : fakeSoundPlan(allText));
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content },
+                        finish_reason: "stop" }],
+            usage: { prompt_tokens: 320, completion_tokens: 260, total_tokens: 580 },
+          }));
+          return;
+        }
+        if (systemText.includes("ANAE-TASK:sound-program")) {
+          const scripted = state.draftSequence.length > 0
+            ? state.draftSequence.shift()
+            : state.draftContent;
+          const content = scripted ?? fakeSoundProgram(allText);
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content },
+                        finish_reason: "stop" }],
+            usage: { prompt_tokens: 380, completion_tokens: 180, total_tokens: 560 },
+          }));
+          return;
+        }
         const isRouter = systemText.includes("调度器");
         const content = isRouter
           ? (state.routeContent ?? '{"action":"chat","reason":"default chat"}')
@@ -5340,6 +5645,337 @@ async function scenarioAgentDraft(cdp, context) {
   }
 }
 
+/**
+ * M3-04 Sound Planning.
+ *
+ * Drives the product entry end to end: the user describes a sound, the host
+ * plans, validates, builds a draft and maps the plan onto the candidate graph.
+ * The provider is a deterministic fake that answers the *structured* host tasks
+ * from the real catalog/plan in the prompt, so this scenario proves the pipeline
+ * and the Studio surface — not a model's design ability.
+ */
+async function scenarioSoundPlanning(cdp, context) {
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-04 声音设计规划";
+  const fake = await startFakeProviderServer();
+  fake.state.routeContent = JSON.stringify({
+    action: "draft",
+    instruction: "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。",
+    reason: "用户要创作声音",
+  });
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const waitText = (selector, needle, timeout = 25_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  const sessionId = () => evaluate(cdp, "window.__migrationState?.sessionId ?? null");
+  const getJson = async (path) => {
+    const response = await fetch(base + path);
+    return response.json();
+  };
+  const projectPlans = async () => {
+    const id = await sessionId();
+    const payload = await getJson("/api/anae/v1/projects/" + id + "/agent/plans");
+    if (payload.ok !== true) throw new Error("plans API failed: " + JSON.stringify(payload.error));
+    return payload.value.plans;
+  };
+  const sendPlanRequest = async (instruction) => {
+    // The router reply must describe *this* request, otherwise the pipeline is
+    // planned for a different sound (and two requests would look identical).
+    fake.state.routeContent = JSON.stringify({
+      action: "draft", instruction, reason: "用户要创作声音",
+    });
+    const plansBefore = (await projectPlans()).length;
+    await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      const plans = await projectPlans();
+      if (plans.length > plansBefore) {
+        // The panel shows the current run's plan; wait until it is the new one.
+        const planId = plans[plans.length - 1].planId;
+        await waitFor(cdp,
+          `document.querySelector('.plan-card[data-sound-plan]')?.dataset.planId === ${JSON.stringify(planId)}`,
+          { timeout: 30_000 });
+        return plans;
+      }
+      await sleep(250);
+    }
+    const panel = await textOf(".thinking-stream");
+    throw new Error("no new plan was persisted for this request; panel="
+      + String(panel).slice(0, 500) + " chats=" + fake.chatRequests().length);
+  };
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp,
+      "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+
+    let firstPlan = null;
+    await rec.run(group, "m3-04.plan-card",
+      "A creation request shows a validated design plan before the draft card",
+      async () => {
+        const plans = await sendPlanRequest(
+          "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。");
+        if (plans.length === 0) throw new Error("no plan was persisted for the session");
+        firstPlan = plans[plans.length - 1];
+        if (firstPlan.schemaVersion !== "1.0") {
+          throw new Error("plan schemaVersion: " + firstPlan.schemaVersion);
+        }
+        if (!/^plan-[0-9a-f]{16}$/.test(firstPlan.planId)) {
+          throw new Error("plan id shape: " + firstPlan.planId);
+        }
+        if (firstPlan.status !== "validated") throw new Error("plan status: " + firstPlan.status);
+        if (!Array.isArray(firstPlan.layers) || firstPlan.layers.length === 0) {
+          throw new Error("plan has no layers");
+        }
+        // The card must come before the draft card in document order.
+        const order = await evaluate(cdp, `(() => {
+          const plan = document.querySelector(".plan-card[data-sound-plan]");
+          const draft = document.querySelector(".draft-card");
+          if (plan === null || draft === null) return null;
+          return (plan.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+            ? "plan-first" : "draft-first";
+        })()`);
+        if (order !== "plan-first") throw new Error("plan card order: " + order);
+        const head = await textOf(".plan-card .plan-head");
+        if (!(head ?? "").includes("一次性音效")) throw new Error("design type chip missing: " + head);
+        if (!(head ?? "").includes(String(firstPlan.layers.length))) {
+          throw new Error("layer count missing from the head: " + head);
+        }
+        const dots = await countOf(".plan-card .plan-dot");
+        if (dots !== firstPlan.layers.length) {
+          throw new Error("status dots=" + dots + " layers=" + firstPlan.layers.length);
+        }
+        // The summary must be readable prose, never a raw JSON dump.
+        if ((head ?? "").includes('"schemaVersion"')) throw new Error("raw JSON shown in the card");
+        await screenshotNamed(cdp, shotsDir, "sound-plan-01-card");
+        return "plan " + firstPlan.planId + ", " + firstPlan.layers.length
+          + " layers, card before the draft, " + dots + " status dots";
+      });
+
+    await rec.run(group, "m3-04.plan-expand",
+      "Expanding the plan shows layers, acoustic targets and implementation status",
+      async () => {
+        const before = await evaluate(cdp, `window.scrollY`);
+        await clickSelector(cdp, ".plan-card .plan-head");
+        await waitFor(cdp, 'document.querySelector(".plan-card [data-plan-body]") !== null',
+          { timeout: 8000 });
+        const layers = await countOf(".plan-card .layer-row");
+        if (layers !== firstPlan.layers.length) {
+          throw new Error("layer rows=" + layers + " expected=" + firstPlan.layers.length);
+        }
+        const badges = await evaluate(cdp,
+          '[...document.querySelectorAll(".plan-card .layer-row .status-badge")].map((el) => (el.textContent || "").trim())');
+        if (badges.length < firstPlan.layers.length) {
+          throw new Error("each layer needs a status badge: " + JSON.stringify(badges));
+        }
+        const body = await textOf(".plan-card .plan-body");
+        if ((body ?? "").includes('"layers"')) throw new Error("raw JSON in the expanded plan");
+        if (firstPlan.targets && (firstPlan.targets.attackMs !== undefined
+          || firstPlan.targets.spectrum !== undefined) && !(body ?? "").includes("Hz")) {
+          throw new Error("acoustic targets without units: " + body);
+        }
+        // Expand one layer to reach its node list.
+        await clickSelector(cdp, ".plan-card .layer-row summary");
+        await sleep(200);
+        const nodes = await countOf(".plan-card .layer-row[open] .plan-list li");
+        if (nodes === 0) throw new Error("expanded layer shows no candidate nodes");
+        const open = await countOf(".plan-card .layer-row[open]");
+        await clickSelector(cdp, ".plan-card .layer-row summary");
+        await sleep(150);
+        const after = await evaluate(cdp, `window.scrollY`);
+        if (before !== after) throw new Error("expanding the plan scrolled the page: " + before + " → " + after);
+        await screenshotNamed(cdp, shotsDir, "sound-plan-02-expanded");
+        return "layers=" + layers + " badges=" + JSON.stringify(badges)
+          + " nodeLines=" + nodes + " openLayers=" + open + ", scroll preserved";
+      });
+
+    await rec.run(group, "m3-04.stages",
+      "The thinking panel lights the plan and mapping stages only after they happened",
+      async () => {
+        const stages = await evaluate(cdp,
+          '[...document.querySelectorAll(".draft-card .draft-stages li")].map((el) => el.dataset.stage + ":" + el.dataset.status)');
+        const find = (name) => stages.find((item) => item.startsWith(name + ":"));
+        if (find("plan") === undefined) throw new Error("plan stage missing: " + JSON.stringify(stages));
+        if (!find("plan").endsWith(":done")) throw new Error("plan stage not done: " + JSON.stringify(stages));
+        if (find("mapping") === undefined) throw new Error("mapping stage missing: " + JSON.stringify(stages));
+        if (!find("mapping").endsWith(":done")) throw new Error("mapping stage not done: " + JSON.stringify(stages));
+        if (stages.indexOf(find("plan")) > stages.indexOf(find("model") ?? find("plan"))) {
+          throw new Error("plan stage must precede the generation stage: " + JSON.stringify(stages));
+        }
+        const detail = await textOf(".draft-card .draft-stages");
+        if (!(detail ?? "").includes("layers implemented")) {
+          throw new Error("mapping detail missing from the panel: " + detail);
+        }
+        return stages.join(" | ");
+      });
+
+    await rec.run(group, "m3-04.plan-driven-build",
+      "The candidate graph really contains the planned layers, nodes and output",
+      async () => {
+        if (firstPlan.mapping === null || firstPlan.mapping === undefined) {
+          throw new Error("the plan has no mapping");
+        }
+        const summary = firstPlan.mapping.summary;
+        if (summary.implemented !== firstPlan.layers.length) {
+          throw new Error("implemented " + summary.implemented + "/" + firstPlan.layers.length
+            + " — " + JSON.stringify(firstPlan.mapping.layers.map((layer) => [layer.layerId, layer.status, layer.reason])));
+        }
+        const plannedNodes = firstPlan.layers.flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId));
+        const code = await textOf(".draft-card .draft-code code");
+        for (const nodeId of plannedNodes) {
+          if (!(code ?? "").includes(nodeId)) {
+            throw new Error("planned node " + nodeId + " missing from the generated Python");
+          }
+        }
+        const diff = await textOf(".draft-card .draft-diff");
+        for (const nodeId of plannedNodes) {
+          if (!(diff ?? "").includes(nodeId)) {
+            throw new Error("planned node " + nodeId + " missing from the diff");
+          }
+        }
+        // Envelopes are verified against the host mapping (the diff panel only
+        // lists nodes/connections), so a planned automation must show up as a
+        // matched parameter target.
+        const envelopeTargets = firstPlan.mapping.layers
+          .flatMap((layer) => layer.parameterTargets ?? [])
+          .filter((target) => target.plannedValue === "envelope");
+        const unmatched = envelopeTargets.filter((target) => target.status !== "matched");
+        if (unmatched.length > 0) {
+          throw new Error("planned envelopes were not applied: " + JSON.stringify(unmatched));
+        }
+        return "implemented " + summary.implemented + "/" + firstPlan.layers.length
+          + " nodes=" + plannedNodes.length + " envelopes=" + envelopeTargets.length;
+      });
+
+    await rec.run(group, "m3-04.preview-apply",
+      "Preview renders the unapplied candidate, apply commits once and marks the plan applied",
+      async () => {
+        const id = await sessionId();
+        const draftId = firstPlan.draftId;
+        if (!draftId) throw new Error("plan has no draftId");
+        const revisionBefore = await evaluate(cdp,
+          "window.__migrationState?.revision ?? null");
+        const preview = await fetch(base + "/api/anae/v1/projects/" + id
+          + "/agent/drafts/" + draftId + "/preview", {
+          method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+        });
+        if (preview.status !== 200) {
+          throw new Error("preview status " + preview.status + ": "
+            + String(await preview.text()).slice(0, 400));
+        }
+        const wav = Buffer.from(await preview.arrayBuffer());
+        if (wav.subarray(0, 4).toString("ascii") !== "RIFF") throw new Error("preview is not a WAV");
+        if (wav.length <= 44) throw new Error("preview has no frames");
+        // Collapse the plan first so the draft's apply button is inside the
+        // visible part of the panel (the plan card is intentionally taller).
+        if (await countOf(".plan-card [data-plan-body]") > 0) {
+          await clickSelector(cdp, ".plan-card .plan-head");
+          await sleep(250);
+        }
+        await clickText(cdp, ".draft-card .mini-btn.primary", "应用到工程");
+        let revisionAfter = revisionBefore;
+        const deadline = Date.now() + 25_000;
+        while (Date.now() < deadline) {
+          revisionAfter = await evaluate(cdp, "window.__migrationState?.revision ?? null");
+          if (typeof revisionBefore === "number" && typeof revisionAfter === "number"
+            && revisionAfter > revisionBefore) break;
+          await sleep(200);
+        }
+        if (!(typeof revisionBefore === "number" && typeof revisionAfter === "number"
+          && revisionAfter > revisionBefore)) {
+          const panel = await textOf(".thinking-stream");
+          throw new Error("apply did not advance the revision (" + revisionBefore
+            + " → " + revisionAfter + "); panel=" + String(panel).slice(0, 400));
+        }
+        if (typeof revisionBefore === "number" && typeof revisionAfter === "number"
+          && revisionAfter <= revisionBefore) {
+          throw new Error("revision did not advance: " + revisionBefore + " → " + revisionAfter);
+        }
+        const plans = await projectPlans();
+        const applied = plans.find((plan) => plan.planId === firstPlan.planId);
+        if (applied === undefined) throw new Error("applied plan disappeared from the plan list");
+        if (applied.status !== "applied") throw new Error("plan status after apply: " + applied.status);
+        if (applied.appliedRevision !== revisionAfter) {
+          throw new Error("plan.appliedRevision=" + applied.appliedRevision
+            + " graphRevision=" + revisionAfter);
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-03-applied");
+        return "wav=" + wav.length + " bytes, revision " + revisionBefore + " → " + revisionAfter
+          + ", plan applied"
+          + (await countOf(".draft-card.applied") > 0 ? ", card marked applied" : "");
+      });
+
+    await rec.run(group, "m3-04.distinct-plans",
+      "A different material produces a different plan and a different graph",
+      async () => {
+        const plans = await sendPlanRequest(
+          "制作一声低沉、短促的木头敲击声，衰减要快，不要金属的余振。");
+        const second = plans[plans.length - 1];
+        if (second.planId === firstPlan.planId) throw new Error("the same plan id was reused");
+        const moduleIds = (plan) => plan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.moduleId));
+        const firstModules = JSON.stringify(moduleIds(firstPlan));
+        const secondModules = JSON.stringify(moduleIds(second));
+        const firstLayers = JSON.stringify(firstPlan.layers.map((layer) => layer.layerId));
+        const secondLayers = JSON.stringify(second.layers.map((layer) => layer.layerId));
+        if (firstModules === secondModules && firstLayers === secondLayers) {
+          throw new Error("two different requests produced an identical plan structure: "
+            + firstModules);
+        }
+        const secondNodes = second.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((node) => node.nodeId))
+          .join(",");
+        const code = await evaluate(cdp, `(() => {
+          const blocks = [...document.querySelectorAll(".draft-card .draft-code code")];
+          return blocks.length === 0 ? "" : blocks[blocks.length - 1].textContent || "";
+        })()`);
+        if (secondNodes !== "" && !secondNodes.split(",").every((node) => code.includes(node))) {
+          throw new Error("second plan's nodes are not in the second draft's Python");
+        }
+        if (secondNodes !== "" && secondNodes.split(",").some((node) => firstPlan.layers
+          .flatMap((layer) => (layer.nodes ?? []).map((item) => item.nodeId)).includes(node))) {
+          throw new Error("the second plan reused the first plan's node ids");
+        }
+        await screenshotNamed(cdp, shotsDir, "sound-plan-04-different-material");
+        return "plan1 " + firstModules + " / plan2 " + secondModules;
+      });
+
+    await rec.run(group, "m3-04.plans-are-per-run",
+      "Both runs keep their own plan, and reloading history does not re-run the model",
+      async () => {
+        const id = await sessionId();
+        const plans = await projectPlans();
+        if (plans.length < 2) throw new Error("expected two plans, got " + plans.length);
+        const ids = new Set(plans.map((plan) => plan.planId));
+        if (ids.size !== plans.length) throw new Error("duplicate plan ids in the list");
+        const chatCalls = fake.chatRequests().length;
+        const history = await getJson("/api/anae/v1/projects/" + id + "/project-history");
+        if (history.ok !== true) throw new Error("history read failed");
+        const reloaded = await getJson("/api/anae/v1/projects/" + id + "/agent/plans");
+        if (reloaded.ok !== true) throw new Error("plans read failed after history load");
+        if (fake.chatRequests().length !== chatCalls) {
+          throw new Error("reading plans called the model again");
+        }
+        return plans.length + " plans, history state "
+          + String(history.value.status?.state ?? "unknown")
+          + ", no extra model calls";
+      });
+  } finally {
+    await fake.close();
+  }
+}
+
 const isolatedScenarios = {
     basic: scenarioBasic,
     connections: scenarioWire,
@@ -5367,6 +6003,7 @@ const isolatedScenarios = {
     "recovery-ui": scenarioRecoveryUi,
   agent: scenarioAgent,
   "agent-draft": scenarioAgentDraft,
+  "sound-planning": scenarioSoundPlanning,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {

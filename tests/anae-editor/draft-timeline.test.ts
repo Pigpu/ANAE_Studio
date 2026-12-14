@@ -97,3 +97,163 @@ test("no events produce no stages and no fabricated elapsed time", () => {
   assert.deepEqual(deriveDraftStages([]), []);
   assert.equal(draftTaskElapsedMs([]), null);
 });
+
+test("the planning events light the plan stage with real host details", () => {
+  const stages = deriveDraftStages([
+    event("context.prepared", { stage: "context", modules: 28, durationMs: 4 }),
+    event("plan.started", { stage: "plan", label: "制定声音设计计划", attempt: 1 }),
+    event("plan.validated", {
+      stage: "plan", planId: "plan-0123456789abcdef", planRevision: 1,
+      layerCount: 3, controlCount: 0, designType: "oneshot", durationMs: 210,
+    }),
+    event("plan.created", {
+      stage: "plan", planId: "plan-0123456789abcdef", planRevision: 1,
+      layerCount: 3, controlCount: 0, designType: "oneshot", durationMs: 210,
+    }),
+  ]);
+  assert.deepEqual(stages.map((stage) => stage.id), ["context", "plan"]);
+  const plan = stages.find((stage) => stage.id === "plan")!;
+  assert.equal(plan.status, "done");
+  assert.equal(plan.durationMs, 210);
+  assert.ok(plan.detail.includes("3 layers"));
+  assert.ok(plan.detail.includes("oneshot"));
+  assert.ok(plan.detail.some((line) => line.includes("plan-0123")));
+});
+
+test("plan.created alone reports one layer and the short plan id", () => {
+  const stages = deriveDraftStages([
+    event("plan.created", {
+      stage: "plan", planId: "plan-0123456789abcdef", layerCount: 1,
+      designType: "procedural",
+    }),
+  ]);
+  assert.deepEqual(stages.map((stage) => stage.id), ["plan"]);
+  assert.equal(stages[0]!.status, "done");
+  assert.ok(stages[0]!.detail.includes("1 layer"));
+  assert.ok(!stages[0]!.detail.includes("1 layers"));
+});
+
+test("a rejected plan keeps the host diagnostics on the plan stage", () => {
+  const stages = deriveDraftStages([
+    event("plan.started", { stage: "plan", attempt: 1 }),
+    event("plan.failed", {
+      stage: "plan", durationMs: 12,
+      error: { code: "PLAN_INVALID", message: "计划没有通过宿主校验。", retryable: false },
+      diagnostics: [{ code: "OUT_OF_RANGE", message: "targets.fundamentalHz=9000 outside [20, 8000]" }],
+    }),
+  ]);
+  const plan = stages[0]!;
+  assert.equal(plan.status, "failed");
+  assert.equal(plan.durationMs, 12);
+  assert.ok(plan.detail.some((line) => line.includes("OUT_OF_RANGE")));
+  assert.ok(plan.detail.some((line) => line.includes("计划没有通过宿主校验")));
+});
+
+test("a cancelled planning stage is reported as skipped, never as done", () => {
+  const stages = deriveDraftStages([
+    event("plan.started", { stage: "plan", attempt: 1 }),
+    event("model.requested", { stage: "model", phase: "plan", attempt: 1 }),
+    event("plan.cancelled", { stage: "plan", label: "计划已取消" }),
+    event("draft.cancelled", { elapsedMs: 1200 }),
+  ]);
+  const plan = stages.find((stage) => stage.id === "plan")!;
+  assert.equal(plan.status, "skipped");
+  assert.ok(!stages.some((stage) => stage.id === "plan" && stage.status === "done"));
+});
+
+test("cancelling a draft during planning collapses the plan stage to skipped", () => {
+  const stages = deriveDraftStages([
+    event("context.prepared", { stage: "context", durationMs: 3 }),
+    event("plan.started", { stage: "plan", attempt: 1 }),
+    event("model.requested", { stage: "model", phase: "plan", attempt: 1 }),
+    event("draft.cancelled", { elapsedMs: 800 }),
+  ]);
+  assert.equal(stages.find((stage) => stage.id === "plan")!.status, "skipped");
+  assert.equal(stages.find((stage) => stage.id === "context")!.status, "done");
+  assert.ok(!stages.some((stage) => stage.status === "active"));
+});
+
+test("planning model calls belong to plan; generation calls keep the model stage", () => {
+  const stages = deriveDraftStages([
+    event("plan.started", { stage: "plan", attempt: 1 }),
+    event("model.requested", { stage: "model", phase: "plan", attempt: 1 }),
+    event("model.completed", { stage: "model", phase: "plan",
+                               model: "planner-model", durationMs: 900 }),
+    event("plan.validated", { stage: "plan", layerCount: 2,
+                              designType: "procedural", durationMs: 901 }),
+    event("model.requested", { stage: "model", phase: "generate", attempt: 1 }),
+    event("model.completed", { stage: "model", phase: "generate",
+                               model: "generator-model", durationMs: 300 }),
+  ]);
+  assert.deepEqual(stages.map((stage) => stage.id), ["plan", "model"]);
+  const plan = stages[0]!;
+  const model = stages[1]!;
+  assert.equal(plan.attempts, 1);
+  assert.equal(plan.status, "done");
+  assert.ok(plan.detail.includes("planner-model"));
+  assert.equal(model.status, "done");
+  assert.equal(model.durationMs, 300);
+  assert.ok(model.detail.includes("generator-model"));
+});
+
+test("the full planning happy path keeps every real stage in order", () => {
+  const stages = deriveDraftStages([
+    event("draft.started", { stage: "started" }),
+    event("context.prepared", { stage: "context", modules: 28, nodes: 4, durationMs: 4 }),
+    event("plan.started", { stage: "plan", label: "制定声音设计计划", attempt: 1 }),
+    event("model.requested", { stage: "model", phase: "plan", attempt: 1 }),
+    event("model.completed", { stage: "model", phase: "plan", model: "planner", durationMs: 380 }),
+    event("plan.validated", { stage: "plan", planId: "plan-0123456789abcdef",
+                              layerCount: 2, designType: "procedural", durationMs: 402 }),
+    event("plan.created", { stage: "plan", planId: "plan-0123456789abcdef",
+                            layerCount: 2, designType: "procedural", durationMs: 402 }),
+    event("model.requested", { stage: "model", phase: "generate", attempt: 1 }),
+    event("model.completed", { stage: "model", phase: "generate", model: "generator",
+                               durationMs: 320 }),
+    event("validation.started", { stage: "validation", attempt: 1 }),
+    event("execution.started", { stage: "execution", attempt: 1,
+                                 isolation: { mode: "appcontainer", verified: true } }),
+    event("execution.completed", { stage: "execution", attempt: 1,
+                                   isolation: { mode: "appcontainer", verified: true },
+                                   durationMs: 120 }),
+    event("plan.mapping", { stage: "mapping", planId: "plan-0123456789abcdef",
+                            checkedAt: "2026-12-14T00:00:05Z", graphRevision: 12, durationMs: 5,
+                            summary: { implemented: 2, partial: 0, missing: 0,
+                                       unsupported: 0, total: 2 },
+                            layers: [], controls: [] }),
+    event("draft.building", { stage: "building" }),
+    event("draft.created", { elapsedMs: 900 }),
+    event("draft.completed", { elapsedMs: 900 }),
+  ]);
+  assert.deepEqual(stages.map((stage) => stage.id), [
+    "context", "plan", "model", "validation", "execution", "mapping", "building",
+  ]);
+  assert.deepEqual(stages.map((stage) => stage.status),
+                   ["done", "done", "done", "done", "done", "done", "done"]);
+  const mapping = stages.find((stage) => stage.id === "mapping")!;
+  assert.equal(mapping.durationMs, 5);
+  assert.ok(mapping.detail.includes("2/2 layers implemented"));
+  assert.equal(draftTaskElapsedMs([event("draft.completed", { elapsedMs: 900 })]), 900);
+});
+
+test("a partial mapping reports the non-implemented layers honestly", () => {
+  const stages = deriveDraftStages([
+    event("plan.mapping", {
+      stage: "mapping", planId: "plan-0123456789abcdef", durationMs: 3,
+      summary: { implemented: 1, partial: 1, missing: 0, unsupported: 1, total: 3 },
+      layers: [], controls: [],
+    }),
+    event("plan.partial", {
+      stage: "mapping", planId: "plan-0123456789abcdef",
+      summary: { implemented: 1, partial: 1, missing: 0, unsupported: 1, total: 3 },
+      incomplete: [
+        { layerId: "engine-base", status: "partial", reason: "缺少节点 x" },
+        { layerId: "drift", status: "unsupported", reason: "外部控制未实现" },
+      ],
+    }),
+  ]);
+  const mapping = stages[0]!;
+  assert.equal(mapping.status, "done");
+  assert.ok(mapping.detail.includes("1 partial, 1 unsupported"));
+  assert.ok(mapping.detail.some((line) => line.includes("2 incomplete layers")));
+});

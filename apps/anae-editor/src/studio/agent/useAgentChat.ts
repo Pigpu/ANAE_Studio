@@ -12,6 +12,8 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import {
   AneApiError,
   createAneApiClient,
+  parseSoundPlan,
+  soundPlanFromDraftPayload,
   type AneApiClient,
   type AgentCapabilities,
   type AgentConversationMessage,
@@ -31,9 +33,12 @@ import {
   type ProjectHistoryBundle,
   type ProjectHistoryConversation,
   type ProjectHistoryMessage,
+  type ProjectHistoryPlanRecord,
+  type ProjectHistoryPlanStatus,
   type ProjectHistorySaved,
   type ProjectHistoryStatus,
   type ProjectSaveHistoryInfo,
+  type SoundPlan,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import type { AgentVisualPhase } from "../store/projectStore.ts";
 import {
@@ -42,6 +47,10 @@ import {
   type DraftStage,
   type DraftTimelineEvent,
 } from "./draft-timeline.ts";
+import {
+  soundPlanMappingView,
+  type SoundPlanMappingView,
+} from "./sound-plan-ui.ts";
 import {
   createAgentRunView,
   elapsedSeconds,
@@ -188,13 +197,22 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     message: null,
   });
   const soundDraft = ref<AgentSoundDraft | null>(null);
+  // M3-04: the host-validated SoundPlan and the mapping the host computed from
+  // it to the candidate graph. The plan card is rendered from these; the plan
+  // is a proposal, never current project content.
+  const livePlan = ref<SoundPlan | null>(null);
+  const livePlanMapping = ref<SoundPlanMappingView | null>(null);
+  // Plans restored read-only from the project's creative history bundle.
+  const historyPlans = ref<readonly ProjectHistoryPlanRecord[]>([]);
+  const restoredPlanRecord = ref<ProjectHistoryPlanRecord | null>(null);
   const draftArchive = ref<readonly AgentSoundDraft[]>([]);
   const runArchive = ref<readonly ProjectHistoryBundle["runs"][number][]>([]);
   const draftEvents = ref<readonly { type: string; at: string; payload: Readonly<Record<string, unknown>> }[]>([]);
   const drafting = ref(false);
   const draftTaskId = ref<string | null>(null);
   const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation"
-    | "repair" | "execution" | "building" | "completed" | "failed" | "cancelled">("idle");
+    | "plan" | "repair" | "execution" | "mapping" | "building" | "completed"
+    | "failed" | "cancelled">("idle");
   const draftTaskLabel = ref("");
   const draftTaskStartedAt = ref<number | null>(null);
   const draftElapsed = ref(0);
@@ -379,6 +397,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         .catch(() => undefined);
     }
     resetDraftState();
+    // A fresh conversation has no restored draft; the plan card comes back when
+    // the user reopens a saved conversation or creates a new draft.
+    restoredPlanRecord.value = null;
     if (previous.runId !== null && isWorking(previous.phase)) {
       void client.cancelAgentRun(previous.runId).catch(() => undefined);
     }
@@ -506,6 +527,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       conversations,
       runs,
       drafts,
+      // M3-04: plans ride along in the additive v1 `plans` array; a save must
+      // not erase plans the Studio already loaded from this project's history.
+      plans: [...historyPlans.value],
       checkpoints: [],
     };
   }
@@ -536,6 +560,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     cancelDraftStream();
     clearDraftPreview();
     soundDraft.value = null;
+    livePlan.value = null;
+    livePlanMapping.value = null;
     draftArchive.value = [];
     runArchive.value = [];
     draftEvents.value = [];
@@ -560,6 +586,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     historyError.value = null;
     historyConflict.value = null;
     historyRelinkPending.value = false;
+    historyPlans.value = [];
+    restoredPlanRecord.value = null;
     historySync.value = { projectSaved: false, historySaved: false, path: null, message: null };
     run.value = createAgentRunView();
     agentError.value = null;
@@ -592,18 +620,26 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       historyStatus.value = snapshot.status;
       if (snapshot.status.state !== "ok") {
         conversation.value = null;
+        historyPlans.value = [];
+        restoredPlanRecord.value = null;
         return;
       }
       historyConversations.value = snapshot.bundle.conversations;
       runArchive.value = snapshot.bundle.runs;
       draftArchive.value = snapshot.bundle.drafts.map(draftFromHistory);
+      historyPlans.value = snapshot.bundle.plans ?? [];
       const latest = snapshot.bundle.conversations[0];
       if (latest === undefined) {
         conversation.value = null;
+        restoredPlanRecord.value = null;
         return;
       }
       const imported = await importConversation(latest, epoch, scope);
       if (!imported || !isCurrentScope(epoch, scope)) return;
+      // A saved plan renders read-only for the conversation it belongs to; a
+      // conversation without a plan (or an old bundle without `plans`) simply
+      // shows no plan card.
+      restoredPlanRecord.value = planForConversation(latest.id);
       historyConversations.value = snapshot.bundle.conversations.filter(
         (item) => item.id !== latest.id);
     } catch (error) {
@@ -611,6 +647,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       historyConflict.value = null;
       historyStatus.value = { state: "invalid", message: errorFrom(error).message, savedAt: null };
       conversation.value = null;
+      historyPlans.value = [];
+      restoredPlanRecord.value = null;
     } finally {
       if (isCurrentScope(epoch, scope)) historyLoading.value = false;
     }
@@ -1047,6 +1085,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       historyConflict.value = null;
       historyRelinkPending.value = false;
       resetDraftState();
+      historyPlans.value = [];
+      restoredPlanRecord.value = null;
       runArchive.value = [];
       conversation.value = null;
       run.value = createAgentRunView();
@@ -1071,19 +1111,27 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     archiveCurrentConversation();
     historyConversations.value = historyConversations.value.filter((item) => item.id !== id);
     resetDraftState();
-    await importConversation(saved, epoch, scope);
+    const imported = await importConversation(saved, epoch, scope);
+    if (imported) restoredPlanRecord.value = planForConversation(id);
   }
 
   // -- M3-02c: SDK-programming drafts ----------------------------------
 
-  function draftPhaseFor(eventType: string, stage: unknown):
+  function draftPhaseFor(eventType: string, stage: unknown, phase: unknown):
     typeof draftTaskPhase.value {
+    // M3-04: the planning model call and the plan stages report `phase: "plan"`
+    // or their own stage; they must never be labelled as generation.
+    if (phase === "plan") return "plan";
+    if (stage === "plan") return "plan";
+    if (stage === "mapping") return "mapping";
     if (stage === "context") return "context";
     if (stage === "model") return "model";
     if (stage === "validation") return "validation";
     if (stage === "repair") return "repair";
     if (stage === "execution") return "execution";
     if (stage === "building") return "building";
+    if (eventType === "plan.mapping" || eventType === "plan.partial") return "mapping";
+    if (eventType.startsWith("plan.")) return "plan";
     if (eventType === "execution.started" || eventType === "execution.completed"
         || eventType === "execution.failed") return "execution";
     if (eventType === "repair.started" || eventType === "repair.completed") return "repair";
@@ -1109,6 +1157,85 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       payload: event.payload,
     })),
   ));
+
+  /** A restored plan body may be older/invalid: the card is simply absent then. */
+  const restoredSoundPlan = computed<SoundPlan | null>(() => {
+    const record = restoredPlanRecord.value;
+    if (record === null) return null;
+    const parsed = parseSoundPlan(record.plan);
+    return parsed.ok ? parsed.value : null;
+  });
+
+  /** Live plan first; the read-only history plan only fills the gap. */
+  const soundPlan = computed<SoundPlan | null>(() =>
+    livePlan.value ?? restoredSoundPlan.value);
+
+  const soundPlanMapping = computed<SoundPlanMappingView | null>(() => {
+    if (livePlan.value !== null) {
+      return livePlanMapping.value ?? livePlan.value.mapping;
+    }
+    const record = restoredPlanRecord.value;
+    if (record === null) return null;
+    return record.mapping ?? restoredSoundPlan.value?.mapping ?? null;
+  });
+
+  const soundPlanRestored = computed(() =>
+    livePlan.value === null && soundPlan.value !== null);
+
+  /** Newest saved plan attached to one conversation, if the history has one. */
+  function planForConversation(conversationId: string | null): ProjectHistoryPlanRecord | null {
+    if (conversationId === null) return null;
+    let newest: ProjectHistoryPlanRecord | null = null;
+    for (const record of historyPlans.value) {
+      if (record.conversationId !== conversationId) continue;
+      if (newest === null || record.updatedAt > newest.updatedAt) newest = record;
+    }
+    return newest;
+  }
+
+  /**
+   * Keep the plan record that rides along in the project history bundle so a
+   * later save neither erases it nor loses its real lifecycle status.
+   */
+  function upsertHistoryPlan(input: {
+    plan: SoundPlan;
+    mapping?: SoundPlanMappingView | null;
+    draftId?: string | null;
+    status?: ProjectHistoryPlanStatus;
+    appliedRevision?: number | null;
+    appliedAt?: string | null;
+  }): void {
+    const existing = historyPlans.value.find(
+      (record) => record.planId === input.plan.planId) ?? null;
+    const mapping = input.mapping ?? existing?.mapping ?? null;
+    const record: ProjectHistoryPlanRecord = {
+      planId: input.plan.planId,
+      plan: input.plan,
+      // A mapping event can arrive before the full `draft.created` mapping; it
+      // is still the host's real mapping, just without `shared`/`unmapped`.
+      mapping: mapping as unknown as ProjectHistoryPlanRecord["mapping"],
+      draftId: input.draftId !== undefined
+        ? input.draftId
+        : (existing?.draftId ?? input.plan.draftId ?? null),
+      status: input.status ?? existing?.status ?? "validated",
+      createdAt: existing?.createdAt ?? input.plan.createdAt,
+      updatedAt: new Date().toISOString(),
+      appliedRevision: input.appliedRevision !== undefined
+        ? input.appliedRevision
+        : (existing?.appliedRevision ?? null),
+      appliedAt: input.appliedAt !== undefined
+        ? input.appliedAt
+        : (existing?.appliedAt ?? null),
+      conversationId: existing?.conversationId
+        ?? input.plan.conversationId
+        ?? conversation.value?.id
+        ?? null,
+    };
+    historyPlans.value = [
+      record,
+      ...historyPlans.value.filter((item) => item.planId !== record.planId),
+    ].slice(0, 24);
+  }
 
   function clearDraftPreview(): void {
     if (draftPreviewUrl.value !== null) {
@@ -1149,9 +1276,25 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     draftEvents.value = [...draftEvents.value.slice(-39),
       { type: event.type, at: event.timestamp, payload: event.payload }];
     const stage = event.payload["stage"];
-    draftTaskPhase.value = draftPhaseFor(event.type, stage);
+    draftTaskPhase.value = draftPhaseFor(event.type, stage, event.payload["phase"]);
     if (typeof event.payload["label"] === "string") {
       draftTaskLabel.value = event.payload["label"];
+    }
+    if (event.type === "plan.created") {
+      const plan = soundPlanFromDraftPayload(event.payload);
+      if (plan !== null) {
+        livePlan.value = plan;
+        livePlanMapping.value = null;
+        upsertHistoryPlan({ plan });
+      }
+    }
+    if (event.type === "plan.mapping") {
+      const mappingView = soundPlanMappingView(event.payload);
+      if (mappingView !== null) {
+        livePlanMapping.value = mappingView;
+        const plan = livePlan.value;
+        if (plan !== null) upsertHistoryPlan({ plan, mapping: mappingView });
+      }
     }
     if (event.type === "draft.created") {
       const draft = event.payload["draft"] as AgentSoundDraft | undefined;
@@ -1163,6 +1306,27 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         // validation diagnostics from this same task.
         draftError.value = null;
         emitPhase("draft-ready");
+      }
+      // The draft payload carries the authoritative plan+mapping pair for the
+      // candidate it was built from; fall back to what `plan.created` delivered.
+      const planFromDraft = soundPlanFromDraftPayload(event.payload) ?? livePlan.value;
+      const mappingFromDraft = soundPlanMappingView(event.payload["mapping"]);
+      if (planFromDraft !== null) {
+        const planChanged = livePlan.value?.planId !== planFromDraft.planId;
+        livePlan.value = planFromDraft;
+        if (planChanged) livePlanMapping.value = null;
+        if (mappingFromDraft !== null) {
+          livePlanMapping.value = mappingFromDraft;
+        } else if (livePlanMapping.value === null) {
+          livePlanMapping.value = planFromDraft.mapping;
+        }
+        upsertHistoryPlan({
+          plan: planFromDraft,
+          mapping: livePlanMapping.value,
+          ...(draft === undefined ? {} : { draftId: draft.draftId }),
+        });
+      } else if (mappingFromDraft !== null) {
+        livePlanMapping.value = mappingFromDraft;
       }
       const conversationPayload = event.payload["conversation"] as AgentConversation | undefined;
       if (conversationPayload) conversation.value = conversationPayload;
@@ -1219,6 +1383,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     agentError.value = null;
     draftError.value = null;
     soundDraft.value = null;
+    livePlan.value = null;
+    livePlanMapping.value = null;
+    restoredPlanRecord.value = null;
     draftEvents.value = [];
     draftTaskPhase.value = "starting";
     draftTaskLabel.value = "准备工程上下文";
@@ -1334,6 +1501,15 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       });
       if (epoch !== scopeEpoch) return false;
       soundDraft.value = { ...draft, status: "applied" };
+      if (livePlan.value !== null) {
+        upsertHistoryPlan({
+          plan: livePlan.value,
+          mapping: livePlanMapping.value,
+          status: "applied",
+          appliedRevision: applied.revision.graphRevision,
+          appliedAt: new Date().toISOString(),
+        });
+      }
       clearDraftPreview();
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "applied" } : item);
@@ -1348,6 +1524,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         draftArchive.value = draftArchive.value.map((item) =>
           item.draftId === draft.draftId ? { ...item, status: "expired" } : item);
         soundDraft.value = { ...draft, status: "expired" };
+        if (livePlan.value !== null) {
+          upsertHistoryPlan({ plan: livePlan.value, status: "expired" });
+        }
       }
       return false;
     } finally {
@@ -1367,6 +1546,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       soundDraft.value = null;
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "discarded" } : item);
+      if (livePlan.value !== null) {
+        upsertHistoryPlan({ plan: livePlan.value, mapping: livePlanMapping.value, status: "discarded" });
+      }
       draftEvents.value = [];
       return true;
     } catch (error) {
@@ -1753,6 +1935,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     historyConflict,
     historySync,
     soundDraft,
+    soundPlan,
+    soundPlanMapping,
+    soundPlanRestored,
     draftArchive,
     runArchive,
     draftEvents,

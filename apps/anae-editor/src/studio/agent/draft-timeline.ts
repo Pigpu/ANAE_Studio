@@ -2,18 +2,25 @@
  * Pure reduction of real draft-task events into the staged execution timeline
  * shown in the Agent panel (M3-03).
  *
- * Only stages that a real `draft.*`, `validation.*`, `repair.*` or
- * `execution.*` event reported become visible. Model text is never used to
- * invent a step, and durations come from the server payload when present
+ * Only stages that a real `draft.*`, `plan.*`, `validation.*`, `repair.*`,
+ * `execution.*` or `mapping` event reported become visible. Model text is never
+ * used to invent a step, and durations come from the server payload when present
  * (falling back to the client-received event order otherwise).
+ *
+ * M3-04 adds the planning stage (`plan`) before generation and the host-computed
+ * plan↔candidate mapping (`mapping`) after isolated execution. The plan model
+ * call is attributed to `plan` through `payload.phase === "plan"`; generation
+ * calls keep the existing `model` stage.
  */
 
 export type DraftStageId =
   | "context"
+  | "plan"
   | "model"
   | "validation"
   | "repair"
   | "execution"
+  | "mapping"
   | "building";
 
 export type DraftStageStatus = "pending" | "active" | "done" | "failed" | "skipped";
@@ -37,10 +44,12 @@ export interface DraftStage {
 
 export const DRAFT_STAGE_ORDER: readonly DraftStageId[] = [
   "context",
+  "plan",
   "model",
   "validation",
   "repair",
   "execution",
+  "mapping",
   "building",
 ];
 
@@ -57,6 +66,44 @@ function stringOrNull(value: unknown): string | null {
 function addDetail(sink: string[], text: string | null): void {
   if (text === null || sink.includes(text)) return;
   if (sink.length < 3) sink.push(text);
+}
+
+function layerCountDetail(value: unknown): string | null {
+  const count = numberOrNull(value);
+  if (count === null) return null;
+  return `${count} layer${count === 1 ? "" : "s"}`;
+}
+
+/** Short display form of a host-generated plan id (`plan-[0-9a-f]{16}`). */
+function shortPlanId(value: unknown): string | null {
+  const planId = stringOrNull(value);
+  if (planId === null) return null;
+  return planId.length > 20 ? `${planId.slice(0, 20)}…` : planId;
+}
+
+/**
+ * One honest line for a mapping summary: the host counts how many planned
+ * layers really exist in the candidate graph. No mapping, no line.
+ */
+function mappingSummaryDetail(value: unknown): string | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Readonly<Record<string, unknown>>;
+  const count = (key: string): number => numberOrNull(record[key]) ?? 0;
+  const implemented = count("implemented");
+  const partial = count("partial");
+  const missing = count("missing");
+  const unsupported = count("unsupported");
+  const totalValue = numberOrNull(record["total"]);
+  const total = totalValue ?? implemented + partial + missing + unsupported;
+  if (total <= 0) return null;
+  if (partial + missing + unsupported === 0) {
+    return `${implemented}/${total} layers implemented`;
+  }
+  const parts: string[] = [];
+  if (partial > 0) parts.push(`${partial} partial`);
+  if (missing > 0) parts.push(`${missing} missing`);
+  if (unsupported > 0) parts.push(`${unsupported} unsupported`);
+  return parts.join(", ");
 }
 
 /**
@@ -133,6 +180,7 @@ export function deriveDraftStages(
 
   for (const event of events) {
     const payload = event.payload;
+    const phase = stringOrNull(payload["phase"]);
     switch (event.type) {
       case "draft.started":
         break;
@@ -148,14 +196,68 @@ export function deriveDraftStages(
                     ? null
                     : `${payload["nodes"]} nodes`);
         break;
+      case "plan.started":
+        start("plan");
+        break;
+      case "plan.validated": {
+        finish("plan", payload);
+        addDetail(details.get("plan")!, layerCountDetail(payload["layerCount"]));
+        addDetail(details.get("plan")!, stringOrNull(payload["designType"]));
+        break;
+      }
+      case "plan.created": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        addDetail(details.get("plan")!, layerCountDetail(payload["layerCount"]));
+        addDetail(details.get("plan")!, shortPlanId(payload["planId"]));
+        break;
+      }
+      case "plan.failed":
+        fail("plan", payload);
+        break;
+      case "plan.cancelled":
+        ensure("plan");
+        statuses.set("plan", "skipped");
+        break;
+      case "plan.mapping": {
+        finish("mapping", payload);
+        addDetail(details.get("mapping")!, mappingSummaryDetail(payload["summary"]));
+        break;
+      }
+      case "plan.partial": {
+        ensure("mapping");
+        const incomplete = payload["incomplete"];
+        if (Array.isArray(incomplete) && incomplete.length > 0) {
+          const count = incomplete.length;
+          addDetail(details.get("mapping")!,
+                    `${count} incomplete layer${count === 1 ? "" : "s"}`);
+        }
+        break;
+      }
       case "model.requested":
-        start("model");
+        if (phase === "plan") {
+          // The planning model call belongs to the plan stage: start it once,
+          // even if `plan.started` was not delivered.
+          ensure("plan");
+          if (statuses.get("plan") !== "active") start("plan");
+        } else {
+          start("model");
+        }
         break;
       case "model.completed": {
-        ensure("model");
-        finish("model", payload);
-        const model = stringOrNull(payload["model"]);
-        if (model !== null) addDetail(details.get("model")!, model);
+        if (phase === "plan") {
+          // Still planning: keep the stage active until `plan.validated` /
+          // `plan.created` reports the host verdict.
+          ensure("plan");
+          if (statuses.get("plan") === "pending") statuses.set("plan", "active");
+          const model = stringOrNull(payload["model"]);
+          if (model !== null) addDetail(details.get("plan")!, model);
+        } else {
+          ensure("model");
+          finish("model", payload);
+          const model = stringOrNull(payload["model"]);
+          if (model !== null) addDetail(details.get("model")!, model);
+        }
         break;
       }
       case "validation.started":

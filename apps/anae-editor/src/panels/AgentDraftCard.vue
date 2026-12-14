@@ -47,10 +47,12 @@ const changedLabel = computed(() => diff.value.changedParameters
   .map((item) => `${item.nodeId}.${item.parameterId}`).join(", "));
 const stageLabels: Readonly<Record<DraftStageId, MessageKey>> = {
   context: "agent.draftStageContext",
+  plan: "agent.draftStagePlan",
   model: "agent.draftStageModel",
   validation: "agent.draftStageValidation",
   repair: "agent.draftStageRepair",
   execution: "agent.draftStageExecution",
+  mapping: "agent.draftStageMapping",
   building: "agent.draftStageBuilding",
 };
 const isolation = computed(() => execution.value?.isolation ?? null);

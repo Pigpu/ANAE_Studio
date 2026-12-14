@@ -20,12 +20,25 @@ import math
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import soundplan
+
 MAX_OPERATIONS = 128
 MAX_SUMMARY_CHARS = 2_000
 MAX_INSTRUCTION_CHARS = 4_000
 MAX_CODE_BYTES = 128 * 1024
 
-ALLOWED_OPERATIONS = ("node.add", "connection.add", "parameter.set", "output.set")
+# M3-04 added the two remaining operations ``graph.apply`` already supports:
+# ``envelope.set`` (parameter automation, i.e. time behaviour) and
+# ``timeline.add`` (scheduled trigger events). Both were already public Core
+# operations; the agent whitelist simply never included them before.
+ALLOWED_OPERATIONS = ("node.add", "connection.add", "parameter.set",
+                      "envelope.set", "timeline.add", "output.set")
+
+#: Kept for the M3-02 contract text and for tests that assert the original four
+#: operation shapes; the whitelist above is the authoritative list.
+LEGACY_OPERATIONS = ("node.add", "connection.add", "parameter.set", "output.set")
+
+MAX_ENVELOPE_POINTS = soundplan.MAX_ENVELOPE_POINTS
 
 SKILL = """你是 ANAE Studio 的声音程序助手。你的任务是用 ANAE Python SDK 的公共图操作，
 为用户的自然语言需求编写一份可编辑的声音程序草稿。
@@ -34,13 +47,17 @@ SKILL = """你是 ANAE Studio 的声音程序助手。你的任务是用 ANAE Py
 1. 只能使用下方模块目录里真实存在的模块、版本、端口和参数；禁止编造模块、函数或端口。
 2. 只输出一个 JSON 对象，不要输出 Markdown 代码块或解释文字。JSON 结构：
    {"summary": "一句话说明这份草稿的声音设计", "operations": [ ... ]}
-3. operations 只允许以下四类：
+3. operations 只允许以下六类：
    - {"type":"node.add","node":{"id":"唯一节点 id","moduleId":"目录中的 id","moduleVersion":"目录中的 version","layerId":"main","parameters":{参数: 值}}}
    - {"type":"connection.add","connection":{"id":"唯一连线 id","from":{"nodeId":"...","portId":"输出端口"},"to":{"nodeId":"...","portId":"输入端口"}}}
    - {"type":"parameter.set","nodeId":"已有或本次新增的节点","parameterId":"参数 id","value":数值}
+   - {"type":"envelope.set","nodeId":"...","parameterId":"automatable 为 true 的参数","points":[{"timeSeconds":0.0,"value":0.1}, ...]}
+   - {"type":"timeline.add","event":{"id":"唯一事件 id","type":"trigger","timeSeconds":0.0,"target":{"nodeId":"...","portId":"事件输入端口"}}}
    - {"type":"output.set","output":{"nodeId":"...","portId":"audioOut"}}
 4. 参数必须落在目录给出的 minimum/maximum 之间；数值单位按目录；参数类型都是 number。
    每条 parameter.set 只改一个参数。
+4b. envelope.set 的时间点必须严格递增、不超过 32 个，且只能用于 automatable 为 true 的
+    参数；用它表达随时间变化（音高上升、衰减、渐强）而不是另造模块。
 5. 单次最多 128 条操作。保持工程分层与前缀风格；不要删除既有节点，除非用户明确要求。
 6. 音频链最后必须通过 output.set 连接到真正产生声音的节点输出端口。
 7. 如果需求无法用现有模块完成，输出 {"summary":"...", "operations":[]} 并说明缺少什么，不要发明模块。
@@ -237,9 +254,58 @@ def parse_envelope(text: str) -> Tuple[str, List[dict]]:
                               "operationType": str(kind),
                               "message": f"未知操作 {kind!r}",
                               "suggestion": "只使用 node.add / connection.add / "
-                                            "parameter.set / output.set。"}])
+                                            "parameter.set / envelope.set / "
+                                            "timeline.add / output.set。"}])
         operations.append(dict(item))
     return summary, operations
+
+
+def fill_module_defaults(catalog: Sequence[Mapping[str, Any]],
+                         operations: Sequence[Mapping[str, Any]]
+                         ) -> Tuple[List[dict], List[dict]]:
+    """Give every ``node.add`` the module's declared defaults.
+
+    The native engine requires a value for every parameter a module declares, so
+    a node that omits one builds a document that cannot render. Rather than
+    reject an otherwise-correct batch, the host applies the catalog default (the
+    same value the Studio palette would create) and reports exactly which
+    parameter it filled, so nothing is silently invented.
+
+    Returns ``(operations, filled)`` where ``filled`` lists
+    ``{"nodeId", "parameters": [...]}`` entries for the real fills only.
+    """
+
+    modules: Dict[str, Mapping[str, Any]] = {}
+    for entry in catalog:
+        if isinstance(entry, Mapping):
+            modules[f"{entry.get('id')}@{entry.get('version')}"] = entry
+    result: List[dict] = []
+    filled: List[dict] = []
+    for operation in operations:
+        if not isinstance(operation, Mapping) or operation.get("type") != "node.add":
+            result.append(dict(operation) if isinstance(operation, Mapping) else operation)
+            continue
+        entry = dict(operation)
+        node = dict(entry.get("node") or {})
+        parameters = dict(node.get("parameters") or {})
+        module = modules.get(f"{node.get('moduleId')}@{node.get('moduleVersion')}")
+        added: List[str] = []
+        for parameter in (module or {}).get("parameters") or []:
+            if not isinstance(parameter, Mapping):
+                continue
+            parameter_id = str(parameter.get("id"))
+            if parameter_id in parameters:
+                continue
+            default = parameter.get("default")
+            if isinstance(default, (int, float)) and not isinstance(default, bool):
+                parameters[parameter_id] = float(default)
+                added.append(parameter_id)
+        if added:
+            node["parameters"] = parameters
+            entry["node"] = node
+            filled.append({"nodeId": node.get("id"), "parameters": added})
+        result.append(entry)
+    return result, filled
 
 
 def _number(value: Any) -> Optional[float]:
@@ -445,6 +511,181 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                     message=f"{parameter_id}={raw_value} 超出允许范围 "
                             f"[{minimum}, {maximum}] {spec.get('unit', '')}。",
                     suggestion=f"改为 {minimum}–{maximum} 之间；默认值 {spec.get('default')}。"))
+        elif kind == "envelope.set":
+            node_id = operation.get("nodeId")
+            parameter_id = operation.get("parameterId")
+            if not isinstance(node_id, str) or node_id not in nodes:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind,
+                    code="UNKNOWN_NODE", node_id=str(node_id),
+                    message=f"节点 {node_id} 不存在。",
+                    suggestion="先用 node.add 创建该节点，或引用当前工程已有节点。"))
+                continue
+            module = module_for(node_id)
+            if module is None:
+                continue
+            spec = parameter_spec(module, str(parameter_id))
+            if spec is None:
+                valid = [str(item.get("id")) for item in module.get("parameters", [])
+                         if isinstance(item, Mapping)]
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    parameter_id=str(parameter_id), value=None,
+                    message=f"节点 {node_id} 的模块没有参数 {parameter_id}。",
+                    suggestion=f"可用参数：{', '.join(valid) or '（无）'}。"))
+                continue
+            if spec.get("automatable") is not True:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    parameter_id=str(parameter_id), value=None,
+                    message=f"参数 {parameter_id} 不支持包络自动化。",
+                    suggestion="选择 automatable 为 true 的参数，或改用 parameter.set。",
+                    repairable=False))
+                continue
+            points = operation.get("points")
+            if not isinstance(points, list) or not points:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    parameter_id=str(parameter_id), value=None, code="INVALID_ENVELOPE",
+                    message="envelope.set 需要非空的 points 数组。",
+                    suggestion='例如 [{"timeSeconds":0,"value":0.2},{"timeSeconds":0.5,"value":0}]。'))
+                continue
+            if len(points) > MAX_ENVELOPE_POINTS:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    parameter_id=str(parameter_id), value=len(points),
+                    code="ENVELOPE_OVER_BUDGET",
+                    message=f"包络有 {len(points)} 个时间点，超过上限 "
+                            f"{MAX_ENVELOPE_POINTS}。",
+                    suggestion="减少时间点，或用更少的节点表达变化。"))
+                continue
+            minimum = spec.get("minimum")
+            maximum = spec.get("maximum")
+            previous_time = -1.0
+            for point_index, point in enumerate(points):
+                if not isinstance(point, Mapping):
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind, node_id=node_id,
+                        parameter_id=str(parameter_id), value=point,
+                        code="INVALID_ENVELOPE",
+                        message=f"第 {point_index + 1} 个包络点不是对象。",
+                        suggestion='每个点写成 {"timeSeconds": 数值, "value": 数值}。'))
+                    continue
+                time_value = _number(point.get("timeSeconds"))
+                level = _number(point.get("value"))
+                if time_value is None or level is None:
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind, node_id=node_id,
+                        parameter_id=str(parameter_id), value=point,
+                        code="INVALID_ENVELOPE",
+                        message=f"第 {point_index + 1} 个包络点缺少有限的 timeSeconds/value。",
+                        suggestion="两个字段都必须是有限数值。"))
+                    continue
+                if time_value <= previous_time:
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind, node_id=node_id,
+                        parameter_id=str(parameter_id), value=time_value,
+                        code="INVALID_ENVELOPE_TIME",
+                        message="包络时间点必须严格递增。",
+                        suggestion="按时间从小到大排列，不要出现相同或更早的时间点。"))
+                previous_time = max(previous_time, time_value)
+                if (isinstance(minimum, (int, float)) and level < float(minimum)) or (
+                        isinstance(maximum, (int, float)) and level > float(maximum)):
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind, node_id=node_id,
+                        parameter_id=str(parameter_id), value=level,
+                        minimum=minimum, maximum=maximum,
+                        unit=str(spec.get("unit", "")),
+                        message=f"包络值 {level} 超出 {parameter_id} 的允许范围 "
+                                f"[{minimum}, {maximum}]。",
+                        suggestion=f"把每个包络点限制在 {minimum}–{maximum}。"))
+        elif kind == "timeline.add":
+            event = operation.get("event")
+            if not isinstance(event, Mapping):
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="INVALID_EVENT",
+                    message="timeline.add 需要 event 对象。",
+                    suggestion='例如 {"id":"step","type":"trigger","timeSeconds":0,"target":{...}}。'))
+                continue
+            event_type = event.get("type")
+            time_value = _number(event.get("timeSeconds"))
+            if time_value is None or time_value < 0:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="INVALID_EVENT",
+                    value=event.get("timeSeconds"),
+                    message="时间线事件需要非负的 timeSeconds。",
+                    suggestion="给出从工程原点起算的秒数。"))
+            if event_type == "trigger":
+                target = event.get("target")
+                target_node = str(target.get("nodeId")) if isinstance(target, Mapping) else ""
+                target_port = str(target.get("portId")) if isinstance(target, Mapping) else ""
+                module = module_for(target_node)
+                if module is None:
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind,
+                        code="UNKNOWN_NODE", node_id=target_node,
+                        message=f"触发事件的目标节点 {target_node} 不存在。",
+                        suggestion="把事件指向本次或工程已有的节点。"))
+                else:
+                    inputs = {str(port.get("id")) for port in module.get("inputs", [])
+                              if isinstance(port, Mapping)}
+                    if target_port not in inputs:
+                        diagnostics.append(_diagnostic(
+                            operation_index=index + 1, operation_type=kind,
+                            code="UNKNOWN_PORT", node_id=target_node,
+                            value=target_port,
+                            message=f"节点 {target_node} 没有输入端口 {target_port}。",
+                            suggestion=f"可用输入端口：{', '.join(sorted(inputs)) or '（无）'}。"))
+            elif event_type == "parameter.set":
+                target_node = event.get("nodeId")
+                spec = None
+                module = module_for(str(target_node)) if isinstance(target_node, str) else None
+                if module is None:
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind,
+                        code="UNKNOWN_NODE", node_id=str(target_node),
+                        message=f"定时赋值事件的目标节点 {target_node} 不存在。",
+                        suggestion="把事件指向本次或工程已有的节点。"))
+                else:
+                    spec = parameter_spec(module, str(event.get("parameterId")))
+                    if spec is None:
+                        diagnostics.append(_diagnostic(
+                            operation_index=index + 1, operation_type=kind,
+                            code="UNKNOWN_PARAMETER", node_id=str(target_node),
+                            parameter_id=str(event.get("parameterId")),
+                            value=event.get("value"),
+                            message=f"节点 {target_node} 的模块没有参数 "
+                                    f"{event.get('parameterId')}。",
+                            suggestion="按目录里的参数 id 填写。"))
+                if spec is not None:
+                    level = _number(event.get("value"))
+                    minimum = spec.get("minimum")
+                    maximum = spec.get("maximum")
+                    if level is None:
+                        diagnostics.append(_diagnostic(
+                            operation_index=index + 1, operation_type=kind,
+                            code="INVALID_VALUE", node_id=str(target_node),
+                            parameter_id=str(event.get("parameterId")),
+                            value=event.get("value"),
+                            message="定时赋值事件需要数值 value。",
+                            suggestion="给出有限数值。"))
+                    elif (isinstance(minimum, (int, float)) and level < float(minimum)) or (
+                            isinstance(maximum, (int, float)) and level > float(maximum)):
+                        diagnostics.append(_diagnostic(
+                            operation_index=index + 1, operation_type=kind,
+                            code="OUT_OF_RANGE", node_id=str(target_node),
+                            parameter_id=str(event.get("parameterId")), value=level,
+                            minimum=minimum, maximum=maximum,
+                            message=f"定时赋值 {level} 超出允许范围 "
+                                    f"[{minimum}, {maximum}]。",
+                            suggestion=f"改为 {minimum}–{maximum} 之间。"))
+            else:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind,
+                    code="UNSUPPORTED_CAPABILITY", value=event_type,
+                    message=f"时间线事件类型 {event_type!r} 不受支持。",
+                    suggestion="只使用 trigger 或 parameter.set。",
+                    repairable=False))
         elif kind == "connection.add":
             connection = operation.get("connection")
             if not isinstance(connection, Mapping):
@@ -683,6 +924,33 @@ def graph_diff(base: Mapping[str, Any], draft: Mapping[str, Any]) -> dict:
                 })
     output_before = base.get("output")
     output_after = draft.get("output")
+    # M3-04: envelopes and timeline events carry the time behaviour, so a plan
+    # that only sweeps a parameter or schedules a trigger still shows a diff.
+    added_envelopes: List[dict] = []
+    changed_envelopes: List[dict] = []
+    for node_id, draft_node in draft_nodes.items():
+        base_node = base_nodes.get(node_id) or {}
+        before_envelopes = dict(base_node.get("envelopes") or {})
+        after_envelopes = dict(draft_node.get("envelopes") or {})
+        for parameter in sorted(set(before_envelopes) | set(after_envelopes)):
+            before_points = before_envelopes.get(parameter)
+            after_points = after_envelopes.get(parameter)
+            if before_points == after_points or after_points is None:
+                continue
+            entry = {"nodeId": node_id, "parameterId": parameter,
+                     "points": after_points}
+            if before_points is None:
+                added_envelopes.append(entry)
+            else:
+                changed_envelopes.append(entry)
+
+    def event_map(graph: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+        return {str(item.get("id")): item for item in graph.get("timeline") or []
+                if isinstance(item, Mapping)}
+
+    base_events, draft_events = event_map(base), event_map(draft)
+    added_events = [draft_events[key] for key in draft_events.keys() - base_events.keys()]
+    removed_events = [base_events[key] for key in base_events.keys() - draft_events.keys()]
     return {
         "addedNodes": [{"id": node.get("id"), "moduleId": node.get("moduleId")}
                        for node in added_nodes],
@@ -692,6 +960,12 @@ def graph_diff(base: Mapping[str, Any], draft: Mapping[str, Any]) -> dict:
                               "to": item.get("to")} for item in added_connections],
         "removedConnections": [{"id": item.get("id")} for item in removed_connections],
         "changedParameters": changed_parameters,
+        "addedEnvelopes": added_envelopes,
+        "changedEnvelopes": changed_envelopes,
+        "addedTimelineEvents": [{"id": item.get("id"), "type": item.get("type"),
+                                 "timeSeconds": item.get("timeSeconds")}
+                                for item in added_events],
+        "removedTimelineEvents": [{"id": item.get("id")} for item in removed_events],
         "outputChanged": output_before != output_after,
         "outputBefore": output_before,
         "outputAfter": output_after,

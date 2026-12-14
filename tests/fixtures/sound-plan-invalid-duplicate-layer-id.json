@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "重复声层 id 的无效计划",
+    "requestText": "测试重复声层标识",
+    "designType": "oneshot",
+    "durationSeconds": 0.2
+  },
+  "layers": [
+    {
+      "layerId": "tone",
+      "name": "提示音",
+      "role": "短促提示"
+    },
+    {
+      "layerId": "tone",
+      "name": "重复声层",
+      "role": "与第一层使用同一个 layerId"
+    }
+  ]
+}

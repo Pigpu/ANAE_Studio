@@ -85,6 +85,8 @@ const agentStubs = {
   async streamSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
   async cancelSoundDraftTask(): Promise<never> { throw new Error("agent surface not used"); },
   async routeAgentMessage(): Promise<never> { throw new Error("agent surface not used"); },
+  async listAgentPlans(): Promise<never> { throw new Error("agent surface not used"); },
+  async getAgentPlan(): Promise<never> { throw new Error("agent surface not used"); },
 };
 
 function deferred<T>() {

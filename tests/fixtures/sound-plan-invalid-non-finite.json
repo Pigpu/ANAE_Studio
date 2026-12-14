@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.0",
+  "intent": {
+    "summary": "包含非有限数值的无效计划",
+    "requestText": "测试非有限数值",
+    "designType": "oneshot",
+    "durationSeconds": 0.2
+  },
+  "targets": {
+    "fundamentalHz": 1e999
+  },
+  "layers": [
+    {
+      "layerId": "tone",
+      "name": "提示音",
+      "role": "短促提示"
+    }
+  ]
+}

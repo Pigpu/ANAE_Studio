@@ -23,7 +23,20 @@ from ..contracts import (
     StreamEvent,
 )
 from ..errors import AgentError
+from ..mock_tasks import structured_reply
 from .base import StreamCallback
+
+
+def _request_text(request: ModelRequest) -> str:
+    """System plus user text of one request, for structured-task detection."""
+
+    parts = []
+    system = getattr(request, "system", None)
+    if isinstance(system, str) and system:
+        parts.append(system)
+    for message in request.messages:
+        parts.append(str(message.content or ""))
+    return "\n".join(parts)
 
 MOCK_MODEL = "mock-echo"
 MOCK_LABEL = "Mock（测试模式，不连接真实模型）"
@@ -94,6 +107,13 @@ class MockProvider:
     # -- helpers ---------------------------------------------------------
 
     def _reply_text(self, request: ModelRequest) -> str:
+        # M3-04: planning and plan-driven generation are structured host tasks.
+        # Answer them deterministically from the real catalog/plan the host put
+        # in the prompt instead of echoing it back. The mock stays a test double
+        # and is never a fallback for a real model.
+        structured = structured_reply(_request_text(request))
+        if structured is not None:
+            return structured
         instruction = ""
         for message in reversed(request.messages):
             if message.role == "user":

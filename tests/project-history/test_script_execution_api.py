@@ -144,7 +144,10 @@ class ScriptExecutionApiTest(unittest.TestCase):
         self.assertEqual(execution["mode"], "appcontainer")
         self.assertTrue(execution["hostVerified"])
         self.assertEqual(execution["attempts"][0]["outcome"], "accepted")
-        self.assertEqual(execution["modelCalls"], 1)
+        # M3-04: one planning call + one generation call.
+        self.assertEqual(execution["modelCalls"], 2)
+        self.assertEqual(execution["planning"]["calls"], 1)
+        self.assertEqual(execution["generation"]["calls"], 1)
         self.assertEqual(execution["stopReason"], "completed")
         self.assertEqual(execution["baseGraphRevision"], self.base_revision)
         self.assertTrue(execution["codeSha256"])
@@ -204,7 +207,10 @@ class ScriptExecutionApiTest(unittest.TestCase):
         draft = created["payload"]["draft"]
         execution = draft["execution"]
         self.assertEqual(execution["repair"]["used"], 1)
-        self.assertEqual(execution["modelCalls"], 2)
+        # planning 1 + generation 2 (initial + one repair).
+        self.assertEqual(execution["modelCalls"], 3)
+        self.assertEqual(execution["planning"]["calls"], 1)
+        self.assertEqual(execution["generation"]["calls"], 2)
         self.assertEqual(len(execution["attempts"]), 2)
         self.assertEqual(execution["attempts"][0]["outcome"], "rejected")
         self.assertEqual(execution["attempts"][0]["stage"], "validation")
@@ -238,7 +244,8 @@ class ScriptExecutionApiTest(unittest.TestCase):
         asks = [record for record in self.fake.requests[before:]
                 if record["method"] == "POST" and record["body"]
                 and "chat/completions" in record["path"]]
-        self.assertEqual(len(asks), 2, "one initial call + one repair call")
+        self.assertEqual(len(asks), 3,
+                         "one planning call + one initial call + one repair call")
         self.assertEqual([node["id"] for node in self.graph()["nodes"]], [])
 
     # -- scenario D: cancellation --------------------------------------
